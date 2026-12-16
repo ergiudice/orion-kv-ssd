@@ -1,0 +1,39 @@
+{
+  "mode": "fp16",
+  "start_unix": 1797428102.254816,
+  "resident_allocated": 17694720,
+  "decode_read_bytes": 0,
+  "decode_write_bytes": 0,
+  "ttft_ms": 67.80024990439415,
+  "prefill_tps": 7551.594584414905,
+  "decode_tps": 147.37623848024603,
+  "p50_ms": 5.128687713295221,
+  "p95_ms": 10.829968797042964,
+  "latency_ms": [
+    11.82437501847744,
+    5.19500020891428,
+    5.062375217676163,
+    5.059666931629181
+  ],
+  "prefill_read_bytes": 0,
+  "prefill_write_bytes": 0,
+  "mlx_peak": 368022332,
+  "mlx_active": 287904392,
+  "mlx_cache": 107225324,
+  "rss_start": 425132032,
+  "rss_max_sampled": 432406528,
+  "system_delta": {
+    "swap": 0,
+    "disk_read": 0,
+    "disk_write": 0,
+    "available": -151863296
+  },
+  "predictions": [
+    7042,
+    30,
+    216,
+    378,
+    3575
+  ],
+  "text": " Paris.  The capital"
+}

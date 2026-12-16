@@ -1,0 +1,9 @@
+{
+  "system": {
+    "swap": 2907701248,
+    "disk_read": 12399551471616,
+    "disk_write": 6349083656192,
+    "available": 6008143872
+  },
+  "pressure": "System-wide memory free percentage: 46%"
+}

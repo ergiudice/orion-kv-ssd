@@ -1,0 +1,39 @@
+{
+  "mode": "fp16",
+  "start_unix": 1797428073.396218,
+  "resident_allocated": 53084160,
+  "decode_read_bytes": 0,
+  "decode_write_bytes": 0,
+  "ttft_ms": 311.55775021761656,
+  "prefill_tps": 6573.420171924836,
+  "decode_tps": 146.79729763770075,
+  "p50_ms": 6.163187557831407,
+  "p95_ms": 8.669360727071762,
+  "latency_ms": [
+    9.06229205429554,
+    6.442749872803688,
+    5.883625242859125,
+    5.859790835529566
+  ],
+  "prefill_read_bytes": 0,
+  "prefill_write_bytes": 0,
+  "mlx_peak": 409752404,
+  "mlx_active": 323293832,
+  "mlx_cache": 301809644,
+  "rss_start": 424525824,
+  "rss_max_sampled": 432373760,
+  "system_delta": {
+    "swap": 0,
+    "disk_read": 0,
+    "disk_write": 0,
+    "available": -281608192
+  },
+  "predictions": [
+    7042,
+    30,
+    7042,
+    314,
+    260
+  ],
+  "text": " Paris. Paris is the"
+}

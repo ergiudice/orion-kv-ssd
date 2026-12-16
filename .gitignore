@@ -1,0 +1,25 @@
+.refs/
+.models/
+.venv/
+.uv-cache/
+.pytest_cache/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Local credentials, prompts, model artifacts and new experimental runs
+.env
+.env.*
+*.pem
+*.key
+*.gguf
+*.safetensors
+*.bin
+*.npz
+*.part
+*.kv
+*.cache
+prompts/
+private/
+runs/
+results/local*/

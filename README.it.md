@@ -1,0 +1,93 @@
+# VelaKV · KV cache attiva su SSD
+
+[English](README.md) · [Installazione su un altro Mac](#installazione-su-un-altro-mac)
+
+Prototipo locale per Mac Apple Silicon. Durante l’elaborazione del prompt e la generazione, il modello rilegge le pagine KV precedenti da un file temporaneo. Il percorso exact consulta tutto il prefisso. I pesi rimangono nel modello MLX caricato, senza addestramento o trasferimenti espliciti su file.
+
+## Avvio sul Mac già configurato
+
+Per **Defiant Fable 9B** o **Llama 3.1 8B** apri [Avvia selettivo.command](Avvia%20selettivo.command) dal Finder. Scegli il modello e la percentuale di pagine da rileggere durante la generazione. Con 100 usi la modalità esatta. La modalità selettiva è approssimata. La versione di Defiant è una copia MLX 8 bit ricavata dal GGUF locale, solo testo. Il modello originale di Ollama rimane invariato.
+
+[Guida alla selezione e alla conversione](docs/selezione.md) · [Benchmark 8B e 9B](results/SELEZIONE.md)
+
+Per il test leggero con SmolLM2 apri **Avvia.command** dal Finder. Premi Invio per eseguire la prova incorporata, oppure scrivi una domanda su una riga. Digita `esci` per terminare. Ogni domanda apre una sessione indipendente. Il piccolo modello dimostrativo risponde meglio in inglese. Il primo caricamento può richiedere qualche secondo.
+
+In Terminale, dalla cartella del progetto, puoi anche usare un prompt su più righe.
+
+```sh
+printf '%s' 'What is the capital of France?' | .venv/bin/python -m ssd_kv --prefetch --tokens 16
+.venv/bin/python -m ssd_kv --help
+```
+
+La risposta va su stdout, i contatori JSON su stderr. Per un prompt corto è normale avere zero letture. La prova automatica forza lo spostamento di pagine. `decode_read_bytes` conta i byte richiesti al file dopo il primo logit, incluse le eventuali letture per decidere di terminare.
+
+## Prima prova con SmolLM2 del 16 dicembre 2026
+
+Mac M4 con 24 GiB, macOS 27.0.1, MLX 0.32.5 su Metal, MLX-LM 0.32.2. [SmolLM2 135M Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/tree/12fd25f77366fa6b3b4b768ec3050bf629380bac) ha 30 layer, 9 teste query, 3 teste KV, dimensione 64. I pesi floating point sono stati convertiti in FP16 per tutti i percorsi. Ogni token richiede 23.040 byte KV FP16.
+
+| Token di prompt | Prove | FP16 residente tok/s | Exact su file tok/s | Primo token exact | Letture per passo exact |
+|---:|---:|---:|---:|---:|---:|
+| 512 | 5 | 177,69 | 9,02 | 0,28 s | 11,52 MB |
+| 2.048 | 5 | 148,69 | 3,77 | 3,29 s | 48,38 MB |
+| 8.187 | 1 | 106,55 | 1,68 | 33,27 s | 193,54 MB |
+
+Il pool e la riserva per il trasferimento occupano insieme 3,20 MiB di budget in tutti e tre i casi. A 8.187 token il percorso FP16 residente ha allocato 180 MiB per la KV. Il massimo misurato da MLX è 263,85 MiB con exact e 598,94 MiB con FP16 residente. Il picco RSS campionato è simile tra le due prove. Queste misure descrivono grandezze diverse. La prova usa un limite KV imposto di 4 MiB. Il modello e la cache completa entrano anche nei 24 GiB del Mac.
+
+Per ogni lunghezza, tutti e cinque gli argmax di exact coincidono con la baseline residente. Massimo errore assoluto dei logits 0,078125. La KV nativa a 8 bit ha dato gli stessi argmax e prestazioni molto superiori in questa prova. **Se la KV quantizzata entra in memoria, conviene provarla per prima.** Il campione è troppo piccolo per concludere che la qualità generale sia invariata.
+
+[Misure complete e microbenchmark I/O](results/RISULTATI.md) · [Decisioni e sorgenti esaminati](docs/scelte.md) · [Manifest della prova lunga](results/smol-8187/manifest.json) · [Dati grezzi](results/smol-8187/runs.jsonl)
+
+## Configurazione
+
+| Opzione | Default | Significato |
+|---|---:|---|
+| `--model` | .models/smol | Cartella locale Llama full attention oppure copia testuale di Defiant prodotta dal convertitore. |
+| `--ram-mib` | 4 | Limite per pool, riserva di trasferimento e indice. |
+| `--fraction` | 1 | Quota delle pagine su file per ogni passo di decode, maggiore di 0 e fino a 1. |
+| `--disk-mib` | 256 | Dimensione logica massima del file della sessione, inclusi header e padding. |
+| `--page` | 128 | Token per pagina e dimensione massima del chunk di prefill. |
+| `--directory` | . | Cartella esistente sul volume scelto per il file temporaneo. |
+| `--prefetch` | spento | Avvia la lettura della pagina successiva con un solo worker. |
+| `--cached` | spento | Lascia attiva la cache ordinaria del filesystem. Su Mac il default richiede F_NOCACHE. |
+| `--tokens` | 32 | Limite di generazione greedy, con arresto su EOS. |
+| `--raw` | spento | Passa direttamente il testo al tokenizer, utile senza template chat. |
+
+Per adattare il budget a un altro modello calcola P = 4 × teste KV × dimensione testa × token per pagina. Un record R contiene P più 28 byte di intestazione, arrotondati a multipli di 4 KiB. La riserva è 2R + 2P. In modalità selettiva sottrai anche lo spazio per l’indice descritto nella guida. Servono almeno la riserva più una pagina P per layer. Il numero di pagine per layer è la parte intera del budget rimanente diviso per P × layer, limitata alla finestra del modello. Esempio con 32 layer, 8 teste KV, dimensione 128 e pagine da 128 token, usa almeno 19 MiB. Il limite esclude pesi, temporanei FP32, grafi e allocatore MLX, oggetti Python e cache di macOS. Una pagina più grande aumenta anche il costo della matrice dei punteggi.
+
+## Implementazione e limiti
+
+- [PageStore](ssd_kv/store.py) usa un file temporaneo privato per sessione, record SKV1 numerati per pagina assoluta e layer, CRC32 e I/O posizionale. Gli offset si calcolano senza un indice che cresce con il contesto. Il file viene chiuso a fine sessione o dopo un errore interno. Nessuna garanzia di cancellazione fisica o ripresa dopo arresto.
+- [PagedKV](ssd_kv/cache.py) mantiene un anello preallocato per layer. Scrive una pagina completa quando ne serve lo spazio, una sola volta. Verifica il limite disco prima del passo. Le pagine parziali restano in memoria.
+- [Session](ssd_kv/adapter.py) riusa i moduli MLX-LM senza modificarli. Applica RoPE in posizione assoluta. [Exact](ssd_kv/attention.py) accumula massimo, denominatore e numeratore in FP32, sincronizzando ogni blocco. Tutte le pagine storiche sono visibili. Il nuovo chunk è triangolare causale. Il costo di lettura per token cresce linearmente con la cache su file e il prefill completo può generare traffico quadratico.
+- Batch singolo, una richiesta per sessione, nessuna estensione del contesto. Testati SmolLM2 e modelli Llama sintetici anche con proiezioni a 4 bit. La quantizzazione KV riguarda i controlli residenti. Le prove 8B e 9B usano limiti KV imposti. Restano da validare contesti oltre la memoria fisicamente disponibile, fallback automatico, rollback speculativo, Unsloth/LoRA, GGUF generici, server OpenAI e kernel dedicati.
+
+## Installazione su un altro Mac
+
+Con uv e Python 3.11 arm64, dalla cartella principale del progetto, in una sessione con accesso a Metal, esegui i comandi seguenti. Lo script del modello usa una revisione fissa e controlla i digest SHA-256. I checkout in .refs non servono per l’esecuzione.
+
+```sh
+uv --cache-dir .uv-cache venv --python 3.11 .venv
+uv --cache-dir .uv-cache pip install -r requirements.lock
+sh scripts/download_smol.sh
+.venv/bin/python -m pytest -q
+./Avvia.command
+```
+
+Per eseguire solo i test di archiviazione senza Metal usa `.venv/bin/python -m pytest -q tests/test_storage.py`.
+
+## Ripetere le misure
+
+I benchmark richiedono una cartella di destinazione nuova. Per riprodurre le tabelle in una copia pulita, usa gli stessi nomi delle cartelle sotto results. Per una prova aggiuntiva scegli un nome diverso.
+
+```sh
+.venv/bin/python -m ssd_kv.benchmark --output results/smol-512 --prefetch
+.venv/bin/python -m ssd_kv.benchmark --output results/smol-512-cached --prefetch --cached
+.venv/bin/python -m ssd_kv.benchmark --output results/smol-2048 --prefetch --context 2048
+.venv/bin/python -m ssd_kv.benchmark --output results/smol-8187 --prefetch --context 8187 --repeat 1
+.venv/bin/python scripts/io_probe.py > results/io.jsonl
+.venv/bin/python scripts/report.py > results/RISULTATI.md
+```
+
+Il modello è già caricato al momento della misura. Un primo passaggio FP16 genera la continuazione di riferimento. Le altre prove usano gli stessi token in ingresso per confrontare i logits a parità di prefisso. Ogni misura comprende il primo token e quattro passi di decode, anche oltre un eventuale EOS. Il TTFT include inizializzazione della cache e prefill. L’ordine delle quattro modalità è randomizzato con seed 42. Il benchmark residente alloca la KV completa, quindi usare solo contesti che entrano in memoria. Per la sola generazione su file usare il comando principale.
+
+I manifest registrano hardware, hash dei sorgenti e dei file del modello, parametri e prompt sintetico. Le righe JSONL separano byte applicativi e contatori globali di macOS. F_NOCACHE è una richiesta al sistema operativo. Le prove con cache ordinaria non impongono che i dati siano già caldi. Il microbenchmark legge un file temporaneo da 64 MiB senza svuotare le cache di sistema.

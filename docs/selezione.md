@@ -1,0 +1,59 @@
+# Selezione delle pagine durante la generazione
+
+## Uso sul Mac configurato
+
+Apri **Avvia selettivo.command**. Premi Invio per usare Defiant Fable 9B e scegli 25, 50 o 100. Il valore proposto è 50. Premi ancora Invio per la prova integrata, oppure scrivi una domanda. Ogni richiesta avvia una nuova sessione. Il comando usa MLX direttamente. Non occorre avviare Ollama e non si deve caricare contemporaneamente la stessa rete nei due motori.
+
+Dalla directory del progetto, per usare un file di testo come prompt si può eseguire il comando seguente.
+
+```sh
+.venv/bin/python -m ssd_kv --model .models/defiant --ram-mib 8 --disk-mib 512 \
+    --fraction 0.5 --prefetch --tokens 96 < prompt.txt
+```
+
+Per Llama usa `--model .models/llama8 --ram-mib 24`. Questi limiti piccoli servono a far entrare in gioco il file già su prompt brevi. Un budget più ampio riduce le letture, fino ad azzerarle se la cache entra in RAM. La riga JSON riporta il confronto con una lettura completa a parità di numero di pagine residenti. Il campo `saved_percent` vale null se non c’erano pagine da rileggere. Misura il solo decode.
+
+## Quale quota scegliere
+
+Parti dal 50% per entrambi i modelli. Nei cinque casi misurati questa quota ha dimezzato le letture in decode. Sull’8B ha anche ottenuto la migliore velocità tra le tre modalità su file. Sul 9B il 25% è più veloce, ma in una prova di recupero ha prodotto «red» invece di «orange». Con esattezza prioritaria scegli 100. Quando la cache intera entra in RAM, la baseline residente è stata più veloce.
+
+Con poche pagine il risparmio può essere inferiore a quello nominale per l’arrotondamento verso l’alto. Nella demo da Finder con Defiant al 50% il modello ha restituito il codice 7246 e il risparmio sul decode è stato del 42,86%. Il caricatore Transformers può segnalare la chiave mrope_section della configurazione Qwen durante la configurazione del tokenizer. Il percorso testuale utilizza il modulo RoPE di MLX-LM e ha superato i confronti con l’attenzione residente.
+
+## Come decide il motore
+
+1. Il prefill usa tutte le pagine. Il primo token della risposta proviene dal prefill. Per evitare approssimazioni accidentali, la selezione si attiva solo con `Session.step([token], decode=True)`.
+2. Al trasferimento di una pagina completa sul file, [PageIndex](../ssd_kv/index.py) salva il minimo e il massimo delle Key dopo RoPE per ciascuna dimensione di ogni testa KV. I valori sono già FP16. Con P token per pagina l’indice richiede 1/P del payload KV equivalente. Con 128 token è circa lo 0,78%. La riserva è preallocata considerando il massimo di pagine archiviabili entro il limite di sessione e lo spazio disco.
+3. Per ogni testa query, una componente positiva usa il massimo della Key, una negativa il minimo. La somma dei prodotti divisa per la radice della dimensione dà un limite superiore teorico allo score della pagina. Il calcolo usa FP32. La tecnica si ispira a [Quest](https://proceedings.mlr.press/v235/tang24l.html).
+4. Tutti i token recenti nell’anello restano accessibili. Tra le N pagine su file il budget è `ceil(N × fraction)`, inclusa la prima pagina obbligatoria. Con budget 1 si legge solo la prima pagina. Per le altre, ogni testa esprime un voto con softmax sugli score delle pagine candidate. Si sommano i voti delle teste per decidere quali pagine leggere, perché ogni record contiene tutte le teste KV. I pareggi favoriscono pagine recenti. Si leggono i record scelti in ordine cronologico, con al massimo una lettura anticipata.
+5. Le pagine non scelte restano disponibili sul file. L’attenzione esegue la stessa softmax online sul sottoinsieme selezionato. Il voto è una stima, non misura la massa di attenzione realmente omessa. Una scelta errata può cambiare anche i token successivi. Usare frazione 1 fin dall’inizio per un confronto esatto.
+
+Il budget RAM comprende pool, riserva di trasferimento e indice. Le matrici di punteggi, le attivazioni, i pesi e la cache dell’allocatore MLX sono esclusi. Con Defiant restano inoltre in memoria i 24 stati ricorrenti e convoluzionali. Il limite di 8 MiB nel test riguarda le pagine dei suoi 8 strati di attenzione completa. Su prompt molto lunghi può essere necessario alzare RAM e spazio file. Il prefill resta il costo principale per risposte brevi.
+
+## Modelli e conversione
+
+- [Llama 3.1 8B Instruct MLX 4 bit](https://huggingface.co/mlx-community/Meta-Llama-3.1-8B-Instruct-4bit/tree/241a666dad6cb93c8ff213d39a7f34a36bf26db4) usa il percorso Llama dense. Il download occupa circa 4,53 GB e lo script controlla l’hash del file dei pesi.
+- Defiant Fable 9B usa l’architettura Qwen3.5. Il [convertitore](../ssd_kv/qwen.py) accetta lo specifico blob GGUF locale con SHA-256 `7bb1add7edb0caf63fcbb8f07c5a0871e71ced2dffaf7445ada5f4fc9a39ea1b`. Il GGUF viene aperto in sola lettura. Il proiettore visivo separato non viene caricato. Le matrici Q6_K e la testa di uscita BF16 vengono dequantizzate a blocchi e ricodificate in MLX affine 8 bit, gruppi da 64. La copia occupa circa 8,9 GiB. La conversione comporta un ulteriore arrotondamento.
+- Il ripristino dell’ordine delle teste ricorrenti e dei parametri di decadimento segue le trasformazioni presenti nel [convertitore Qwen di llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/conversion/qwen.py). Per l’inferenza testuale si usano i moduli MLX-LM GatedDeltaNet e la proiezione con gate prevista da Qwen3.5. Il [tokenizer base](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a) corrisponde al GGUF sui primi 248.070 ID. Gli ulteriori 250 ID audio e padding del GGUF non sono coperti. Si usa il template testuale Qwen di base e si disabilita il ragionamento esplicito nel launcher.
+- I confronti interni al 9B usano sempre la stessa copia convertita. I risultati non stabiliscono equivalenza numerica o comportamentale con Ollama. Non è stato aggiunto un backend a Ollama e le richieste inviate alla sua API non attivano questa cache.
+
+## Riproduzione
+
+Per una nuova installazione, dopo i passaggi nel README, eseguire i comandi seguenti. La conversione richiede il file locale esatto e una destinazione nuova. Sul Mac configurato i pesi sono già presenti.
+
+```sh
+sh scripts/download_8b.sh
+sh scripts/download_qwen_tokenizer.sh
+.venv/bin/python -m ssd_kv.qwen "/percorso/al/blob/sha256-7bb1add7edb0caf63fcbb8f07c5a0871e71ced2dffaf7445ada5f4fc9a39ea1b"
+```
+
+Per ripetere i test usare nuove directory. Le prove caricano un solo modello alla volta. Il controllo residente richiede abbastanza memoria per l’intero contesto.
+
+```sh
+.venv/bin/python -m pytest -q
+.venv/bin/python -m ssd_kv.compare --model .models/llama8 --ram-mib 24 --disk-mib 256 --prefetch --repeat 5 --output results/nuovo-8b
+.venv/bin/python -m ssd_kv.compare --model .models/defiant --ram-mib 8 --disk-mib 128 --prefetch --repeat 5 --output results/nuovo-9b
+.venv/bin/python -m ssd_kv.recall --model .models/llama8 --ram-mib 24 --prefetch --output results/nuovo-8b/recall.jsonl
+.venv/bin/python -m ssd_kv.recall --model .models/defiant --ram-mib 8 --prefetch --output results/nuovo-9b/recall.jsonl
+```
+
+[Tabella e dati delle prove](../results/SELEZIONE.md). I manifest contengono le impronte SHA-256 dei sorgenti al momento delle misure. Una copia dei sorgenti di misura è in [selection-source](../results/selection-source). Lo script `scripts/selection_report.py` verifica i byte attesi e rigenera il report dai due esperimenti originali.

@@ -1,0 +1,39 @@
+{
+  "mode": "fp16",
+  "start_unix": 1797428119.416857,
+  "resident_allocated": 188743680,
+  "decode_read_bytes": 0,
+  "decode_write_bytes": 0,
+  "ttft_ms": 2081.3592919148505,
+  "prefill_tps": 3933.487135932192,
+  "decode_tps": 85.88767206761257,
+  "p50_ms": 6.5083124209195375,
+  "p95_ms": 24.071748391725116,
+  "latency_ms": [
+    27.16704225167632,
+    6.3887909054756165,
+    6.531749852001667,
+    6.484874989837408
+  ],
+  "prefill_read_bytes": 0,
+  "prefill_write_bytes": 0,
+  "mlx_peak": 628036508,
+  "mlx_active": 458953352,
+  "mlx_cache": 3015145196,
+  "rss_start": 423510016,
+  "rss_max_sampled": 432963584,
+  "system_delta": {
+    "swap": 0,
+    "disk_read": 1531904,
+    "disk_write": 188416,
+    "available": -1737179136
+  },
+  "predictions": [
+    7042,
+    30,
+    198,
+    198,
+    1780
+  ],
+  "text": " Paris.\n\nWhat"
+}
