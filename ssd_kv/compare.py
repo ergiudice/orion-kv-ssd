@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .__main__ import arguments
-from .benchmark import SEED, manifest, pressure, run, system
+from .benchmark import SEED, finish, manifest, run
 from .model import load_local
 
 
@@ -81,7 +81,7 @@ def main():
                 row.update(case=i, vs_exact=compare(target, scores), vs_resident=compare(baseline, scores),
                            saved_fraction=1-row["decode_read_bytes"]/exact["decode_read_bytes"])
                 print(json.dumps(row, allow_nan=False), file=f, flush=True)
-    (root/"end.json").write_text(json.dumps(dict(system=system(), pressure=pressure()), indent=2))
+    finish(root)
 
 
 if __name__ == "__main__":

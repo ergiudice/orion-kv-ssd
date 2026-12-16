@@ -5,9 +5,7 @@ import importlib.metadata
 import json
 import platform
 import random
-import shutil
-import subprocess
-import sys
+import re
 import time
 from contextlib import ExitStack
 from pathlib import Path
@@ -26,14 +24,23 @@ MODES = ["fp16", "q8", "q4", "exact"]
 process = psutil.Process()
 
 
-def system():
-    disk = psutil.disk_io_counters()
-    return dict(swap=psutil.swap_memory().used, disk_read=disk.read_bytes,
-                disk_write=disk.write_bytes, available=psutil.virtual_memory().available)
+def benchmark_args(args):
+    # Allow only experiment settings. Paths and future CLI flags stay local.
+    keys = ("ram_mib", "disk_mib", "page", "prefetch", "cached",
+            "context", "contexts", "decode", "repeat")
+    return {key: vars(args)[key] for key in keys if key in vars(args)}
 
 
-def pressure():
-    return subprocess.check_output(["memory_pressure", "-Q"], text=True).strip().splitlines()[-1]
+def finish(root):
+    (root/"end.json").write_text(json.dumps({"completed": True}, indent=2))
+
+
+def model_artifact(name):
+    # Avoid recording unrelated files in the local model directory.
+    return name in {"config.json", "generation_config.json", "tokenizer.json",
+                    "tokenizer_config.json", "special_tokens_map.json", "tokenizer.model",
+                    "model.safetensors.index.json"} or bool(
+        re.fullmatch(r"(?:model|weights)(?:-\d+(?:-of-\d+)?)?\.safetensors", name))
 
 
 def manifest(model, args):
@@ -42,24 +49,25 @@ def manifest(model, args):
         with path.open("rb") as f:
             return hashlib.file_digest(f, "sha256").hexdigest()
     a = full_layers(model)[0].self_attn
-    return dict(device=mx.device_info(), os=platform.platform(), python=sys.version,
+    device = mx.device_info()
+    return dict(device={k: device[k] for k in ("device_name", "memory_size")},
+                python=".".join(platform.python_version_tuple()[:2]),
                 versions={p: importlib.metadata.version(p) for p in ("mlx", "mlx-lm", "numpy", "psutil")},
                 files={p.name: digest(p) for p in root.iterdir()
-                       if p.suffix in (".safetensors", ".json", ".model")},
+                       if model_artifact(p.name) and p.is_file()},
                 source={p.name: digest(p) for p in Path("ssd_kv").glob("*.py")},
                 layers=len(model.layers), full_layers=len(full_layers(model)),
                 heads=model.args.num_attention_heads, kv_heads=model.args.num_key_value_heads, dim=a.head_dim,
-                max_context=model.args.max_position_embeddings, free_bytes=shutil.disk_usage(args.directory).free,
-                pressure=pressure(), seed=SEED, args=vars(args), kv_dtype="float16", system=system())
+                max_context=model.args.max_position_embeddings,
+                seed=SEED, args=benchmark_args(args), kv_dtype="float16")
 
 
 def run(model, args, ids, mode, teacher=None):
     gc.collect()
     mx.clear_cache()
     mx.reset_peak_memory()
-    before = system()
     rss = [process.memory_info().rss]
-    info = dict(mode=mode, start_unix=time.time())
+    info = dict(mode=mode)
     paged = mode == "exact" or mode.startswith("sparse-")
     fraction = float(mode.split("-")[1])/100 if mode.startswith("sparse-") else 1.0
     with ExitStack() as stack:
@@ -105,14 +113,13 @@ def run(model, args, ids, mode, teacher=None):
         else:
             info.update(resident_allocated=sum(c.nbytes for c in cache),
                         decode_read_bytes=0, decode_write_bytes=0)
-        after = system()
         info.update(ttft_ms=elapsed*1000, prefill_tps=len(ids)/elapsed,
                     decode_tps=len(times)/sum(times), p50_ms=np.median(times)*1000,
                     p95_ms=np.percentile(times, 95)*1000, latency_ms=[t*1000 for t in times],
                     prefill_read_bytes=reads, prefill_write_bytes=writes,
                     mlx_peak=mx.get_peak_memory(), mlx_active=mx.get_active_memory(),
                     mlx_cache=mx.get_cache_memory(), rss_start=rss[0], rss_max_sampled=max(rss),
-                    system_delta={k: after[k]-before[k] for k in before}, predictions=predictions)
+                    predictions=predictions)
     return info, np.stack(snapshots)
 
 
@@ -155,7 +162,7 @@ def main():
                 print(json.dumps(info, allow_nan=False), file=f, flush=True)
                 print(index, mode, "tok/s", round(info["decode_tps"], 2), "max error",
                       round(info["max_logit_error"], 4), "agreement", agreement, flush=True)
-    (root/"end.json").write_text(json.dumps(dict(pressure=pressure(), system=system()), indent=2))
+    finish(root)
 
 
 if __name__ == "__main__":

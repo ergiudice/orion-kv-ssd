@@ -11,7 +11,7 @@ import psutil
 
 from .__main__ import arguments, options
 from .adapter import Session
-from .benchmark import manifest, system, pressure, SEED
+from .benchmark import SEED, finish, manifest
 from .model import load_local
 
 
@@ -71,7 +71,6 @@ def experiment(model, tok, args, context, f):
     position = int(.46*context)
     prefix[position:position+len(fact)] = fact
     question = enc("\nWhat color is locker ZETA? Answer: Locker ZETA is")
-    before = system()
     mx.clear_cache()
     mx.reset_peak_memory()
     with Session(model, **options(args), fraction=None, context_limit=context+len(question)) as s:
@@ -87,7 +86,7 @@ def experiment(model, tok, args, context, f):
                    question=question, prefill_s=elapsed, prefill_read_bytes=c.store.read_bytes,
                    write_bytes=c.store.written, slots=c.slots, hot_bytes=c.hot.nbytes,
                    reserve=c.reserve, index_bytes=c.index_bytes, nocache=c.store.nocache,
-                   record_bytes=c.store.record_bytes, pressure=pressure())
+                   record_bytes=c.store.record_bytes)
         print("prefill complete", round(elapsed, 2), flush=True)
         assert required == c.store.written
         reference = None
@@ -102,7 +101,7 @@ def experiment(model, tok, args, context, f):
             row.update(**pre, matches=hits, correct=row["answer"].lower()==expected,
                        saved=1-row["read_bytes"]/(required*len(question)),
                        max_error=float(np.abs(scores-reference).max()), mlx_peak=mx.get_peak_memory(),
-                       rss=psutil.Process().memory_info().rss, swap_delta=system()["swap"]-before["swap"])
+                       rss=psutil.Process().memory_info().rss)
             print(json.dumps(row, allow_nan=False), file=f, flush=True)
             print(context, fraction, row["answer"], hits, row["decisions"],
                   round(row["saved"],3), round(row["step_tps"],2), flush=True)
@@ -122,7 +121,7 @@ def main():
     with (root/"runs.jsonl").open("x") as f:
         for length in args.contexts:
             experiment(model, tok, args, length, f)
-    (root/"end.json").write_text(json.dumps(dict(system=system(), pressure=pressure()), indent=2))
+    finish(root)
 
 
 if __name__ == "__main__":

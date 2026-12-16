@@ -1,14 +1,9 @@
 {
   "device": {
-    "resource_limit": 499000,
-    "max_buffer_length": 14302248960,
-    "architecture": "applegpu_g16g",
-    "memory_size": 25769803776,
-    "max_recommended_working_set_size": 20401094656,
-    "device_name": "Apple M4"
+    "device_name": "Apple M4",
+    "memory_size": 25769803776
   },
-  "os": "macOS-27.0.1-arm64-arm-64bit",
-  "python": "3.11.18 (main, Oct 25 2026, 19:41:29) [Clang 21.0.0 (clang-2100.3.34.2)]",
+  "python": "3.11",
   "versions": {
     "mlx": "0.32.5",
     "mlx-lm": "0.32.2",
@@ -41,29 +36,18 @@
   "kv_heads": 8,
   "dim": 128,
   "max_context": 131072,
-  "free_bytes": 1347071152128,
-  "pressure": "System-wide memory free percentage: 37%",
   "seed": 42,
   "args": {
-    "model": ".models/llama8",
     "ram_mib": 24,
     "disk_mib": 256,
     "page": 128,
-    "directory": ".",
     "prefetch": true,
     "cached": false,
     "context": 1088,
     "decode": 12,
-    "repeat": 5,
-    "output": "results/llama8-selection"
+    "repeat": 5
   },
   "kv_dtype": "float16",
-  "system": {
-    "swap": 2916089856,
-    "disk_read": 12376763387904,
-    "disk_write": 6346820407296,
-    "available": 4809228288
-  },
   "cases": [
     [
       [

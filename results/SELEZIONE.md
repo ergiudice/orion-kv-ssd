@@ -45,7 +45,7 @@ Qui anche la domanda viene elaborata un token alla volta dopo il prefill. Il mod
 
 ## Memoria e limiti
 
-I pesi di Defiant sono stati ricodificati da GGUF a MLX 8 bit. I suoi 24 stati ricorrenti rimangono residenti. I limiti di 8 e 24 MiB riguardano il pool KV, i buffer e l’indice. Lo swap globale del Mac era circa 2,7 GiB con Llama caricato, 7,3 GiB con Defiant caricato e 7,0 GiB alla fine della serie Defiant. I contatori sono acquisiti dopo il caricamento dei pesi e includono gli altri processi. Non isolano la causa della variazione. Le prove usano un limite KV imposto. Non dimostrano un superamento della RAM fisica.
+I pesi di Defiant sono stati ricodificati da GGUF a MLX 8 bit. I suoi 24 stati ricorrenti rimangono residenti. I limiti di 8 e 24 MiB riguardano il pool KV, i buffer e l’indice. Le prove usano un limite KV imposto. Non dimostrano un superamento della RAM fisica.
 
 ## Controllo sul GGUF originale
 

@@ -1,6 +1,6 @@
 # Misure su Apple M4
 
-Mediane tra esecuzioni per velocità, TTFT e letture del sistema. Per i picchi e l’errore si riporta il massimo. Il minimo accordo greedy confronta cinque posizioni dello stesso prompt per contesto.
+Mediane tra esecuzioni per velocità e TTFT. Per i picchi e l’errore si riporta il massimo. Il minimo accordo greedy confronta cinque posizioni dello stesso prompt per contesto.
 
 | Token | File | Modo | Prove | TTFT ms | Token/s | KV allocata MiB¹ | Picco MLX MiB | RSS campionato MiB | Δ max logits | Accordo |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -22,14 +22,14 @@ Mediane tra esecuzioni per velocità, TTFT e letture del sistema. Per i picchi e
 
 ## Traffico della modalità exact
 
-| Token | Politica | Letture prompt MB | Letture MB/passo | Scritture totali MB | Letture sistema MB | Massima variazione assoluta swap MB |
-|---:|---|---:|---:|---:|---:|---:|
-| 512 | F_NOCACHE | 9.22 | 11.52 | 12.29 | 39.44 | 0.00 |
-| 512 | cache OS | 9.22 | 11.52 | 12.29 | 0.20 | 0.00 |
-| 2048 | F_NOCACHE | 322.56 | 48.38 | 49.15 | 505.85 | 0.00 |
-| 8187 | F_NOCACHE | 5999.62 | 193.54 | 193.54 | 7417.50 | 0.00 |
+| Token | Politica | Letture prompt MB | Letture MB/passo | Scritture totali MB |
+|---:|---|---:|---:|---:|
+| 512 | F_NOCACHE | 9.22 | 11.52 | 12.29 |
+| 512 | cache OS | 9.22 | 11.52 | 12.29 |
+| 2048 | F_NOCACHE | 322.56 | 48.38 | 49.15 |
+| 8187 | F_NOCACHE | 5999.62 | 193.54 | 193.54 |
 
-Le prime tre colonne di traffico misurano byte richiesti dall’applicazione. I contatori di sistema coprono l’intero Mac per tutta la prova, incluse altre applicazioni.
+I byte indicano le richieste logiche dell’applicazione. La cache del sistema operativo può influire sul traffico fisico dell’SSD.
 
 ## Letture posizionali su file da 64 MiB
 

@@ -1,9 +1,3 @@
 {
-  "pressure": "System-wide memory free percentage: 67%",
-  "system": {
-    "swap": 2949644288,
-    "disk_read": 12351412312576,
-    "disk_write": 6340679719424,
-    "available": 8638775296
-  }
+  "completed": true
 }

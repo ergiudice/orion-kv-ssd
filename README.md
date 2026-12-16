@@ -69,3 +69,19 @@ The same long-context settings can be used for a text file on the 8B model.
 .venv/bin/python -m ssd_kv --model .models/llama8 --page 512 --ram-mib 96 \
   --disk-mib 2304 --adaptive --prefetch --tokens 64 < prompt.txt
 ```
+
+## Benchmark data
+
+Use `prompts/` for private input files and a fresh directory under `results/` for each run. Git ignores new files there by default. Changes to previously published files are still tracked. Review synthetic prompts, token IDs and model filenames before sharing a run. Token IDs can be decoded.
+
+The published benchmarks retain chip and RAM capacity, software versions, checksums and process measurements. The current benchmark tools omit local paths, wall-clock timestamps, free space and system-wide counters. The archived code in `results/selection-source/` predates these changes. Use `ssd_kv/` for new runs.
+
+## Evaluating Orion at work?
+
+If you are testing Orion at your company or integrating it into a commercial product, you are welcome to [contact @ergiudice through a GitHub issue](https://github.com/ergiudice/orion-kv-ssd/issues/new). Context lengths, memory budgets and integration feedback are especially useful. Issues are public, so please leave out confidential information.
+
+Contact is optional. Apache 2.0 permits evaluation and commercial use without prior approval.
+
+## License
+
+Copyright 2026 ergiudice. Orion KV-SSD is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution. Third-party dependencies and model weights remain subject to their own licenses.

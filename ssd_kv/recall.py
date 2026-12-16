@@ -43,7 +43,7 @@ def main():
                     text = tok.decode(generated)
                     first = text.strip().lower().split()
                     hit = bool(first and first[0].strip(".,!?;:*") == expected)
-                    row = dict(model=args.model, prefix=len(prefix), location=location,
+                    row = dict(prefix=len(prefix), location=location,
                                question_tokens=len(question), expected=expected, fraction=fraction,
                                answer=text, hit=hit, ids=generated, slots=s.cache.slots,
                                question_and_decode_bytes=s.cache.store.read_bytes-before)

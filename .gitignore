@@ -22,4 +22,29 @@ __pycache__/
 prompts/
 private/
 runs/
-results/local*/
+
+# Private inputs, exports and development credentials
+prompt*.txt
+prompt*.md
+prompt*.json
+prompt*.jsonl
+*.log
+*.p12
+*.pfx
+*.keychain*
+.netrc
+.pypirc
+secrets/
+credentials.json
+secrets.json
+.ipynb_checkpoints/
+.idea/
+.vscode/
+
+# New measurements are local by default. Published fixtures remain tracked.
+/results/*
+manifest.json
+reference.json
+end.json
+runs.jsonl
+recall.jsonl

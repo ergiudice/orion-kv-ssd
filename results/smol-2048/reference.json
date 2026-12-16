@@ -1,6 +1,5 @@
 {
   "mode": "fp16",
-  "start_unix": 1797428073.396218,
   "resident_allocated": 53084160,
   "decode_read_bytes": 0,
   "decode_write_bytes": 0,
@@ -22,12 +21,6 @@
   "mlx_cache": 301809644,
   "rss_start": 424525824,
   "rss_max_sampled": 432373760,
-  "system_delta": {
-    "swap": 0,
-    "disk_read": 0,
-    "disk_write": 0,
-    "available": -281608192
-  },
   "predictions": [
     7042,
     30,

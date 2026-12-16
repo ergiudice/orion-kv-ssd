@@ -23,7 +23,7 @@ La risposta va su stdout, i contatori JSON su stderr. Per un prompt corto è nor
 
 ## Prima prova con SmolLM2 del 16 dicembre 2026
 
-Mac M4 con 24 GiB, macOS 27.0.1, MLX 0.32.5 su Metal, MLX-LM 0.32.2. [SmolLM2 135M Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/tree/12fd25f77366fa6b3b4b768ec3050bf629380bac) ha 30 layer, 9 teste query, 3 teste KV, dimensione 64. I pesi floating point sono stati convertiti in FP16 per tutti i percorsi. Ogni token richiede 23.040 byte KV FP16.
+Mac M4 con 24 GiB, MLX 0.32.5 su Metal, MLX-LM 0.32.2. [SmolLM2 135M Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/tree/12fd25f77366fa6b3b4b768ec3050bf629380bac) ha 30 layer, 9 teste query, 3 teste KV, dimensione 64. I pesi floating point sono stati convertiti in FP16 per tutti i percorsi. Ogni token richiede 23.040 byte KV FP16.
 
 | Token di prompt | Prove | FP16 residente tok/s | Exact su file tok/s | Primo token exact | Letture per passo exact |
 |---:|---:|---:|---:|---:|---:|
@@ -78,17 +78,33 @@ Per eseguire solo i test di archiviazione senza Metal usa `.venv/bin/python -m p
 
 ## Ripetere le misure
 
-I benchmark richiedono una cartella di destinazione nuova. Per riprodurre le tabelle in una copia pulita, usa gli stessi nomi delle cartelle sotto results. Per una prova aggiuntiva scegli un nome diverso.
+Ogni benchmark richiede una cartella nuova. Per ripetere le prove senza sovrascrivere i dati pubblicati, scegli una destinazione locale libera.
 
 ```sh
-.venv/bin/python -m ssd_kv.benchmark --output results/smol-512 --prefetch
-.venv/bin/python -m ssd_kv.benchmark --output results/smol-512-cached --prefetch --cached
-.venv/bin/python -m ssd_kv.benchmark --output results/smol-2048 --prefetch --context 2048
-.venv/bin/python -m ssd_kv.benchmark --output results/smol-8187 --prefetch --context 8187 --repeat 1
-.venv/bin/python scripts/io_probe.py > results/io.jsonl
-.venv/bin/python scripts/report.py > results/RISULTATI.md
+.venv/bin/python -m ssd_kv.benchmark --output results/local/smol-512 --prefetch
+.venv/bin/python -m ssd_kv.benchmark --output results/local/smol-512-cached --prefetch --cached
+.venv/bin/python -m ssd_kv.benchmark --output results/local/smol-2048 --prefetch --context 2048
+.venv/bin/python -m ssd_kv.benchmark --output results/local/smol-8187 --prefetch --context 8187 --repeat 1
+.venv/bin/python scripts/io_probe.py > results/local/io.jsonl
+.venv/bin/python scripts/report.py results/local > results/local/RISULTATI.md
 ```
 
 Il modello è già caricato al momento della misura. Un primo passaggio FP16 genera la continuazione di riferimento. Le altre prove usano gli stessi token in ingresso per confrontare i logits a parità di prefisso. Ogni misura comprende il primo token e quattro passi di decode, anche oltre un eventuale EOS. Il TTFT include inizializzazione della cache e prefill. L’ordine delle quattro modalità è randomizzato con seed 42. Il benchmark residente alloca la KV completa, quindi usare solo contesti che entrano in memoria. Per la sola generazione su file usare il comando principale.
 
-I manifest registrano hardware, hash dei sorgenti e dei file del modello, parametri e prompt sintetico. Le righe JSONL separano byte applicativi e contatori globali di macOS. F_NOCACHE è una richiesta al sistema operativo. Le prove con cache ordinaria non impongono che i dati siano già caldi. Il microbenchmark legge un file temporaneo da 64 MiB senza svuotare le cache di sistema.
+I manifest registrano chip, capacità della RAM, versioni software, impronte dei sorgenti e del modello, parametri e prompt sintetico. Le misure di I/O indicano i byte richiesti dal motore. F_NOCACHE è una richiesta al sistema operativo. Le prove con cache ordinaria non impongono che i dati siano già caldi. Il microbenchmark legge un file temporaneo da 64 MiB senza svuotare le cache di sistema.
+
+## Dati dei benchmark
+
+Usa `prompts/` per gli input privati. Git ignora i nuovi file in `prompts/` e `results/`, ma continua a tracciare le modifiche ai file già pubblicati. Prima di condividere una prova verifica i prompt, i nomi dei file del modello e gli ID dei token, dai quali si può ricostruire il testo.
+
+Gli strumenti in `ssd_kv/` omettono percorsi locali, orari di esecuzione, spazio libero e contatori globali del Mac. Per le nuove misure usa questi strumenti. La copia storica in `results/selection-source/` precede le modifiche alla raccolta dei dati.
+
+## Prove in azienda e uso commerciale
+
+Se stai valutando Orion in azienda o lo stai integrando in un prodotto commerciale, puoi [contattare @ergiudice aprendo una issue su GitHub](https://github.com/ergiudice/orion-kv-ssd/issues/new). Sono particolarmente utili la lunghezza dei contesti, i limiti di memoria e le esperienze di integrazione. Le issue sono pubbliche, quindi evita informazioni riservate.
+
+Il contatto è facoltativo. La licenza Apache 2.0 consente le prove e l’uso commerciale senza autorizzazione preventiva.
+
+## Licenza
+
+Copyright 2026 ergiudice. Orion KV-SSD è distribuito con [licenza Apache 2.0](LICENSE). Le attribuzioni sono in [NOTICE](NOTICE). Le dipendenze esterne e i pesi dei modelli conservano le rispettive licenze.
