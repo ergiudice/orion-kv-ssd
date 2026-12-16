@@ -1,4 +1,4 @@
-# VelaKV · KV cache attiva su SSD
+# Orion KV-SSD · KV cache attiva su SSD
 
 [English](README.md) · [Installazione su un altro Mac](#installazione-su-un-altro-mac)
 
@@ -6,9 +6,9 @@ Prototipo locale per Mac Apple Silicon. Durante l’elaborazione del prompt e la
 
 ## Avvio sul Mac già configurato
 
-Per **Defiant Fable 9B** o **Llama 3.1 8B** apri [Avvia selettivo.command](Avvia%20selettivo.command) dal Finder. Scegli il modello e la percentuale di pagine da rileggere durante la generazione. Con 100 usi la modalità esatta. La modalità selettiva è approssimata. La versione di Defiant è una copia MLX 8 bit ricavata dal GGUF locale, solo testo. Il modello originale di Ollama rimane invariato.
+Per **Defiant Fable 9B** o **Llama 3.1 8B** apri [Avvia selettivo.command](Avvia%20selettivo.command) dal Finder. Scegli il modello e la percentuale di pagine da rileggere durante la generazione. Con 100 usi la modalità esatta. Con `auto` il motore cambia quota per strato e token. La modalità selettiva è approssimata. La versione di Defiant è una copia MLX 8 bit ricavata dal GGUF locale, solo testo. Il modello originale di Ollama rimane invariato.
 
-[Guida alla selezione e alla conversione](docs/selezione.md) · [Benchmark 8B e 9B](results/SELEZIONE.md)
+[Guida alla selezione e alla conversione](docs/selezione.md) · [Benchmark 8B e 9B](results/SELEZIONE.md) · [Contesti da 8.448 e 16.640 token](results/LONG_CONTEXT.md)
 
 Per il test leggero con SmolLM2 apri **Avvia.command** dal Finder. Premi Invio per eseguire la prova incorporata, oppure scrivi una domanda su una riga. Digita `esci` per terminare. Ogni domanda apre una sessione indipendente. Il piccolo modello dimostrativo risponde meglio in inglese. Il primo caricamento può richiedere qualche secondo.
 
@@ -43,6 +43,7 @@ Per ogni lunghezza, tutti e cinque gli argmax di exact coincidono con la baselin
 |---|---:|---|
 | `--model` | .models/smol | Cartella locale Llama full attention oppure copia testuale di Defiant prodotta dal convertitore. |
 | `--ram-mib` | 4 | Limite per pool, riserva di trasferimento e indice. |
+| `--adaptive` | spento | Sceglie tra il 25%, il 50% e il 100% a ogni passo per strato. Incompatibile con `--fraction`. |
 | `--fraction` | 1 | Quota delle pagine su file per ogni passo di decode, maggiore di 0 e fino a 1. |
 | `--disk-mib` | 256 | Dimensione logica massima del file della sessione, inclusi header e padding. |
 | `--page` | 128 | Token per pagina e dimensione massima del chunk di prefill. |
@@ -59,7 +60,7 @@ Per adattare il budget a un altro modello calcola P = 4 × teste KV × dimension
 - [PageStore](ssd_kv/store.py) usa un file temporaneo privato per sessione, record SKV1 numerati per pagina assoluta e layer, CRC32 e I/O posizionale. Gli offset si calcolano senza un indice che cresce con il contesto. Il file viene chiuso a fine sessione o dopo un errore interno. Nessuna garanzia di cancellazione fisica o ripresa dopo arresto.
 - [PagedKV](ssd_kv/cache.py) mantiene un anello preallocato per layer. Scrive una pagina completa quando ne serve lo spazio, una sola volta. Verifica il limite disco prima del passo. Le pagine parziali restano in memoria.
 - [Session](ssd_kv/adapter.py) riusa i moduli MLX-LM senza modificarli. Applica RoPE in posizione assoluta. [Exact](ssd_kv/attention.py) accumula massimo, denominatore e numeratore in FP32, sincronizzando ogni blocco. Tutte le pagine storiche sono visibili. Il nuovo chunk è triangolare causale. Il costo di lettura per token cresce linearmente con la cache su file e il prefill completo può generare traffico quadratico.
-- Batch singolo, una richiesta per sessione, nessuna estensione del contesto. Testati SmolLM2 e modelli Llama sintetici anche con proiezioni a 4 bit. La quantizzazione KV riguarda i controlli residenti. Le prove 8B e 9B usano limiti KV imposti. Restano da validare contesti oltre la memoria fisicamente disponibile, fallback automatico, rollback speculativo, Unsloth/LoRA, GGUF generici, server OpenAI e kernel dedicati.
+- Batch singolo, una richiesta per sessione, nessuna estensione del contesto. Testati SmolLM2 e modelli Llama sintetici anche con proiezioni a 4 bit. La quantizzazione KV riguarda i controlli residenti. Le prove 8B e 9B usano limiti KV imposti. Restano da validare contesti oltre la memoria fisicamente disponibile, garanzie di accuratezza adattiva, rollback speculativo, Unsloth/LoRA, GGUF generici, server OpenAI e kernel dedicati.
 
 ## Installazione su un altro Mac
 

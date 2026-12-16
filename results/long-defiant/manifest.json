@@ -1,0 +1,85 @@
+{
+  "device": {
+    "resource_limit": 499000,
+    "max_buffer_length": 14302248960,
+    "architecture": "applegpu_g16g",
+    "memory_size": 25769803776,
+    "max_recommended_working_set_size": 20401094656,
+    "device_name": "Apple M4"
+  },
+  "os": "macOS-27.0.1-arm64-arm-64bit",
+  "python": "3.11.18 (main, Oct 25 2026, 19:41:29) [Clang 21.0.0 (clang-2100.3.34.2)]",
+  "versions": {
+    "mlx": "0.32.5",
+    "mlx-lm": "0.32.2",
+    "numpy": "2.4.6",
+    "psutil": "7.2.2"
+  },
+  "files": {
+    "weights-013.safetensors": "0befad2e58ee7310e7430d44b41cca1a36cd5ea79ab475426f8d3820d846fcef",
+    "weights-006.safetensors": "e1a62ec607b5f37e38de8b01de5d90c7c0ffdd411cb0759981bae8891a271ba9",
+    "weights-003.safetensors": "f0d0e8ef8c1d191850e25849f1ee9780cf49e0b80030c67136165303710d4009",
+    "tokenizer_config.json": "316230d6a809701f4db5ea8f8fc862bc3a6f3229c937c174e674ff3ca0a64ac8",
+    "weights-016.safetensors": "56ee89ff431b93545b6e252853b26b97cf7ffc324c19c9b1c75df974812f6ecc",
+    "weights-015.safetensors": "a8afa3b3303b2d1720224e91714b9488309d5018d7676d880bcfc7af87c9d2fb",
+    "config.json": "bce0d863c8b7380db02caf147e58e07022e7956b915f4a5cae15eac622502cc3",
+    "weights-009.safetensors": "48d7493a8f0c6bbd12033aaa842a21af6273db46aa1d80b8a3fbde656eb91ff5",
+    "tokenizer.json": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+    "weights-000.safetensors": "d235615cfee6653ccef33c256f4c10fe9a6de3e4762a9b65ce3b055a4bc54076",
+    "weights-005.safetensors": "7b9a477a527a513f8fc52df90a6ff71f57d71b4adeea83233ce18f07d11e9b08",
+    "weights-010.safetensors": "2f47a7993c25e86d59d422e35ed30dd74f51664f14f73f3d4bc89458027aee1e",
+    "weights-002.safetensors": "188d7fe3b571ce78aa069eed9fa9953f1ca20220113d98cf77b53f99b73d9057",
+    "weights-007.safetensors": "e49a929597fcb76d385d9d1aaedcb7bc57681ef740d1a417330c24457c43beac",
+    "weights-012.safetensors": "ddb8ecf66b4e3e3c7c5dc2c75e210f266fabf75c241f6bf7b98ed97bfc8db729",
+    "weights-011.safetensors": "7497438f6af3a232b3c762f04f64619ccc2d3c3fc704b0c2b0a0db61b3e2c0e3",
+    "weights-004.safetensors": "8b07f07c15fccc7aa53d1d82881ca8ece852c71d5a3b207780da840b23adbf84",
+    "weights-001.safetensors": "c4aad11d5b06b4fe94363b8f7f4c7796f4f4291636ea66234e86d693f337e5e3",
+    "weights-008.safetensors": "02739ed439e44a9288e070f5e9719bec9798a463150244f49cc2ab190db903b3",
+    "weights-014.safetensors": "864cc124747a68bc14f03719eeb4d0520fe84b71051e9396d4aea620e10099d2"
+  },
+  "source": {
+    "store.py": "4ee11edfec5fe94546f2b3a0a0c3e0e08a32b30ea65b70a6877c13dff599efab",
+    "attention.py": "8301c30eabfea41f2d4620c94afb45d3b64fbeeb9ddc4ceaf7429c8ee5e88584",
+    "benchmark.py": "9eafaa2b19ed4a3694125b41deeaefaf519ee445a307e2a32eb1f762cf29b5e7",
+    "index.py": "8da32376e9557b9e8f95fccf339969b01cf237d68137d46e4c75cf326f460251",
+    "recall.py": "fb3da533b28f81385c848810e0ff79e7dd6ec82c2db6c4deff3e67678ca43d18",
+    "adapter.py": "62123854e4c8b4ead81c08e57b63e5882eed6086f89a60d056d96cf1e238a15a",
+    "long_context.py": "b570020a75b8d3f48aee33d7f90f77a4421f45b263b6a5113352340c0e8593e3",
+    "cache.py": "478c456b62e6fb4bc57f3bde6c20467eb9cd9a1a3d3ae735bc84163883b3c611",
+    "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "model.py": "f261ff7931418304a08955b9baec5f75dbd1f71bc4fd561a9cd29ddaec3d0464",
+    "qwen.py": "5b85ec66394ed44aaac64553a11c9efa30b0a2ab2224b2b82c80697e4dee59da",
+    "compare.py": "82bfb246ca2ae5a4944843778a21a54e7c7324e21b5d4fb62fd38b7fb37aaab3",
+    "__main__.py": "f3527e7e6c9e5395cda25a26d0c75f5f9df16df4b753609d35f3c7d79cccf459"
+  },
+  "layers": 32,
+  "full_layers": 8,
+  "heads": 16,
+  "kv_heads": 4,
+  "dim": 256,
+  "max_context": 262144,
+  "free_bytes": 1332465643520,
+  "pressure": "System-wide memory free percentage: 34%",
+  "seed": 42,
+  "args": {
+    "model": ".models/defiant",
+    "ram_mib": 32,
+    "disk_mib": 2304,
+    "page": 512,
+    "directory": ".",
+    "prefetch": true,
+    "cached": false,
+    "contexts": [
+      8448,
+      16640
+    ],
+    "output": "results/long-defiant"
+  },
+  "kv_dtype": "float16",
+  "system": {
+    "swap": 8244559872,
+    "disk_read": 12600671617024,
+    "disk_write": 6377070530560,
+    "available": 4390748160
+  }
+}

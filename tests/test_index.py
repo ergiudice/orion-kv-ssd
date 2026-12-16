@@ -38,3 +38,25 @@ def test_query_changes_reads_and_all_pages_recoverable(prefetch):
 def test_invalid_fraction(fraction):
     with pytest.raises(ValueError):
         PagedKV(1, 1, 8, 128, 30000, 2**20, 1280, fraction=fraction)
+
+
+def test_adaptive_limits_and_fallback():
+    idx = PageIndex(1, 8, 1, 8)
+    q = np.ones((1, 1, 8), "f2")
+    for p in range(8):
+        idx.add(0, p, np.full((1, 8, 8), 10 if p == 4 else 0, "f2"))
+    assert idx.select(0, q, None) == [0, 4]
+    assert list(idx.select(0, -q, None)) == list(range(8))
+    idx.bounds[0, 5:7] = 10
+    assert idx.select(0, q, None) == [0, 4, 5, 6]
+    assert idx.decisions == {25: 1, 50: 1, 100: 1}
+    with pytest.raises(ValueError):
+        PageIndex(1, 1, 1, 8).add(0, 0, np.full((1, 8, 8), np.nan, "f2"))
+
+
+def test_extrema_match_fp16():
+    rng = np.random.default_rng(42)
+    idx = PageIndex(1, 1, 8, 128)
+    keys = rng.normal(size=(8, 512, 128)).astype("f2")
+    idx.add(0, 0, keys)
+    np.testing.assert_array_equal(idx.bounds[0, 0], np.stack([keys.min(1), keys.max(1)]))

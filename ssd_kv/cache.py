@@ -10,7 +10,7 @@ from .store import PageStore
 class PagedKV:
     def __init__(self, layers, heads, dim, page_tokens, ram_bytes, disk_bytes,
                  context, directory=None, nocache=True, prefetch=False, fraction=1.0):
-        if not 0 < fraction <= 1:
+        if fraction is not None and not 0 < fraction <= 1:
             raise ValueError('Frazione richiesta fuori da (0, 1]')
         self.fraction = fraction
         if min(context, page_tokens, layers, heads, dim) < 1:
@@ -25,11 +25,11 @@ class PagedKV:
             row = layers * self.store.page_bytes
             pages = (context+self.page-1)//self.page
             capacity = min(pages-1, disk_bytes//(layers*self.store.record_bytes))
-            self.index_bytes = capacity*layers*heads*dim*4 if fraction < 1 else 0
+            self.index_bytes = capacity*layers*heads*dim*4 if fraction != 1 else 0
             self.slots = min((ram_bytes - self.reserve - self.index_bytes) // row, pages)
             if self.slots < 1:
                 raise BufferError(f"Budget KV minimo {row + self.reserve + self.index_bytes} byte")
-            self.index = PageIndex(layers, capacity, heads, dim) if fraction < 1 else None
+            self.index = PageIndex(layers, capacity, heads, dim) if fraction != 1 else None
             self.hot = np.empty((layers, self.slots, *self.store.shape), dtype=np.float16)
             self.pool = ThreadPoolExecutor(max_workers=1) if prefetch else None
         except Exception:
@@ -52,7 +52,7 @@ class PagedKV:
         end = self.positions[layer]
         cold = self.cold_count(end)
         pages = range(cold)
-        if query is not None and self.index is not None and cold:
+        if query is not None and self.fraction != 1 and cold:
             if self.index.count[layer] != cold:
                 raise RuntimeError("Indice e pagine disallineati")
             pages = self.index.select(layer, np.asarray(query), self.fraction)

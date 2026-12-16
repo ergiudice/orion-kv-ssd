@@ -1,0 +1,71 @@
+{
+  "device": {
+    "resource_limit": 499000,
+    "max_buffer_length": 14302248960,
+    "architecture": "applegpu_g16g",
+    "memory_size": 25769803776,
+    "max_recommended_working_set_size": 20401094656,
+    "device_name": "Apple M4"
+  },
+  "os": "macOS-27.0.1-arm64-arm-64bit",
+  "python": "3.11.18 (main, Oct 25 2026, 19:41:29) [Clang 21.0.0 (clang-2100.3.34.2)]",
+  "versions": {
+    "mlx": "0.32.5",
+    "mlx-lm": "0.32.2",
+    "numpy": "2.4.6",
+    "psutil": "7.2.2"
+  },
+  "files": {
+    "model.safetensors": "08eff50fa4eb1fe499ead69eaeb4c5177ae82f218da0b55e0e31d7a989debb92",
+    "tokenizer_config.json": "0514fcf4017bff6ac7bba1cd68247b841060f3d942c2d428d929d5a932477085",
+    "special_tokens_map.json": "6f38c73729248f6c127296386e3cdde96e254636cc58b4169d3fd32328d9a8ec",
+    "config.json": "e809729d4bc2d0fa9a920c91165dfbf79875821c1b357df2aaf51bff07df382e",
+    "tokenizer.json": "bbc1904d35169c542dffbe1f7589a5994ec7426d9e5b609d07bab876f32e97ab",
+    "model.safetensors.index.json": "9a76e05055778bb04cacb7aff616b378da0e57c87a181c932037a943efba5997"
+  },
+  "source": {
+    "store.py": "4ee11edfec5fe94546f2b3a0a0c3e0e08a32b30ea65b70a6877c13dff599efab",
+    "attention.py": "8301c30eabfea41f2d4620c94afb45d3b64fbeeb9ddc4ceaf7429c8ee5e88584",
+    "benchmark.py": "9eafaa2b19ed4a3694125b41deeaefaf519ee445a307e2a32eb1f762cf29b5e7",
+    "index.py": "8da32376e9557b9e8f95fccf339969b01cf237d68137d46e4c75cf326f460251",
+    "recall.py": "fb3da533b28f81385c848810e0ff79e7dd6ec82c2db6c4deff3e67678ca43d18",
+    "adapter.py": "62123854e4c8b4ead81c08e57b63e5882eed6086f89a60d056d96cf1e238a15a",
+    "long_context.py": "b570020a75b8d3f48aee33d7f90f77a4421f45b263b6a5113352340c0e8593e3",
+    "cache.py": "478c456b62e6fb4bc57f3bde6c20467eb9cd9a1a3d3ae735bc84163883b3c611",
+    "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "model.py": "f261ff7931418304a08955b9baec5f75dbd1f71bc4fd561a9cd29ddaec3d0464",
+    "qwen.py": "5b85ec66394ed44aaac64553a11c9efa30b0a2ab2224b2b82c80697e4dee59da",
+    "compare.py": "82bfb246ca2ae5a4944843778a21a54e7c7324e21b5d4fb62fd38b7fb37aaab3",
+    "__main__.py": "f3527e7e6c9e5395cda25a26d0c75f5f9df16df4b753609d35f3c7d79cccf459"
+  },
+  "layers": 32,
+  "full_layers": 32,
+  "heads": 32,
+  "kv_heads": 8,
+  "dim": 128,
+  "max_context": 131072,
+  "free_bytes": 1333703221248,
+  "pressure": "System-wide memory free percentage: 63%",
+  "seed": 42,
+  "args": {
+    "model": ".models/llama8",
+    "ram_mib": 96,
+    "disk_mib": 2304,
+    "page": 512,
+    "directory": ".",
+    "prefetch": true,
+    "cached": false,
+    "contexts": [
+      8448,
+      16640
+    ],
+    "output": "results/long-llama8"
+  },
+  "kv_dtype": "float16",
+  "system": {
+    "swap": 6152847360,
+    "disk_read": 12517417824256,
+    "disk_write": 6370937548800,
+    "available": 8019279872
+  }
+}

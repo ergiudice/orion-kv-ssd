@@ -1,10 +1,10 @@
-# VelaKV
+# Orion KV-SSD
 
 **SSD-backed KV cache for Apple Silicon, built on MLX-LM.**
 
-[Guida in italiano](README.it.md) · [Benchmarks](results/SELEZIONE.md) · [Implementation notes](docs/selezione.md)
+[Guida in italiano](README.it.md) · [Long-context probes](results/LONG_CONTEXT.md) · [Benchmarks](results/SELEZIONE.md) · [Implementation notes](docs/selezione.md)
 
-VelaKV keeps recent keys and values in a fixed-size ring and streams older pages from a temporary file during both prompt processing and token generation. The goal is to measure how much context a local model can use under a constrained KV memory budget, and what that costs in latency and accuracy.
+Orion KV-SSD keeps recent keys and values in a fixed-size ring and streams older pages from a temporary file during both prompt processing and token generation. The goal is to measure how much context a local model can use under a constrained KV memory budget, and what that costs in latency and accuracy.
 
 This is a research prototype for single-request, text-only inference. The current experiments impose a small KV budget on models that also fit in unified memory with a resident cache. Testing beyond physical memory capacity is still ahead.
 
@@ -48,6 +48,24 @@ Both models matched the full-read greedy choices on all 60 measured positions at
 
 See [raw Llama measurements](results/llama8-selection/runs.jsonl), [raw Defiant measurements](results/defiant-selection/runs.jsonl) and the [SmolLM2 context sweep](results/RISULTATI.md). The Defiant importer is specific to one Qwen3.5 GGUF checksum and converts a text-only copy to MLX. The paging engine runs inside MLX. Ollama was used separately for a [one-prompt sanity check](results/defiant-selection/ollama.json).
 
-## Next experiments
+## Adaptive reads
 
-Profile page transfer and attention separately, evaluate query-dependent read budgets, then test longer contexts against the same full-attention reference. The current selector uses a fixed fraction and ranks pages dynamically.
+Use `--adaptive` instead of `--fraction` to choose a page budget independently for each attention layer and decode token. The first page is always included. Among the remaining candidates the selector tests whether 25% or 50% of all cold pages suffice to cover 65% of the normalized head votes. When neither suffices, it reads every page. This is a heuristic and can miss relevant context. A full read on one layer cannot correct earlier approximations.
+
+The [long-context experiments](results/LONG_CONTEXT.md) use 512-token pages and hold the question out until after prefill. The common prefix is computed once for each length and model. All trials use the same cold file and restore the logical end of the last page and the recurrent state. Only the benchmark rewinds the tail. The full generation CLI is append-only.
+
+To repeat the experiments with the two models already installed, choose new output directories. Both commands run a long prefill and substantial disk reads. The Llama experiment uses about 2.2 GB of temporary storage at the longest tested prefix.
+
+```sh
+.venv/bin/python -m ssd_kv.long_context --model .models/llama8 --ram-mib 96 --output results/local-long-8b
+.venv/bin/python -m ssd_kv.long_context --model .models/defiant --ram-mib 32 --output results/local-long-9b
+```
+
+On the 16,640-token probes, adaptive reads reduced logical bytes by **71.1% for Llama** and **75.0% for Defiant** during the 14-token question. Including prefill, savings were 33.7% and 35.6%. Both retrieved the correct word. Defiant always chose the 25% budget in these probes. Testing on diverse documents and longer generated answers remains necessary.
+
+The same long-context settings can be used for a text file on the 8B model.
+
+```sh
+.venv/bin/python -m ssd_kv --model .models/llama8 --page 512 --ram-mib 96 \
+  --disk-mib 2304 --adaptive --prefetch --tokens 64 < prompt.txt
+```

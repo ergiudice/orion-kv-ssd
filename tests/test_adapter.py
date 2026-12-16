@@ -110,3 +110,59 @@ def test_hybrid_layers_match_resident():
             np.testing.assert_allclose(actual, expected, atol=.02, rtol=.01)
         assert len(s.recurrent) == len(s.cache.positions) == 2
         assert s.cache.store.read_bytes > 0
+
+
+def test_optimized_prefill_and_adaptive():
+    m = small()
+    opts = dict(page_tokens=32, ram_bytes=62000, disk_bytes=2**20, context_limit=320)
+    ids = list(range(32))*8 + [5]
+    with Session(m, **opts) as a, Session(m, fraction=None, **opts) as b:
+        for i in range(0, len(ids), 32):
+            reference = a.step(ids[i:i+32])
+        np.testing.assert_array_equal(np.asarray(reference), np.asarray(b.prefill(ids)))
+        assert b.cache.index.decisions == {}
+        y = b.step([2], decode=True)
+        assert np.isfinite(np.asarray(y)).all()
+        assert sum(b.cache.index.decisions.values()) == 2
+
+
+def test_benchmark_rewind():
+    from ssd_kv.long_context import trial
+    m = small()
+    with Session(m, page_tokens=32, ram_bytes=62000, disk_bytes=2**20,
+                 fraction=None, context_limit=320) as s:
+        s.prefill(list(range(32))*8 + [5])
+        with pytest.raises(ValueError), trial(s, .5, 32):
+            pass
+        with trial(s, 1., 1):
+            ref = np.asarray(s.step([3], decode=True))
+        with trial(s, .5, 2):
+            s.step([0], decode=True)
+            s.step([2], decode=True)
+        with trial(s, 1., 1):
+            np.testing.assert_array_equal(np.asarray(s.step([3], decode=True)), ref)
+
+
+def test_rewind_recurrent_state():
+    from mlx_lm.models.qwen3_5 import TextModel, TextModelArgs
+    from ssd_kv.long_context import trial
+    mx.random.seed(42)
+    args = TextModelArgs(model_type="qwen3_5", hidden_size=128, intermediate_size=256,
+                         num_hidden_layers=2, full_attention_interval=2,
+                         num_attention_heads=2, num_key_value_heads=1, head_dim=64,
+                         linear_num_value_heads=2, linear_num_key_heads=1,
+                         linear_key_head_dim=128, linear_value_head_dim=128,
+                         vocab_size=256, max_position_embeddings=512)
+    m = TextModel(args)
+    m.set_dtype(mx.float16)
+    m.eval()
+    with Session(m, page_tokens=32, ram_bytes=52000, disk_bytes=2**20,
+                 fraction=None, context_limit=320) as s:
+        s.prefill(list(range(32))*8 + [5])
+        with trial(s, 1., 1):
+            ref = np.asarray(s.step([3], decode=True))
+        with trial(s, None, 2):
+            s.step([0], decode=True)
+            s.step([2], decode=True)
+        with trial(s, 1., 1):
+            np.testing.assert_array_equal(np.asarray(s.step([3], decode=True)), ref)

@@ -25,7 +25,17 @@ class Session:
                              context=context, **options)
         self.closed = False
 
-    def step(self, ids, *, decode=False):
+    def prefill(self, ids):
+        """Read out the vocabulary only once, after the last prompt chunk."""
+        if not ids:
+            raise ValueError("Prefisso vuoto")
+        last = len(ids)
+        p = self.cache.page
+        for start in range(0, last, p):
+            y = self.step(ids[start:start+p], readout=start+p >= last)
+        return y
+
+    def step(self, ids, *, decode=False, readout=True):
         if self.closed:
             raise RuntimeError("Sessione chiusa")
         n = len(ids)
@@ -68,6 +78,10 @@ class Session:
                 hidden = hidden + layer.mlp(layer.post_attention_layernorm(hidden))
                 mx.eval(hidden)
                 del k, v, q, out
+            if not readout:
+                if not mx.all(mx.isfinite(hidden)).item():
+                    raise FloatingPointError("Stato non finito")
+                return None
             y = logits(self.model, self.model.model.norm(hidden))
             mx.eval(y)
             if not mx.all(mx.isfinite(y)).item():

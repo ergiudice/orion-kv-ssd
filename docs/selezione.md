@@ -2,7 +2,7 @@
 
 ## Uso sul Mac configurato
 
-Apri **Avvia selettivo.command**. Premi Invio per usare Defiant Fable 9B e scegli 25, 50 o 100. Il valore proposto è 50. Premi ancora Invio per la prova integrata, oppure scrivi una domanda. Ogni richiesta avvia una nuova sessione. Il comando usa MLX direttamente. Non occorre avviare Ollama e non si deve caricare contemporaneamente la stessa rete nei due motori.
+Apri **Avvia selettivo.command**. Premi Invio per usare Defiant Fable 9B e scegli auto, 25, 50 o 100. Il valore proposto è 50. Premi ancora Invio per la prova integrata, oppure scrivi una domanda. Ogni richiesta avvia una nuova sessione. Il comando usa MLX direttamente. Non occorre avviare Ollama e non si deve caricare contemporaneamente la stessa rete nei due motori.
 
 Dalla directory del progetto, per usare un file di testo come prompt si può eseguire il comando seguente.
 
@@ -57,3 +57,18 @@ Per ripetere i test usare nuove directory. Le prove caricano un solo modello all
 ```
 
 [Tabella e dati delle prove](../results/SELEZIONE.md). I manifest contengono le impronte SHA-256 dei sorgenti al momento delle misure. Una copia dei sorgenti di misura è in [selection-source](../results/selection-source). Lo script `scripts/selection_report.py` verifica i byte attesi e rigenera il report dai due esperimenti originali.
+
+## Modalità adattiva e prove lunghe
+
+L’opzione `--adaptive` sostituisce `--fraction`. La scelta si ripete per ogni layer di attenzione completa a ogni passo di decode. La pagina iniziale rientra sempre nel budget, ma è esclusa dal calcolo dei voti. Per le altre pagine, il selettore calcola la media dei voti delle teste e li ordina per rilevanza. Se le pagine ammesse dal budget del 25% raccolgono almeno il 65% dei voti, usa quel budget. Altrimenti ripete il controllo al 50%. Se anche questo è insufficiente, oppure ci sono meno di quattro pagine su file, legge tutto. Il 65% è una soglia sperimentale. La massa dei voti non equivale alla massa dell’attenzione. La modalità esatta dall’inizio resta il riferimento.
+
+La demo Finder usa pagine da 128 token e budget volutamente bassi. Per un file lungo su Defiant già convertito, dalla cartella del progetto usa il comando seguente.
+
+```sh
+.venv/bin/python -m ssd_kv --model .models/defiant --page 512 --ram-mib 32 \
+    --disk-mib 2304 --prefetch --adaptive --tokens 64 < prompt.txt
+```
+
+Per Llama usa `--model .models/llama8 --ram-mib 96`. Il JSON riporta quante volte il motore ha scelto ciascuna quota. La CLI salta il calcolo dei logits intermedi durante il prefill. La riduzione min/max dell’indice usa un temporaneo FP32 durante lo scaricamento di ogni pagina. Gli estremi memorizzati restano FP16.
+
+Nelle [prove lunghe](../results/LONG_CONTEXT.md), ogni modello riceve due prefissi sintetici, da 8.448 e 16.640 token. Il fatto da ritrovare compare al 46% del prefisso. Soltanto la domanda finale è elaborata un token alla volta con ciascuna politica. Confrontiamo i passi al secondo e la prima parola della risposta. I tre percorsi condividono il prefill esatto e la stessa disposizione delle pagine su file. Il banco di prova ripristina le posizioni e gli stati ricorrenti fra i tentativi. I token aggiunti devono restare nell’ultima pagina parziale. Questo meccanismo è confinato alle prove e non costituisce un rollback generale. Le prove sono singole e le velocità dipendono anche dal carico di sistema.

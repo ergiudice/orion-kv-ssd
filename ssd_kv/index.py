@@ -1,5 +1,6 @@
 """Quest-inspired page ranking for one decode token. No page is discarded."""
 import math
+from collections import Counter
 
 import numpy as np
 
@@ -8,14 +9,20 @@ class PageIndex:
     def __init__(self, layers, capacity, heads, dim):
         self.bounds = np.empty((layers, capacity, 2, heads, dim), np.float16)
         self.count = [0] * layers
+        self.decisions = Counter()
 
     def add(self, layer, page, keys):
-        if page != self.count[layer] or not np.isfinite(keys).all():
+        if page != self.count[layer]:
             raise ValueError("Pagina non contigua o key non finite")
         target = self.bounds[layer, page]
         # Inputs are already FP16. The extrema are actual elements of the page.
-        np.min(keys, axis=1, out=target[0])
-        np.max(keys, axis=1, out=target[1])
+        # Float32 reduction is faster on Apple Silicon. During eviction the
+        # read queue is empty, so this fits in the existing transfer reserve.
+        expanded = keys.astype(np.float32)
+        np.min(expanded, axis=1, out=target[0])
+        np.max(expanded, axis=1, out=target[1])
+        if not np.isfinite(target).all():
+            raise ValueError("Key non finite")
         self.count[layer] += 1
 
     def scores(self, layer, query):
@@ -35,13 +42,30 @@ class PageIndex:
             )
         return scores * (dim**-0.5)
 
+    @staticmethod
+    def adaptive_limit(ordered_votes, n):
+        # Exclude pinned page 0. Votes are normalized per query head, then
+        # averaged. Coverage is a ranking heuristic, not attention mass.
+        if n < 4:
+            return n, 100
+        for pct in (25, 50):
+            limit = (n*pct + 99)//100
+            if limit > 1 and ordered_votes[:limit-1].sum() >= .65:
+                return limit, pct
+        return n, 100
+
     def select(self, layer, query, fraction):
         n = self.count[layer]
-        limit = math.ceil(n * fraction)
-        if limit >= n:
-            return range(n)
-        if limit == 1:
-            return [0]
+        if fraction is None:
+            if n < 4:
+                self.decisions[100] += 1
+                return range(n)
+        else:
+            limit = math.ceil(n * fraction)
+            if limit >= n:
+                return range(n)
+            if limit == 1:
+                return [0]
         scores = self.scores(layer, query)[1:]
         if not np.isfinite(scores).all():
             raise FloatingPointError("Punteggi delle pagine non finiti")
@@ -49,6 +73,12 @@ class PageIndex:
         # keeping one global budget rather than multiplying it by the head count.
         votes = np.exp(scores - scores.max(axis=0))
         votes /= votes.sum(axis=0)
-        ranking = votes.sum(axis=(1, 2))
-        chosen = np.argsort(ranking, kind="stable")[-(limit-1):] + 1
+        ranking = votes.mean(axis=(1, 2))
+        order = np.argsort(ranking, kind="stable")[::-1]
+        if fraction is None:
+            limit, pct = self.adaptive_limit(ranking[order], n)
+            self.decisions[pct] += 1
+            if limit == n:
+                return range(n)
+        chosen = order[:limit-1] + 1
         return [0, *sorted(chosen.tolist())]

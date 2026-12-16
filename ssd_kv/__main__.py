@@ -29,7 +29,9 @@ def options(args):
 
 def main():
     parser = arguments()
-    parser.add_argument("--fraction", type=float, default=1.0,
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--adaptive", action="store_true", help="scegli 25/50/100%% per strato e token")
+    mode.add_argument("--fraction", type=float, default=1.0,
                         help="frazione delle pagine su file in decode, 1 = exact")
     parser.add_argument("--tokens", type=int, default=32)
     parser.add_argument("--raw", action="store_true", help="non applicare il template chat")
@@ -48,10 +50,9 @@ def main():
         ids = tok.encode(text, add_special_tokens=False)
     if not ids or len(ids)+args.tokens > model.args.max_position_embeddings:
         parser.error("Prompt vuoto o finestra nativa superata")
-    with Session(model, **options(args), fraction=args.fraction, context_limit=len(ids)+args.tokens) as s:
+    with Session(model, **options(args), fraction=None if args.adaptive else args.fraction, context_limit=len(ids)+args.tokens) as s:
         store = s.cache.store
-        for i in range(0, len(ids), args.page):
-            y = s.step(ids[i:i+args.page])
+        y = s.prefill(ids)
         prefill = store.read_bytes
         full_read = 0
         generated = []
@@ -68,7 +69,9 @@ def main():
         actual = store.read_bytes-prefill
         saving = round(100*(1-actual/full_read), 2) if full_read else None
         print(json.dumps(dict(prompt_tokens=len(ids), output_tokens=len(generated),
-                              fraction=args.fraction, index_bytes=s.cache.index_bytes,
+                              fraction="adaptive" if args.adaptive else args.fraction,
+                              decisions=dict(s.cache.index.decisions) if args.adaptive else {},
+                              index_bytes=s.cache.index_bytes,
                               hot_bytes=s.cache.hot.nbytes, staging_budget=s.cache.reserve,
                               prefill_read_bytes=prefill, decode_read_bytes=actual,
                               full_decode_bytes_same_slots=full_read, saved_percent=saving,

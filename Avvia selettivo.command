@@ -17,12 +17,14 @@ if [[ ! -x .venv/bin/python || ! -f .models/$model/config.json ]]; then
     read -r "?Premi Invio per uscire."
     exit 1
 fi
-echo "Percentuale delle pagine su file da leggere per passo. 100 usa tutta la cache."
-read -r "quota?25, 50 o 100 [50] > "
+echo "Auto decide per strato e token. 100 usa tutta la cache."
+echo "Con pagine da 128 token, usa prompt brevi per questa demo."
+read -r "quota?auto, 25, 50 o 100 [50] > "
 case "$quota" in
-    25) fraction=.25 ;;
-    50|"") fraction=.50 ;;
-    100) fraction=1 ;;
+    auto|AUTO) mode=(--adaptive) ;;
+    25) mode=(--fraction .25) ;;
+    50|"") mode=(--fraction .50) ;;
+    100) mode=(--fraction 1) ;;
     *) echo "Percentuale non valida."; exit 1 ;;
 esac
 echo "Usa Invio per la prova automatica o scrivi esci per chiudere."
@@ -40,6 +42,6 @@ while read -r "question?Domanda > "; do
         fi
     fi
     printf '%s' "$question" | .venv/bin/python -m ssd_kv --model ".models/$model" \
-        --prefetch --ram-mib "$budget" --disk-mib 512 --fraction "$fraction" --tokens "$limit" \
+        --prefetch --ram-mib "$budget" --disk-mib 512 "${mode[@]}" --tokens "$limit" \
         || echo "Richiesta interrotta."
 done
