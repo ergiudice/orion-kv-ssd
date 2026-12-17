@@ -9,7 +9,7 @@ from .store import PageStore
 
 class PagedKV:
     def __init__(self, layers, heads, dim, page_tokens, ram_bytes, disk_bytes,
-                 context, directory=None, nocache=True, prefetch=False, fraction=1.0):
+                 context, directory=None, nocache=True, prefetch=False, fraction=1.0, ssd_bits=16):
         if fraction is not None and not 0 < fraction <= 1:
             raise ValueError('Frazione richiesta fuori da (0, 1]')
         self.fraction = fraction
@@ -18,10 +18,13 @@ class PagedKV:
         self.context = context
         self.page = page_tokens
         self.positions = [0] * layers
-        self.store = PageStore(layers, heads, self.page, dim, disk_bytes, directory, nocache)
+        self.store = PageStore(layers, heads, self.page, dim, disk_bytes, directory, nocache, ssd_bits)
         try:
             # One current and one queued record, MLX import and incoming FP16 chunk.
             self.reserve = 2 * self.store.record_bytes + 2 * self.store.page_bytes
+            if self.store.codec:
+                # The encoded page, its FP16 input and GPU quantization outputs.
+                self.reserve += 2 * self.store.page_bytes
             row = layers * self.store.page_bytes
             pages = (context+self.page-1)//self.page
             capacity = min(pages-1, disk_bytes//(layers*self.store.record_bytes))
@@ -39,8 +42,9 @@ class PagedKV:
     def cold_count(self, end):
         return max(0, (end+self.page-1)//self.page - self.slots)
 
-    def check_step(self, n):
-        if not 1 <= n <= self.page or len(set(self.positions)) != 1:
+    def check_step(self, n, *, initial=False):
+        if (n < 1 or len(set(self.positions)) != 1 or
+                (self.positions[0] != 0 if initial else n > self.page)):
             raise ValueError("Chunk non valido o layer disallineati")
         end = self.positions[0] + n
         if end > self.context:
@@ -48,7 +52,7 @@ class PagedKV:
         if self.cold_count(end) * len(self.positions) * self.store.record_bytes > self.store.limit:
             raise BufferError("Budget SSD insufficiente per il prossimo passo")
 
-    def blocks(self, layer, query=None):
+    def selected(self, layer, query=None):
         end = self.positions[layer]
         cold = self.cold_count(end)
         pages = range(cold)
@@ -56,14 +60,26 @@ class PagedKV:
             if self.index.count[layer] != cold:
                 raise RuntimeError("Indice e pagine disallineati")
             pages = self.index.select(layer, np.asarray(query), self.fraction)
+        return pages
+
+    def blocks(self, layer, query=None, *, pages=None, lazy=False):
+        end = self.positions[layer]
+        cold = self.cold_count(end)
+        if pages is None:
+            pages = self.selected(layer, query)
+        spans = self.store.spans(pages, merge=lazy)
+        span = next(spans, None)
         pending = None
-        for offset, p in enumerate(pages):
-            kv = pending.result() if pending else self.store.read(layer, p)
+        while span is not None:
+            payloads = pending.result() if pending else self.store.read_span(layer, *span)
+            span = next(spans, None)
             pending = None
-            if self.pool and offset + 1 < len(pages):
-                pending = self.pool.submit(self.store.read, layer, pages[offset+1])
-            yield kv
-            del kv
+            if self.pool and span is not None:
+                pending = self.pool.submit(self.store.read_span, layer, *span)
+            for payload in payloads:
+                kv = self.store.unpack(payload)
+                yield kv if lazy else np.asarray(kv)
+            del payloads, payload, kv
         for p in range(cold, (end+self.page-1)//self.page):
             yield self.hot[layer, p % self.slots, :, :, :min(self.page, end-p*self.page), :]
 

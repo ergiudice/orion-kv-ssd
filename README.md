@@ -29,11 +29,26 @@ Press Return at the prompt for a built-in demo. To force a longer prompt through
 
 The answer goes to stdout. JSON on stderr reports logical file reads and writes. Short prompts may fit entirely in the ring. Set `--fraction 1` for full attention, the default. The memory budget covers the FP16 page pool, transfer reserve and page index. Weights, recurrent states, allocator caches, working tensors and macOS memory fall outside that budget.
 
+## Faster inference with bounded extra memory
+
+Open [Avvia veloce.command](Avvia%20veloce.command) or run this command for independent requests with one model load. Type `esci` to exit.
+
+```sh
+.venv/bin/python -m ssd_kv --interactive --stream --adaptive --prefetch \
+  --workspace-mib 32 --reuse-mib 6 --lookahead --ram-mib 4 --ssd-bits 16 --tokens 96
+```
+
+During decoding, `--reuse-mib` sets aside part of the workspace for frequently used pages. `--lookahead` enables a worker to read one predicted page for the next attention layer while MLX computes the current layer. Only pages selected by the actual query enter attention. Both options are off by default in the CLI and enabled in the fast launcher.
+
+The standard CLI defaults to page streaming and FP16. With additional workspace, the engine processes the initial prompt layer by layer and merges adjacent selected reads before using MLX fused attention. `--workspace-mib` covers retained hidden chunks and a layer’s KV during prefill, or the estimated attention inputs during decoding. It is separate from `--ram-mib` and excludes transient kernel allocations. When space runs out, Orion continues with smaller page operations.
+
+`--ssd-bits 8` or `4` compresses only evicted KV pages. Both modes are lossy. Use 16 for fidelity. See the [Italian performance guide and benchmark commands](docs/velocita.md). The measurements below predate these optional paths.
+
 ## How it works
 
 - [Storage](ssd_kv/store.py) uses a private temporary file, fixed-size records, checksums and positional I/O. The file is closed at the end of each session.
 - [Exact attention](ssd_kv/attention.py) visits every page and combines the results with an online softmax in FP32. Numerical differences from native attention are possible.
-- [Selective decode](ssd_kv/index.py) ranks pages using per-head key extrema and the current query, inspired by [Quest](https://proceedings.mlr.press/v235/tang24l.html). It keeps the first page and recent tokens, then spends the remaining read budget on high-scoring pages. Prefill remains exact. Skipping pages can change the answer.
+- [Selective decode](ssd_kv/index.py) ranks pages using per-head key extrema and the current query, inspired by [Quest](https://proceedings.mlr.press/v235/tang24l.html). It keeps the first page and recent tokens, then spends the remaining read budget on high-scoring pages. Prefill uses all pages. Skipping or quantizing pages can change the answer.
 
 ## Measurements on an Apple M4 with 24 GiB
 

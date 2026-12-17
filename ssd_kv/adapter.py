@@ -3,14 +3,26 @@ import mlx.core as mx
 import numpy as np
 from mlx_lm.models.cache import ArraysCache
 
+from .accelerated import fused, layer_prefill
 from .attention import exact
 from .cache import PagedKV
 from .model import full_layers, logits, validate
+from .pipeline import DecodePipeline
 
 
 class Session:
-    def __init__(self, model, context_limit=None, **options):
+    def __init__(self, model, context_limit=None, workspace_bytes=0,
+                 reuse_bytes=0, lookahead=False, **options):
         validate(model)
+        if workspace_bytes < 0:
+            raise ValueError("Spazio temporaneo negativo")
+        if not 0 <= reuse_bytes <= workspace_bytes // 2:
+            raise ValueError("Il riuso non può superare metà dello spazio temporaneo")
+        if lookahead:
+            options["prefetch"] = True
+        self.workspace = workspace_bytes
+        self.layer_first_tokens = 0
+        self.fused_calls = self.stream_calls = 0
         self.model = model
         layers = full_layers(model)
         self.recurrent = {i: ArraysCache(size=2) for i, layer in enumerate(model.layers)
@@ -23,15 +35,45 @@ class Session:
             context = context_limit
         self.cache = PagedKV(len(layers), model.args.num_key_value_heads, a.head_dim,
                              context=context, **options)
+        self.pipeline = (DecodePipeline(self.cache, reuse_bytes, lookahead)
+                         if reuse_bytes or lookahead else None)
         self.closed = False
+
+    def pipeline_stats(self):
+        return self.pipeline.stats() if self.pipeline else {}
+
+    @property
+    def layer_first(self):
+        return self.layer_first_tokens > 0
 
     def prefill(self, ids):
         """Read out the vocabulary only once, after the last prompt chunk."""
+        if self.closed:
+            raise RuntimeError("Sessione chiusa")
         if not ids:
             raise ValueError("Prefisso vuoto")
         last = len(ids)
         p = self.cache.page
-        for start in range(0, last, p):
+        # Persistent hidden tiles plus one full FP16 KV layer. Kernel and MLP
+        # temporaries for one tile are outside this explicit workspace.
+        width = self.cache.store.page_bytes // p + 2 * self.model.args.hidden_size
+        limit = self.workspace // width
+        initial = last if last <= limit else limit // p * p
+        if self.cache.positions[0]:
+            initial = 0
+        if initial:
+            self.cache.check_step(last, initial=True)
+            if min(ids) < 0 or max(ids) >= self.model.args.vocab_size:
+                raise ValueError("ID token non valido")
+            try:
+                self.layer_first_tokens = initial
+                y = layer_prefill(self, ids[:initial], readout=initial == last)
+                if initial == last:
+                    return y
+            except BaseException:
+                self.close()
+                raise
+        for start in range(initial, last, p):
             y = self.step(ids[start:start+p], readout=start+p >= last)
         return y
 
@@ -46,6 +88,9 @@ class Session:
         if min(ids) < 0 or max(ids) >= self.model.args.vocab_size:
             raise ValueError("ID token non valido")
         try:
+            pipeline = self.pipeline if decode else None
+            if pipeline:
+                pipeline.predict(0)
             hidden = self.model.model.embed_tokens(mx.array([ids]))
             i = 0
             for number, layer in enumerate(self.model.layers):
@@ -67,8 +112,22 @@ class Session:
                 q = a.rope(q.transpose(0, 2, 1, 3), offset=pos)[0]
                 k = a.rope(k.transpose(0, 2, 1, 3), offset=pos)[0]
                 mx.eval(q, k, v)
-                pages = self.cache.blocks(i, query=q if decode else None)
-                out = exact(q, k, v, pages, a.scale)
+                selected = self.cache.selected(i, query=q if decode else None)
+                hot = pos - self.cache.cold_count(pos) * self.cache.page
+                tokens = hot + n + len(selected) * self.cache.page
+                # Allow space for imports, decompression and concatenation.
+                needed = 3 * tokens * (self.cache.store.page_bytes // self.cache.page)
+                # The retained pages share the workspace with fused attention.
+                available = self.workspace - (self.pipeline.budget if self.pipeline else 0)
+                fast = needed <= available
+                pages = (pipeline.blocks(i, selected, fast) if pipeline else
+                         self.cache.blocks(i, pages=selected, lazy=fast))
+                if fast:
+                    out = fused(q, k, v, pages, a.scale)
+                    self.fused_calls += 1
+                else:
+                    out = exact(q, k, v, pages, a.scale)
+                    self.stream_calls += 1
                 self.cache.append(i, np.asarray(k), np.asarray(v))
                 i += 1
                 out = out.transpose(1, 0, 2).reshape(1, n, -1)
@@ -76,7 +135,6 @@ class Session:
                     out = out * mx.sigmoid(gate.reshape(1, n, -1))
                 hidden = hidden + a.o_proj(out)
                 hidden = hidden + layer.mlp(layer.post_attention_layernorm(hidden))
-                mx.eval(hidden)
                 del k, v, q, out
             if not readout:
                 if not mx.all(mx.isfinite(hidden)).item():
@@ -96,6 +154,8 @@ class Session:
         if not self.closed:
             self.closed = True
             self.recurrent.clear()
+            if self.pipeline:
+                self.pipeline.close()
             self.cache.close()
 
     def __enter__(self):

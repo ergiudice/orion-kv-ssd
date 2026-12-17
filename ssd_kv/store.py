@@ -9,18 +9,26 @@ import numpy as np
 
 
 class PageStore:
-    # Each record is one layer, ordered by absolute page and then layer.
+    # An optional layer-major prefix precedes the usual page-major tail.
     header = struct.Struct("<4sIQQI")
 
-    def __init__(self, layers, heads, tokens, dim, disk_bytes, directory=None, nocache=True):
+    def __init__(self, layers, heads, tokens, dim, disk_bytes, directory=None, nocache=True, ssd_bits=16):
         if min(layers, heads, tokens, dim) < 1 or disk_bytes < 0:
             raise ValueError("Dimensioni o limite SSD non validi")
         self.layers = layers
         self.shape = (2, heads, tokens, dim)
         self.page_bytes = 4 * heads * tokens * dim
-        self.record_bytes = (self.header.size + self.page_bytes + 4095) // 4096 * 4096
+        self.prefix_pages = 0
+        self.bits = ssd_bits
+        self.codec = None
+        if ssd_bits != 16:
+            from .codec import ColdCodec
+            self.codec = ColdCodec(self.shape, ssd_bits)
+        self.payload_bytes = self.codec.size if self.codec else self.page_bytes
+        self.magic = {16: b"SKV1", 8: b"SKV8", 4: b"SKV4"}[ssd_bits]
+        self.record_bytes = (self.header.size + self.payload_bytes + 4095) // 4096 * 4096
         self.limit = disk_bytes
-        self.written = self.read_bytes = 0
+        self.written = self.read_bytes = self.read_calls = 0
         self.file = tempfile.TemporaryFile(dir=directory, buffering=0)
         self.nocache = False
         try:
@@ -34,6 +42,8 @@ class PageStore:
     def offset(self, layer, page):
         if not 0 <= layer < self.layers or page < 0:
             raise ValueError("Indirizzo pagina non valido")
+        if page < self.prefix_pages:
+            return (layer * self.prefix_pages + page) * self.record_bytes
         return (page * self.layers + layer) * self.record_bytes
 
     def append(self, layer, page, kv):
@@ -44,10 +54,11 @@ class PageStore:
             raise BufferError("Budget SSD esaurito")
         if kv.shape != self.shape or kv.dtype != np.float16 or not kv.flags.c_contiguous:
             raise ValueError("Pagina FP16 completa e contigua richiesta")
+        payload = self.codec.encode(kv) if self.codec else memoryview(kv).cast("B")
         record = bytearray(self.record_bytes)
-        self.header.pack_into(record, 0, b"SKV1", layer, page, self.page_bytes, zlib.crc32(kv))
+        self.header.pack_into(record, 0, self.magic, layer, page, self.payload_bytes, zlib.crc32(payload))
         data = memoryview(record)
-        data[self.header.size:self.header.size+self.page_bytes] = memoryview(kv).cast("B")
+        data[self.header.size:self.header.size+self.payload_bytes] = payload
         while data:
             count = os.pwrite(self.file.fileno(), data, offset)
             if count <= 0:
@@ -56,21 +67,52 @@ class PageStore:
             data = data[count:]
         self.written = offset
 
-    def read(self, layer, page):
+    def spans(self, pages, merge):
+        # Only the initial layer-major region can be coalesced. Never fetch
+        # gaps in a sparse selection or records belonging to another layer.
+        limit = max(1, (8 << 20) // self.record_bytes) if merge else 1
+        start = count = 0
+        for p in pages:
+            if count and (p != start+count or p >= self.prefix_pages or count >= limit):
+                yield start, count
+                count = 0
+            if count == 0:
+                start = p
+            count += 1
+        if count:
+            yield start, count
+
+    def read_span(self, layer, page, count):
+        if count < 1 or (count > 1 and page+count > self.prefix_pages):
+            raise ValueError("Intervallo non contiguo")
         offset = self.offset(layer, page)
-        if offset >= self.written:
+        length = self.record_bytes * count
+        if offset + length > self.written:
             raise IndexError("Pagina non ancora archiviata")
-        data = os.pread(self.file.fileno(), self.record_bytes, offset)
+        data = memoryview(os.pread(self.file.fileno(), length, offset))
+        self.read_calls += 1
         self.read_bytes += len(data)
-        if len(data) != self.record_bytes:
+        if len(data) != length:
             raise OSError("Pagina troncata")
-        magic, lno, pno, size, crc = self.header.unpack_from(data)
-        if (magic, lno, pno, size) != (b"SKV1", layer, page, self.page_bytes):
+        return [self._verify(data, i*self.record_bytes, layer, page+i) for i in range(count)]
+
+    def _verify(self, data, offset, layer, page):
+        magic, lno, pno, size, crc = self.header.unpack_from(data, offset)
+        if (magic, lno, pno, size) != (self.magic, layer, page, self.payload_bytes):
             raise OSError("Intestazione pagina non valida")
-        payload = memoryview(data)[self.header.size:self.header.size+size]
+        start = offset + self.header.size
+        payload = data[start:start+size]
         if zlib.crc32(payload) != crc:
             raise OSError("Checksum pagina non valido")
+        return payload
+
+    def unpack(self, payload):
+        if self.codec:
+            return self.codec.decode(payload)
         return np.frombuffer(payload, dtype=np.float16).reshape(self.shape)
+
+    def read(self, layer, page):
+        return np.asarray(self.unpack(self.read_span(layer, page, 1)[0]))
 
     def close(self):
         self.file.close()

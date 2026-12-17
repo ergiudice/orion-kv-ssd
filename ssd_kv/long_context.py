@@ -9,7 +9,7 @@ import mlx.core as mx
 import numpy as np
 import psutil
 
-from .__main__ import arguments, options
+from .__main__ import arguments, options, speed_options
 from .adapter import Session
 from .benchmark import SEED, finish, manifest
 from .model import load_local
@@ -28,6 +28,9 @@ def trial(s, fraction, steps):
     old = cache.fraction
     cache.fraction = fraction
     cache.index.decisions.clear()
+    pipeline = getattr(s, "pipeline", None)
+    if pipeline:
+        pipeline.reset_history()
     try:
         yield
     finally:
@@ -45,6 +48,7 @@ def trial(s, fraction, steps):
 def measure(s, tok, question, fraction):
     store = s.cache.store
     start = store.read_bytes
+    before = s.pipeline_stats()
     times, choices, scores = [], [], []
     with trial(s, fraction, len(question)):
         for t in question:
@@ -58,10 +62,17 @@ def measure(s, tok, question, fraction):
                read_bytes=store.read_bytes-start, step_tps=len(times)/sum(times),
                latency_ms=[x*1000 for x in times], predictions=choices,
                answer=tok.decode([choices[-1]]).strip())
+    if before:
+        after = s.pipeline_stats()
+        stats = {k: v if k in ("reuse_bytes", "reuse_budget") else v - before[k]
+                 for k, v in after.items()}
+        row["pipeline"] = stats
+        requested = (stats["requests"] - stats["hits"]) * store.record_bytes
+        assert row["read_bytes"] == requested + stats["wasted_bytes"]
     return row, np.stack(scores)
 
 
-def experiment(model, tok, args, context, f):
+def synthetic_prompt(tok, context):
     def enc(text):
         return tok.encode(text, add_special_tokens=False)
     filler = enc(" Locker ALFA is blue. Locker BRAVO is green. Locker CHARLIE is white.\n")
@@ -71,6 +82,11 @@ def experiment(model, tok, args, context, f):
     position = int(.46*context)
     prefix[position:position+len(fact)] = fact
     question = enc("\nWhat color is locker ZETA? Answer: Locker ZETA is")
+    return prefix, question, position, expected
+
+
+def experiment(model, tok, args, context, f):
+    prefix, question, position, expected = synthetic_prompt(tok, context)
     mx.clear_cache()
     mx.reset_peak_memory()
     with Session(model, **options(args), fraction=None, context_limit=context+len(question)) as s:
@@ -86,7 +102,8 @@ def experiment(model, tok, args, context, f):
                    question=question, prefill_s=elapsed, prefill_read_bytes=c.store.read_bytes,
                    write_bytes=c.store.written, slots=c.slots, hot_bytes=c.hot.nbytes,
                    reserve=c.reserve, index_bytes=c.index_bytes, nocache=c.store.nocache,
-                   record_bytes=c.store.record_bytes)
+                   layer_first=s.layer_first, layer_first_tokens=s.layer_first_tokens,
+                   ssd_bits=c.store.bits, record_bytes=c.store.record_bytes)
         print("prefill complete", round(elapsed, 2), flush=True)
         assert required == c.store.written
         reference = None
@@ -94,7 +111,10 @@ def experiment(model, tok, args, context, f):
             row, scores = measure(s, tok, question, fraction)
             if reference is None:
                 reference = scores
-                assert row["read_bytes"] == required*len(question)
+                if s.pipeline:
+                    assert row["pipeline"]["requests"] * c.store.record_bytes == required*len(question)
+                else:
+                    assert row["read_bytes"] == required*len(question)
             if fraction is None:
                 assert sum(row["decisions"].values()) == len(question)*c.store.layers
             hits = int((scores.argmax(1) == reference.argmax(1)).sum())
@@ -109,6 +129,7 @@ def experiment(model, tok, args, context, f):
 
 def main():
     parser = arguments()
+    speed_options(parser)
     parser.add_argument("--contexts", type=int, nargs="+", default=[8448, 16640])
     parser.add_argument("--output", required=True)
     parser.set_defaults(page=512, prefetch=True, disk_mib=2304)

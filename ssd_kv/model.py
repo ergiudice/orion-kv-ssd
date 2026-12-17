@@ -16,7 +16,7 @@ def load_local(path):
         return load_converted(path, spec)
     if spec["model_type"] != "llama" or spec.get("sliding_window"):
         raise ValueError("Serve un modello Llama full attention in formato MLX/safetensors")
-    model, tokenizer = load(str(path), tokenizer_config={"trust_remote_code": False})
+    model, tokenizer = load(str(path), lazy=True, tokenizer_config={"trust_remote_code": False})
     validate(model)
     model.set_dtype(mx.float16)
     model.eval()

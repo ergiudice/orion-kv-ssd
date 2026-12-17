@@ -6,6 +6,10 @@ Prototipo locale per Mac Apple Silicon. Durante l’elaborazione del prompt e la
 
 ## Avvio sul Mac già configurato
 
+Apri [Avvia veloce.command](Avvia%20veloce.command) per caricare il modello una volta e visualizzare la risposta durante la generazione. Ogni riga apre una sessione indipendente. Digita `esci` per liberare i pesi. Inizia con 16 bit. Se le letture su SSD sono il collo di bottiglia, prova 8 bit. La selezione adattiva e la compressione possono cambiare la risposta.
+
+[Guida alla modalità veloce e misure riproducibili](docs/velocita.md)
+
 Per **Defiant Fable 9B** o **Llama 3.1 8B** apri [Avvia selettivo.command](Avvia%20selettivo.command) dal Finder. Scegli il modello e la percentuale di pagine da rileggere durante la generazione. Con 100 usi la modalità esatta. Con `auto` il motore cambia quota per strato e token. La modalità selettiva è approssimata. La versione di Defiant è una copia MLX 8 bit ricavata dal GGUF locale, solo testo. Il modello originale di Ollama rimane invariato.
 
 [Guida alla selezione e alla conversione](docs/selezione.md) · [Benchmark 8B e 9B](results/SELEZIONE.md) · [Contesti da 8.448 e 16.640 token](results/LONG_CONTEXT.md)
@@ -49,18 +53,22 @@ Per ogni lunghezza, tutti e cinque gli argmax di exact coincidono con la baselin
 | `--page` | 128 | Token per pagina e dimensione massima del chunk di prefill. |
 | `--directory` | . | Cartella esistente sul volume scelto per il file temporaneo. |
 | `--prefetch` | spento | Avvia la lettura della pagina successiva con un solo worker. |
+| `--workspace-mib` | 0 | Memoria aggiuntiva per il prefisso, l’attenzione fusa e il riuso. |
+| `--reuse-mib` | 0 | Parte dello spazio temporaneo da riservare alle pagine frequenti, fino a metà del totale. |
+| `--lookahead` | spento | Anticipa la lettura per lo strato successivo e abilita anche `--prefetch`. |
+| `--ssd-bits` | 16 | Precisione delle pagine su file. 8 e 4 bit introducono approssimazione. |
 | `--cached` | spento | Lascia attiva la cache ordinaria del filesystem. Su Mac il default richiede F_NOCACHE. |
 | `--tokens` | 32 | Limite di generazione greedy, con arresto su EOS. |
 | `--raw` | spento | Passa direttamente il testo al tokenizer, utile senza template chat. |
 
-Per adattare il budget a un altro modello calcola P = 4 × teste KV × dimensione testa × token per pagina. Un record R contiene P più 28 byte di intestazione, arrotondati a multipli di 4 KiB. La riserva è 2R + 2P. In modalità selettiva sottrai anche lo spazio per l’indice descritto nella guida. Servono almeno la riserva più una pagina P per layer. Il numero di pagine per layer è la parte intera del budget rimanente diviso per P × layer, limitata alla finestra del modello. Esempio con 32 layer, 8 teste KV, dimensione 128 e pagine da 128 token, usa almeno 19 MiB. Il limite esclude pesi, temporanei FP32, grafi e allocatore MLX, oggetti Python e cache di macOS. Una pagina più grande aumenta anche il costo della matrice dei punteggi.
+Per il percorso FP16 standard, per adattare il budget a un altro modello calcola P = 4 × teste KV × dimensione testa × token per pagina. Un record R contiene P più 28 byte di intestazione, arrotondati a multipli di 4 KiB. La riserva è 2R + 2P. In modalità selettiva sottrai anche lo spazio per l’indice descritto nella guida. Servono almeno la riserva più una pagina P per layer. Il numero di pagine per layer è la parte intera del budget rimanente diviso per P × layer, limitata alla finestra del modello. Esempio con 32 layer, 8 teste KV, dimensione 128 e pagine da 128 token, usa almeno 19 MiB. Il limite esclude pesi, temporanei FP32, grafi e allocatore MLX, oggetti Python e cache di macOS. Una pagina più grande aumenta anche il costo della matrice dei punteggi.
 
 ## Implementazione e limiti
 
 - [PageStore](ssd_kv/store.py) usa un file temporaneo privato per sessione, record SKV1 numerati per pagina assoluta e layer, CRC32 e I/O posizionale. Gli offset si calcolano senza un indice che cresce con il contesto. Il file viene chiuso a fine sessione o dopo un errore interno. Nessuna garanzia di cancellazione fisica o ripresa dopo arresto.
 - [PagedKV](ssd_kv/cache.py) mantiene un anello preallocato per layer. Scrive una pagina completa quando ne serve lo spazio, una sola volta. Verifica il limite disco prima del passo. Le pagine parziali restano in memoria.
 - [Session](ssd_kv/adapter.py) riusa i moduli MLX-LM senza modificarli. Applica RoPE in posizione assoluta. [Exact](ssd_kv/attention.py) accumula massimo, denominatore e numeratore in FP32, sincronizzando ogni blocco. Tutte le pagine storiche sono visibili. Il nuovo chunk è triangolare causale. Il costo di lettura per token cresce linearmente con la cache su file e il prefill completo può generare traffico quadratico.
-- Batch singolo, una richiesta per sessione, nessuna estensione del contesto. Testati SmolLM2 e modelli Llama sintetici anche con proiezioni a 4 bit. La quantizzazione KV riguarda i controlli residenti. Le prove 8B e 9B usano limiti KV imposti. Restano da validare contesti oltre la memoria fisicamente disponibile, garanzie di accuratezza adattiva, rollback speculativo, Unsloth/LoRA, GGUF generici, server OpenAI e kernel dedicati.
+- Batch singolo, una richiesta per sessione, nessuna estensione del contesto. Testati SmolLM2 e modelli Llama sintetici anche con proiezioni a 4 bit. Nelle prove originali la quantizzazione KV riguarda i controlli residenti. Il nuovo percorso opzionale comprime le pagine su SSD. Le prove 8B e 9B usano limiti KV imposti. Restano da validare contesti oltre la memoria fisicamente disponibile, garanzie di accuratezza adattiva, rollback speculativo, Unsloth/LoRA, GGUF generici, server OpenAI e kernel dedicati.
 
 ## Installazione su un altro Mac
 

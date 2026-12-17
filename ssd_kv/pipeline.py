@@ -1,0 +1,137 @@
+"""Decode-only reuse of immutable pages and one speculative read per layer."""
+from collections import Counter
+
+import mlx.core as mx
+import numpy as np
+
+
+class DecodePipeline:
+    """All policy and MLX work runs on the caller. The worker only reads bytes."""
+
+    def __init__(self, cache, reuse_bytes, lookahead):
+        self.cache = cache
+        self.store = cache.store
+        self.pool = cache.pool if lookahead else None
+        self.slots = min(reuse_bytes // (self.store.page_bytes * self.store.layers),
+                         cache.cold_count(cache.context))
+        self.budget = self.slots * self.store.page_bytes * self.store.layers
+        self.pending = None
+        self.requests = self.hits = self.prefetched = self.useful = self.ready = 0
+        self.reset_history()
+
+    def reset_history(self):
+        # Rewound benchmark continuations should not warm one another.
+        self.resident = [{} for _ in self.cache.positions]
+        self.counts = [Counter() for _ in self.cache.positions]
+        self.previous = [() for _ in self.cache.positions]
+        self.stable = [() for _ in self.cache.positions]
+        self.cooldown = [0 for _ in self.cache.positions]
+        self.age = [0 for _ in self.cache.positions]
+
+    def predict(self, layer):
+        if self.pool is None or layer >= self.store.layers:
+            return
+        cold = self.cache.cold_count(self.cache.positions[layer])
+        if not cold:
+            return
+        resident = self.resident[layer]
+        # Page zero is always selected. For full reads any missing page is safe.
+        if 0 not in resident:
+            page = 0
+        elif self.cache.fraction == 1:
+            page = next((p for p in range(cold) if p not in resident), None)
+        elif self.cooldown[layer]:
+            self.cooldown[layer] -= 1
+            return
+        else:
+            # Only speculate after two consecutive selections by this layer.
+            page = next((p for p in self.stable[layer] if p not in resident and p < cold), None)
+        if page is not None:
+            if self.pending is not None:
+                raise RuntimeError("Prefetch precedente ancora attivo")
+            self.pending = (layer, page, self.pool.submit(self.store.read_span, layer, page, 1))
+            self.prefetched += 1
+
+    def _receive(self, layer, selected):
+        if self.pending is None:
+            return {}
+        target, page, future = self.pending
+        self.pending = None
+        if layer != target:
+            raise RuntimeError("Prefetch fuori sequenza")
+        ready = future.done()
+        # Always join, including wrong predictions. Surface integrity errors and
+        # account for all I/O before taking counters or starting another span.
+        payload = future.result()[0]
+        if page not in selected:
+            self.cooldown[layer] = 4
+            return {}
+        self.useful += 1
+        self.ready += int(ready)
+        return {page: self.store.unpack(payload)}
+
+    def _rank(self, layer, selected):
+        counts = self.counts[layer]
+        self.age[layer] += 1
+        if self.age[layer] % 8 == 0:
+            counts = Counter({p: v // 2 for p, v in counts.items() if v > 1})
+        counts.update(selected)
+        # Bound metadata even if the session continually selects different pages.
+        keep = max(8, 2 * self.slots)
+        if len(counts) > 2 * keep:
+            counts = Counter(dict(counts.most_common(keep)))
+        self.counts[layer] = counts
+        self.stable[layer] = sorted((p for p in self.previous[layer] if p in selected),
+                                    key=counts.__getitem__, reverse=True)
+        self.previous[layer] = tuple(p for p, _ in counts.most_common(keep) if p in selected)
+        if not self.slots:
+            return set()
+        # Retain page zero, then frequently requested pages. Preserve incumbents
+        # on ties to avoid replacing the entire cache on every token.
+        old = self.resident[layer]
+        candidates = set(old).union(selected)
+        return set(sorted(candidates, key=lambda p: (p != 0, -counts[p], p not in old, p))
+                   [:self.slots])
+
+    def blocks(self, layer, selected, fast):
+        """Fill holes from SSD and yield in exactly the selector's original order."""
+        selected_set = set(selected)
+        predicted = self._receive(layer, selected_set)
+        old = self.resident[layer]
+        self.requests += len(selected)
+        self.hits += len(selected_set.intersection(old))
+        admit = self._rank(layer, selected_set)
+        missing = [p for p in selected if p not in old and p not in predicted]
+        # The underlying iterator appends the hot ring after the requested pages.
+        source = self.cache.blocks(layer, pages=missing, lazy=fast)
+        new = {p: x for p, x in old.items() if p in admit}
+        for p in selected:
+            if p in old:
+                kv = old[p]
+            elif p in predicted:
+                kv = predicted.pop(p)
+            else:
+                kv = next(source)
+            if p in admit:
+                if isinstance(kv, np.ndarray):
+                    kv = mx.array(kv)
+                new[p] = kv
+            yield kv if fast else np.asarray(kv)
+        self.resident[layer] = new
+        yield from source
+        # All reads for this layer have finished. The next positional read runs
+        # during this layer's fused attention, MLP and the next QKV projection.
+        self.predict(layer + 1)
+
+    def stats(self):
+        return dict(reuse_budget=self.budget,
+                    reuse_bytes=sum(len(x) for x in self.resident)*self.store.page_bytes,
+                    requests=self.requests, hits=self.hits,
+                    prefetched=self.prefetched, useful=self.useful, ready=self.ready,
+                    wasted_bytes=(self.prefetched-self.useful)*self.store.record_bytes)
+
+    def close(self):
+        if self.pending is not None:
+            self.pending[2].cancel()
+            self.pending = None
+        self.resident.clear()

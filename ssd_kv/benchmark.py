@@ -27,7 +27,8 @@ process = psutil.Process()
 def benchmark_args(args):
     # Allow only experiment settings. Paths and future CLI flags stay local.
     keys = ("ram_mib", "disk_mib", "page", "prefetch", "cached",
-            "context", "contexts", "decode", "repeat")
+            "context", "contexts", "decode", "repeat", "workspace_mib", "ssd_bits",
+            "reuse_mib", "lookahead")
     return {key: vars(args)[key] for key in keys if key in vars(args)}
 
 
@@ -59,7 +60,8 @@ def manifest(model, args):
                 layers=len(model.layers), full_layers=len(full_layers(model)),
                 heads=model.args.num_attention_heads, kv_heads=model.args.num_key_value_heads, dim=a.head_dim,
                 max_context=model.args.max_position_embeddings,
-                seed=SEED, args=benchmark_args(args), kv_dtype="float16")
+                seed=SEED, args=benchmark_args(args), kv_dtype="float16",
+                ssd_bits=getattr(args, "ssd_bits", 16))
 
 
 def run(model, args, ids, mode, teacher=None):
