@@ -1,5 +1,7 @@
 """A fixed ring per layer. Positions are independent of storage addresses."""
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor, wait
+from itertools import islice
 
 import numpy as np
 
@@ -10,7 +12,9 @@ from .store import PageStore
 class PagedKV:
     def __init__(self, layers, heads, dim, page_tokens, ram_bytes, disk_bytes,
                  context, directory=None, nocache=True, prefetch=False, fraction=1.0, ssd_bits=16,
-                 fine=False):
+                 fine=False, read_depth=4):
+        if read_depth < 1:
+            raise ValueError("Profondità di lettura non valida")
         if fraction is not None and not 0 < fraction <= 1:
             raise ValueError('Frazione richiesta fuori da (0, 1]')
         self.fraction = fraction
@@ -21,21 +25,30 @@ class PagedKV:
         self.positions = [0] * layers
         self.store = PageStore(layers, heads, self.page, dim, disk_bytes, directory, nocache, ssd_bits)
         try:
-            # One current and one queued record, MLX import and incoming FP16 chunk.
-            self.reserve = 2 * self.store.record_bytes + 2 * self.store.page_bytes
-            if self.store.codec:
-                # The encoded page, its FP16 input and GPU quantization outputs.
-                self.reserve += 2 * self.store.page_bytes
+            # Small single-page reads need several in flight to use the SSD
+            # (100 KiB: 0.67 GB/s alone, 2 GB/s with four). No prefetch, one reader.
+            self.depth = read_depth if prefetch else 1
             row = layers * self.store.page_bytes
             pages = (context+self.page-1)//self.page
             capacity = min(pages-1, disk_bytes//(layers*self.store.record_bytes))
             self.index_bytes = capacity*layers*heads*dim*4 if fraction != 1 else 0
-            self.slots = min((ram_bytes - self.reserve - self.index_bytes) // row, pages)
+            # Queued records plus the current one, MLX import and incoming FP16
+            # chunk. The read window may only use RAM that no hot slot can use.
+            def plan(depth):
+                reserve = max(2, depth + 1) * self.store.record_bytes + 2 * self.store.page_bytes
+                if self.store.codec:
+                    # The encoded page, its FP16 input and GPU quantization outputs.
+                    reserve += 2 * self.store.page_bytes
+                return reserve, min((ram_bytes - reserve - self.index_bytes) // row, pages)
+            slots = plan(1)[1]
+            while self.depth > 1 and plan(self.depth)[1] < slots:
+                self.depth -= 1
+            self.reserve, self.slots = plan(self.depth)
             if self.slots < 1:
                 raise BufferError(f"Budget KV minimo {row + self.reserve + self.index_bytes} byte")
             self.index = PageIndex(layers, capacity, heads, dim, fine=fine) if fraction != 1 else None
             self.hot = np.empty((layers, self.slots, *self.store.shape), dtype=np.float16)
-            self.pool = ThreadPoolExecutor(max_workers=1) if prefetch else None
+            self.pool = ThreadPoolExecutor(max_workers=self.depth) if prefetch else None
         except Exception:
             self.store.close()
             raise
@@ -69,18 +82,33 @@ class PagedKV:
         if pages is None:
             pages = self.selected(layer, query)
         spans = self.store.spans(pages, merge=lazy)
-        span = next(spans, None)
-        pending = None
-        while span is not None:
-            payloads = pending.result() if pending else self.store.read_span(layer, *span)
-            span = next(spans, None)
-            pending = None
-            if self.pool and span is not None:
-                pending = self.pool.submit(self.store.read_span, layer, *span)
-            for payload in payloads:
-                kv = self.store.unpack(payload)
-                yield kv if lazy else np.asarray(kv)
-            del payloads, payload, kv
+        if self.pool is None:
+            for span in spans:
+                for payload in self.store.read_span(layer, *span):
+                    kv = self.store.unpack(payload)
+                    yield kv if lazy else np.asarray(kv)
+                    del payload, kv
+        else:
+            # Keep up to `depth` positional reads in flight, consumed in order.
+            window = deque(self.pool.submit(self.store.read_span, layer, *span)
+                           for span in islice(spans, self.depth))
+            try:
+                while window:
+                    payloads = window.popleft().result()
+                    span = next(spans, None)
+                    if span is not None:
+                        window.append(self.pool.submit(self.store.read_span, layer, *span))
+                    for payload in payloads:
+                        kv = self.store.unpack(payload)
+                        yield kv if lazy else np.asarray(kv)
+                        del payload, kv
+                    del payloads
+            finally:
+                # Abandoned or failed iteration: never leave reads running
+                # against a buffer budget that the caller considers released.
+                for future in window:
+                    future.cancel()
+                wait(window)
         for p in range(cold, (end+self.page-1)//self.page):
             yield self.hot[layer, p % self.slots, :, :, :min(self.page, end-p*self.page), :]
 

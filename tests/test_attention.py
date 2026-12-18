@@ -7,7 +7,8 @@ from ssd_kv.attention import exact
 
 @pytest.mark.parametrize("hq,hk,prefix,length,magnitude", [
     (4, 4, 0, 17, 1), (8, 2, 127, 1, 1), (9, 3, 128, 9, 1),
-    (4, 1, 129, 25, 1), (6, 2, 257, 5, 50), (4, 2, 511, 1, 1)
+    (4, 1, 129, 25, 1), (6, 2, 257, 5, 50), (4, 2, 511, 1, 1),
+    (6, 2, 300, 1, 50), (4, 2, 0, 1, 1),
 ])
 def test_dense_oracle(hq, hk, prefix, length, magnitude):
     rng = np.random.default_rng(42)

@@ -95,3 +95,23 @@ def test_multiple_hot_pages_and_isolated_files():
                 saved = np.concatenate(list(cache.blocks(0)), axis=2)
                 np.testing.assert_array_equal(saved, sign*data[:, :, :start+83])
         assert a.store.file.fileno() != b.store.file.fileno()
+
+
+def test_read_window_never_costs_a_hot_slot():
+    import numpy as np
+    from ssd_kv.cache import PagedKV
+    record = None
+    with PagedKV(2, 1, 8, 128, 1 << 20, 2**20, 4096, prefetch=False) as base:
+        record, slots = base.store.record_bytes, base.slots
+        assert base.depth == 1
+    # Room for exactly one hot row and a two-record reserve: the window shrinks.
+    with PagedKV(2, 1, 8, 128, base.reserve + 2*base.store.page_bytes, 2**20, 4096,
+                 prefetch=True) as tight:
+        assert tight.slots == 1 and tight.depth == 1
+    with PagedKV(2, 1, 8, 128, 1 << 20, 2**20, 4096, prefetch=True) as wide:
+        assert wide.depth == 4 and wide.slots == slots
+        for i in range(30):
+            wide.append(0, *np.full((2, 1, 128, 8), i, np.float16))
+            wide.append(1, *np.full((2, 1, 128, 8), i, np.float16))
+        got = [int(np.asarray(x)[0, 0, 0, 0]) for x in wide.blocks(0)]
+        assert got == list(range(30))
