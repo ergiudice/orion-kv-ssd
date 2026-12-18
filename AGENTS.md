@@ -28,6 +28,21 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-18 · Passaggio a Claude Code per 32K e 64K
+
+**Claude Code esegue le misure, Codex rilegge i JSONL e confronta i risultati al rientro.** Verificare il motore di `95cbe37`, senza cambiare motore, launcher o default `exact`. Un solo benchmark alla volta sul Mac.
+
+1. Prima di partire controlla commit, test e processi. Alle 22:23 era in corso Defiant 16K in `results/spec-eval-guard-18dec/`. Terminare quella prova e controllare `it-how` con i documenti di `8e39454` come regressione separata. Nella stessa cartella `llama-32k.jsonl` ha già 5 coppie con hash uguali e 128/128 token identici. Conferma la revisione prima di riusarle. Ripeti almeno `code-explain` (0,87×) e `code-write` (3,18×) per verificare la variabilità.
+2. Completa la matrice **Llama 3.1 8B e Defiant 9B × 32768 e 65536**. Per ciascuna combinazione esegui le 3 domande `code` e le 2 `facts`, prima `exact` poi `spec-10-8` adattivo con guardia 0,05, greedy fino a 128 token o EOS. Mantieni `--ram-mib 96` per Llama e `64` per Defiant a entrambe le lunghezze. Esempio per Llama a 64K, con un file nuovo per ogni prova.
+
+   `PYTHONPATH=. .venv/bin/python scripts/speculative_eval.py --model .models/llama8 --context 65536 --ram-mib 96 --reuse-mib 384 --tokens 128 --documents code facts --modes exact spec-10-8 --output results/spec-eval-guard-18dec/llama-64k.jsonl`
+
+   Per Defiant usa `--model .models/defiant`. Verifica `context` effettivo del documento. Se il codice finisce prima di 64K, segnala la lunghezza reale e usa un corpus esteso riproducibile per completare la prova. Non contare gli input corti come 64K.
+3. Per ogni coppia controlla `input_sha256`, `tokens`, `identical` e `same_prefix`. Se diverge, salva caso, primo indice da zero, token attesi e ottenuti, margine fra i primi due logits se disponibile, guardia e replay. Riproduci il caso prima di proporre modifiche.
+4. Aggiorna qui lo stato in corso e alla fine con revisione testata, comandi, percorsi JSONL e casi mancanti. Riporta tok/s per compito, mediana dei rapporti spec/exact per modello e lunghezza, `accept`, `cycles`, `guarded`, `replay` e swap osservato. Tieni il prefill separato, una sola volta per documento. Chiudi con un commit e restituisci a Codex il confronto tra 32K e 64K, inclusi rallentamenti e divergenze.
+
+### Attività precedenti
+
 - **2026-12-18 · Codex completato** — revisione speculativa e integrazione opt-in `python -m ssd_kv --speculative` (spec-10-8). Exact resta il default. Streaming solo verificato, launcher invariati. Corretti token finale/EOS, logits dopo replay ricorrente e stima costi. `Speculator.iter_tokens`, `margin=0.05`. Con quasi pareggio si ricostruisce anche lo stato recente nella stessa pagina. Nessuna garanzia di identità bit a bit. Riferimenti e comandi in docs/selezione.md (MLX-LM, TriForce, MagicDec).
 - **Esito per Claude** — fissare il documento italiano alla revisione 8e39454 con `--docs-root`, confrontare `input_sha256`. Defiant it-how: indice 46, margine 0,015625, con sei input simultanei pareggio. Riprodotta divergenza col 25% fisso e guardia solo sull'ultimo blocco. Correzione finale 128/128 token uguali anche col 25% fisso (37 passi ricostruiti), spec-10-8 adattivo 6,38 vs exact 6,55 tok/s. CLI Llama 8B su 4723 token, testo identico per 48 token, 8,002 vs 7,99 passi/s. 126 test passati. Nessun benchmark in corso. Risultati locali results/spec-review-18/{base,historical,final,cli}.log. Resta da rimisurare il profilo aggiornato a 32K prima di modificare i default.
 
