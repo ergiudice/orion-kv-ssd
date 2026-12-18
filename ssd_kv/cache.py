@@ -71,14 +71,14 @@ class PagedKV:
         if self.cold_count(end) * len(self.positions) * self.store.record_bytes > self.store.limit:
             raise BufferError("Budget SSD insufficiente per il prossimo passo")
 
-    def selected(self, layer, query=None):
+    def selected(self, layer, query=None, *, record=True):
         end = self.positions[layer]
         cold = self.cold_count(end)
         pages = range(cold)
         if query is not None and self.fraction != 1 and cold:
             if self.index.count[layer] != cold:
                 raise RuntimeError("Indice e pagine disallineati")
-            pages = self.index.select(layer, np.asarray(query), self.fraction)
+            pages = self.index.select(layer, np.asarray(query), self.fraction, record=record)
         return pages
 
     def blocks(self, layer, query=None, *, pages=None, lazy=False):

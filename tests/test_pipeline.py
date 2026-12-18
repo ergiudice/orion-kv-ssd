@@ -87,7 +87,8 @@ def test_read_dispatched_before_attention_finishes(monkeypatch):
     monkeypatch.setattr(mx.fast, "scaled_dot_product_attention", verify_overlap)
     with s:
         s.step([3], decode=True)
-        assert s.pipeline_stats()["useful"] == 2
+        # Page zero of each layer at least; next-layer predictions add more.
+        assert s.pipeline_stats()["useful"] >= 2
 
 
 def test_error_closes_session_and_worker(monkeypatch):
@@ -211,3 +212,28 @@ def test_exact_lookahead_prefetches_whole_layer_without_changing_logits():
         assert stats["useful"] > 6 * len(out.cache.positions)
         assert stats["wasted_bytes"] == 0
         assert out.cache.store.read_bytes == ref.cache.store.read_bytes
+
+
+@pytest.mark.parametrize("fraction", [None, 0.5])
+def test_predicted_reads_never_change_selection_or_logits(fraction):
+    model = small()
+    opts = dict(OPTS, fraction=fraction)
+    with Session(model, **opts, lookahead=True, predictive=False) as ref, \
+            Session(model, **opts, lookahead=True) as out:
+        assert out.predictive and not ref.predictive
+        ids = list(range(32))*8 + [1]*30
+        for s in (out, ref):
+            s.prefill(ids)
+        for token in range(10):
+            np.testing.assert_array_equal(np.asarray(ref.step([token], decode=True)),
+                                          np.asarray(out.step([token], decode=True)))
+            assert out.pipeline.pending is None and not out.pipeline.hints
+        # Predictions are not recorded as selection decisions.
+        if fraction is None:
+            assert out.cache.index.decisions == ref.cache.index.decisions
+        stats = out.pipeline_stats()
+        assert stats["hinted_layers"] > 0
+        # Every byte is either used by attention or reported as wasted.
+        assert out.cache.store.read_bytes == (
+            ref.cache.store.read_bytes - ref.pipeline_stats()["wasted_bytes"]
+            + stats["wasted_bytes"])

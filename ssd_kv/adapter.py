@@ -12,7 +12,8 @@ from .pipeline import DecodePipeline
 
 class Session:
     def __init__(self, model, context_limit=None, workspace_bytes=0,
-                 reuse_bytes=0, lookahead=False, scratch_bytes=0, spill_hidden=False, **options):
+                 reuse_bytes=0, lookahead=False, scratch_bytes=0, spill_hidden=False,
+                 predictive=None, **options):
         validate(model)
         if workspace_bytes < 0:
             raise ValueError("Spazio temporaneo negativo")
@@ -23,6 +24,10 @@ class Session:
         if scratch_bytes < 0:
             raise ValueError("Budget temporanei negativo")
         self.spill_hidden = spill_hidden
+        # Predict selective reads one layer ahead. Default: on with lookahead
+        # and a selective fraction. Never changes which pages attention uses.
+        self.predictive = (lookahead and options.get("fraction", 1.0) != 1
+                           if predictive is None else predictive)
         self.directory = options.get("directory")
         self.hidden_reads = self.hidden_writes = 0
         self.scratch = scratch_bytes
@@ -132,8 +137,14 @@ class Session:
                     q, k = a.q_norm(q), a.k_norm(k)
                 q = a.rope(q.transpose(0, 2, 1, 3), offset=pos)[0]
                 k = a.rope(k.transpose(0, 2, 1, 3), offset=pos)[0]
-                mx.eval(q, k, v)
+                guess = self._next_query(number, hidden, pos) if pipeline and self.predictive else None
+                mx.eval(q, k, v, *([guess] if guess is not None else []))
                 selected = self.cache.selected(i, query=q if decode else None)
+                if guess is not None and i + 1 < len(self.cache.positions):
+                    # InfiniGen: residual streams change little between layers,
+                    # so the next layer's query on this layer's input predicts
+                    # its pages. Only reads follow the guess, never attention.
+                    pipeline.hint(i + 1, self.cache.selected(i + 1, query=guess, record=False))
                 hot = pos - self.cache.cold_count(pos) * self.cache.page
                 tokens = hot + n + len(selected) * self.cache.page
                 # Allow space for imports, decompression and concatenation.
@@ -171,6 +182,19 @@ class Session:
             # A partial step cannot be resumed with a different layer offset.
             self.close()
             raise
+
+    def _next_query(self, number, hidden, pos):
+        """Approximate query of the next full-attention layer, or None."""
+        following = next((j for j in range(number + 1, len(self.model.layers))
+                          if j not in self.recurrent), None)
+        if following is None:
+            return None
+        b = self.model.layers[following].self_attn
+        x = self.model.layers[following].input_layernorm(hidden)
+        q = b.q_proj(x).reshape(1, hidden.shape[1], self.model.args.num_attention_heads, -1)
+        if self.recurrent:
+            q = b.q_norm(mx.split(q, 2, axis=-1)[0])
+        return b.rope(q.transpose(0, 2, 1, 3), offset=pos)[0]
 
     def close(self):
         if not self.closed:

@@ -55,11 +55,12 @@ class PageIndex:
                 return limit, pct
         return n, 100
 
-    def select(self, layer, query, fraction):
+    def select(self, layer, query, fraction, *, record=True):
+        # record=False: a read prediction, never counted in decision statistics.
         n = self.count[layer]
         if fraction is None:
             if n < 4:
-                self.decisions[100] += 1
+                self.decisions[100] += int(record)
                 return range(n)
         else:
             limit = math.ceil(n * fraction)
@@ -84,7 +85,7 @@ class PageIndex:
                 pct = math.ceil(limit * 100 / n)
             else:
                 limit, pct = self.adaptive_limit(ranking[order], n)
-            self.decisions[pct] += 1
+            self.decisions[pct] += int(record)
             if limit == n:
                 return range(n)
         chosen = order[:limit-1] + 1

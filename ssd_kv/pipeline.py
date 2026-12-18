@@ -20,6 +20,10 @@ class DecodePipeline:
         self.ahead = max(1, lookahead_bytes // self.store.record_bytes) if lookahead else 0
         self.lookahead_bytes = self.ahead * self.store.record_bytes if lookahead_bytes else 0
         self.pending = None
+        # Pages predicted for a layer from an approximate query (InfiniGen).
+        # Only used to choose reads; the real query alone selects pages.
+        self.hints = {}
+        self.hinted = 0
         self.requests = self.hits = self.prefetched = self.useful = self.ready = 0
         self.reset_history()
 
@@ -30,15 +34,27 @@ class DecodePipeline:
         self.previous = [() for _ in self.cache.positions]
         self.stable = [() for _ in self.cache.positions]
         self.cooldown = [0 for _ in self.cache.positions]
+        self.hints = {}
         self.age = [0 for _ in self.cache.positions]
 
     def predict(self, layer):
         if self.pool is None or layer >= self.store.layers:
             return
         cold = self.cache.cold_count(self.cache.positions[layer])
+        hinted = self.hints.pop(layer, None)
         if not cold:
             return
+        if self.pending is not None:
+            raise RuntimeError("Prefetch precedente ancora attivo")
         resident = self.resident[layer]
+        if hinted is not None and self.cache.fraction != 1:
+            # Predicted from an approximate query: fetch the whole predicted set,
+            # within the lookahead budget. A miss only wastes a read.
+            pages = [p for p in hinted if p not in resident and p < cold][:self.ahead or 1]
+            if pages:
+                self.hinted += 1
+                self._submit(layer, pages, hinted=True)
+            return
         # Page zero is always selected. For full reads any missing page is safe.
         if 0 not in resident:
             page = 0
@@ -52,23 +68,28 @@ class DecodePipeline:
             page = next((p for p in self.stable[layer] if p not in resident and p < cold), None)
         if page is None:
             return
-        if self.pending is not None:
-            raise RuntimeError("Prefetch precedente ancora attivo")
         if self.cache.fraction == 1 and self.lookahead_bytes:
             # Every page will be needed: fetch as many as the budget allows,
             # as coalesced spans running concurrently with this layer's compute.
-            pages = [p for p in range(page, cold) if p not in resident][:self.ahead]
-            spans = list(self.store.spans(pages, merge=True))
+            self._submit(layer, [p for p in range(page, cold) if p not in resident][:self.ahead])
         else:
-            spans = [(page, 1)]
-        self.pending = (layer, [(start, self.pool.submit(self.store.read_span, layer, start, count))
-                                for start, count in spans])
+            self._submit(layer, [page])
+
+    def hint(self, layer, pages):
+        """Pages a later layer will probably select. Changes reads, never results."""
+        if self.pool is not None and layer < self.store.layers:
+            self.hints[layer] = sorted(pages)
+
+    def _submit(self, layer, pages, hinted=False):
+        spans = list(self.store.spans(pages, merge=True))
+        self.pending = (layer, hinted, [(start, self.pool.submit(self.store.read_span, layer, start, count))
+                                        for start, count in spans])
         self.prefetched += sum(count for _, count in spans)
 
     def _receive(self, layer, selected):
         if self.pending is None:
             return {}
-        target, futures = self.pending
+        target, hinted, futures = self.pending
         self.pending = None
         if layer != target:
             raise RuntimeError("Prefetch fuori sequenza")
@@ -84,7 +105,8 @@ class DecodePipeline:
                 self.useful += 1
                 self.ready += int(ready)
                 predicted[start + i] = self.store.unpack(payload)
-        if missed:
+        if missed and not hinted:
+            # Fresh per-token predictions need no back-off after a miss.
             self.cooldown[layer] = 4
         return predicted
 
@@ -146,11 +168,12 @@ class DecodePipeline:
                     reuse_bytes=sum(len(x) for x in self.resident)*self.store.page_bytes,
                     requests=self.requests, hits=self.hits,
                     prefetched=self.prefetched, useful=self.useful, ready=self.ready,
+                    hinted_layers=self.hinted,
                     wasted_bytes=(self.prefetched-self.useful)*self.store.record_bytes)
 
     def close(self):
         if self.pending is not None:
-            for _, future in self.pending[1]:
+            for _, future in self.pending[2]:
                 future.cancel()
             self.pending = None
         self.resident.clear()

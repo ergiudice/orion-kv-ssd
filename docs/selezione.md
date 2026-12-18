@@ -29,6 +29,20 @@ Con poche pagine il risparmio può essere inferiore a quello nominale per l’ar
 
 Il budget RAM comprende pool, riserva di trasferimento e indice. Le matrici di punteggi, le attivazioni, i pesi e la cache dell’allocatore MLX sono esclusi. Con Defiant restano inoltre in memoria i 24 stati ricorrenti e convoluzionali. Il limite di 8 MiB nel test riguarda le pagine dei suoi 8 strati di attenzione completa. Su prompt molto lunghi può essere necessario alzare RAM e spazio file. Il prefill resta il costo principale per risposte brevi.
 
+6. Con `--lookahead` e una selezione parziale, mentre calcola lo strato *i* il motore stima la query dello strato successivo applicando la sua proiezione Q all’ingresso dello strato *i*, come in [InfiniGen](https://www.usenix.org/conference/osdi24/presentation/lee). Con questa stima anticipa la lettura delle pagine probabili. La previsione decide solo cosa leggere in anticipo: le pagine usate dall’attenzione le sceglie sempre la query vera, quindi i logits sono identici bit per bit a quelli senza previsione. Un errore costa solo una lettura in più. `predictive=False` la disattiva.
+
+## Qualità rispetto al modello originale
+
+Llama 3.1 8B, token sintetici, 14 passi teacher-forced, confronto con MLX-LM con l’intera cache FP16 in RAM (`scripts/decode_io_bench.py`, 18 dicembre 2026).
+
+| Contesto | exact (100) | auto |
+|---:|---|---|
+| 4.160 | logits identici, argmax 15/15 | differenza max 0,76, argmax 15/15 |
+| 8.192 | logits identici, argmax 15/15 | differenza max 0,62, argmax 15/15 |
+| 16.384 | logits identici, argmax 15/15 | differenza max 0,85, **argmax 14/15** |
+
+Solo la modalità exact garantisce le stesse risposte del modello originale. Con la previsione e `--lookahead`, auto è arrivata a 6,89 tok/s a 8K e 5,24 a 16K, contro 4,72 e 2,71 dell’exact con `--lookahead`. Questi token casuali non misurano le capacità su compiti reali.
+
 ## Modelli e conversione
 
 - [Llama 3.1 8B Instruct MLX 4 bit](https://huggingface.co/mlx-community/Meta-Llama-3.1-8B-Instruct-4bit/tree/241a666dad6cb93c8ff213d39a7f34a36bf26db4) usa il percorso Llama dense. Il download occupa circa 4,53 GB e lo script controlla l’hash del file dei pesi.
