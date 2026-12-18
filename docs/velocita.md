@@ -4,10 +4,10 @@ Apri [Avvia veloce.command](../Avvia%20veloce.command) oppure avvia una sessione
 
 ```sh
 .venv/bin/python -m ssd_kv --model .models/smol --page 128 --ram-mib 4 \
-  --workspace-mib 32 --reuse-mib 6 --lookahead --ssd-bits 16 --adaptive --stream --interactive --tokens 96
+  --workspace-mib 32 --reuse-mib 6 --lookahead --ssd-bits 16 --fraction 1 --stream --interactive --tokens 96
 ```
 
-Per Llama 8B e Defiant 9B il launcher usa pagine da 512 token e 256 MiB di spazio temporaneo aggiuntivo. I budget KV sono rispettivamente 96 e 32 MiB. Questi parametri sono punti di partenza. I profili del launcher attivano riuso e lettura anticipata. La CLI richiede le opzioni esplicite.
+Per Llama 8B e Defiant 9B il launcher usa pagine da 512 token e 256 MiB di spazio temporaneo aggiuntivo. I budget KV sono rispettivamente 96 e 32 MiB. Questi parametri sono punti di partenza. Il launcher attiva riuso e lettura anticipata. La scelta proposta è `exact`. Per sperimentare la selezione approssimata digita `auto`. La CLI richiede le opzioni esplicite.
 
 ## Riuso e letture anticipate
 

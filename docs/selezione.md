@@ -2,7 +2,7 @@
 
 ## Uso sul Mac configurato
 
-Apri **Avvia selettivo.command**. Premi Invio per usare Defiant Fable 9B e scegli auto, 25, 50 o 100. Il valore proposto è 50. Premi ancora Invio per la prova integrata, oppure scrivi una domanda. Ogni richiesta avvia una nuova sessione. Il comando usa MLX direttamente. Non occorre avviare Ollama e non si deve caricare contemporaneamente la stessa rete nei due motori.
+Apri **Avvia selettivo.command**. Premi Invio per usare Defiant Fable 9B e scegli auto, 25, 50 o 100. Il valore proposto è 100. Premi ancora Invio per la prova integrata, oppure scrivi una domanda. Ogni richiesta avvia una nuova sessione. Il comando usa MLX direttamente. Non occorre avviare Ollama e non si deve caricare contemporaneamente la stessa rete nei due motori.
 
 Dalla directory del progetto, per usare un file di testo come prompt si può eseguire il comando seguente.
 
@@ -15,7 +15,9 @@ Per Llama usa `--model .models/llama8 --ram-mib 24`. Questi limiti piccoli servo
 
 ## Quale quota scegliere
 
-Parti dal 50% per entrambi i modelli. Nei cinque casi misurati questa quota ha dimezzato le letture in decode. Sull’8B ha anche ottenuto la migliore velocità tra le tre modalità su file. Sul 9B il 25% è più veloce, ma in una prova di recupero ha prodotto «red» invece di «orange». Con esattezza prioritaria scegli 100. Quando la cache intera entra in RAM, la baseline residente è stata più veloce.
+Per entrambi i modelli parti da 100 e pagine FP16. Nei test su testo reale a 16K (128 token), la perplessità di Defiant passa da 15,54 con tutte le pagine a 28,02 al 50% e 57,48 in auto. Su Llama 8B auto coincide con il primo candidato di exact sul 97,7% dei passi a input identico. Nelle tre prove di generazione libera sul codice a 16K, auto coincide con exact solo nei primi 8, 48 e 64 token rispettivamente. La bozza al 10% con verifica esatta e ampiezza 8 riproduce 128/128 token su ciascuna prova. Le velocità dipendono dal compito e dal carico concorrente.
+
+Nei cinque casi sintetici iniziali il 50% ha dimezzato le letture in decode. Sull’8B ha anche ottenuto la migliore velocità tra le tre modalità su file. Sul 9B il 25% è più veloce, ma in una prova di recupero ha prodotto «red» invece di «orange». Con esattezza prioritaria scegli 100. Quando la cache intera entra in RAM, la baseline residente è stata più veloce.
 
 Con poche pagine il risparmio può essere inferiore a quello nominale per l’arrotondamento verso l’alto. Nella demo da Finder con Defiant al 50% il modello ha restituito il codice 7246 e il risparmio sul decode è stato del 42,86%. Il caricatore Transformers può segnalare la chiave mrope_section della configurazione Qwen durante la configurazione del tokenizer. Il percorso testuale utilizza il modulo RoPE di MLX-LM e ha superato i confronti con l’attenzione residente.
 

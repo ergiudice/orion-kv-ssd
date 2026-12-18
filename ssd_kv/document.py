@@ -20,7 +20,12 @@ def main():
     parser.add_argument("--suffix", type=int, default=512, help="spazio per domanda e risposta")
     parser.add_argument("--workspace-mib", type=int, default=256)
     parser.add_argument("--memory-gib", type=int, default=8, help="budget Qwen4")
+    parser.add_argument("--persist", action="store_true", help="riusa il documento tra sessioni")
+    parser.add_argument("--cache-dir", type=Path, help="directory privata, implica --persist")
+    parser.add_argument("--refresh", action="store_true", help="ricalcola la copia persistente")
     args = parser.parse_args()
+    if args.persist or args.refresh:
+        args.cache_dir = args.cache_dir or Path.home() / "Library/Caches/Orion/prefixes"
     if not 0 < args.tokens < args.suffix or args.workspace_mib < 0:
         parser.error("Budget di generazione o workspace non valido")
     try:
@@ -38,9 +43,11 @@ def main():
         def encode(t):
             return tok.encode(t, add_special_tokens=False).ids
         stop = (248044, 248046)
-        session = Qwen4(find_local(), len(prefix)+args.suffix, memory_gib=args.memory_gib)
+        model_path = find_local()
+        session = Qwen4(model_path, len(prefix)+args.suffix, memory_gib=args.memory_gib)
     else:
-        model, tok = load_local(".models/"+args.model)
+        model_path = Path(".models") / args.model
+        model, tok = load_local(model_path)
         # Split the chat template, not the document. Tokenize the fixed part
         # only once, with a deliberate token boundary before the separator.
         marker = "__ORION_QUESTION__"
@@ -63,8 +70,13 @@ def main():
                           spill_hidden=True)
     with session as s:
         t = time.perf_counter()
-        doc = SharedPrefix(s, prefix)
-        print(json.dumps(dict(prefix_tokens=len(prefix), prefill_s=time.perf_counter()-t,
+        if args.cache_dir:
+            from .persistence import persistent_prefix
+            doc, status = persistent_prefix(s, prefix, args.cache_dir, model_path,
+                                            refresh=args.refresh)
+        else:
+            doc, status = SharedPrefix(s, prefix), "disabled"
+        print(json.dumps(dict(snapshot=status, prefix_tokens=len(prefix), prefill_s=time.perf_counter()-t,
                               hot_copy_bytes=doc.hot.nbytes,
                               hidden_writes=getattr(s, "hidden_writes", 0))), file=sys.stderr)
         while True:

@@ -10,17 +10,17 @@ Prototipo locale per Mac Apple Silicon. Durante l’elaborazione del prompt e la
 .venv/bin/python -m ssd_kv.document README.it.md --model smol
 ```
 
-Passa un file di testo UTF-8 e digita una domanda per riga. Scrivi `esci` per terminare. Modelli disponibili `smol`, `llama8`, `defiant` e `qwen4`. Ogni domanda riparte dallo stesso documento, senza le risposte precedenti. Il riuso dura solo nella sessione corrente. Qwen4 usa completamento testuale e budget predefinito di 8 GiB. La CLI standard accetta anche `--spill-hidden` per usare un file temporaneo quando la memoria di lavoro è insufficiente per tutte le attivazioni. [Costi, limiti e prove](docs/prefill.md).
+Passa un file di testo UTF-8 e digita una domanda per riga. Scrivi `esci` per terminare. Modelli disponibili `smol`, `llama8`, `defiant` e `qwen4`. Ogni domanda riparte dallo stesso documento, senza le risposte precedenti. Per mantenere il documento tra riavvii aggiungi `--persist`. È facoltativo e salva lo stato del documento in una cache locale privata, non cifrata. [Gestione della cache e confronto a 64K](docs/persistenza.md). Qwen4 usa completamento testuale e budget predefinito di 8 GiB. La CLI standard accetta anche `--spill-hidden` per usare un file temporaneo quando la memoria di lavoro è insufficiente per tutte le attivazioni. [Costi, limiti e prove](docs/prefill.md).
 
 ## Avvio sul Mac già configurato
 
 Per Qwen4 apri [Avvia Qwen4.command](Avvia%20Qwen4.command). Puoi completare un testo o eseguire il test sintetico da 65.536 token con il GGUF Q4_K_M già presente nella cache di Hugging Face. Scegli un budget del processo di 8, 12 o 16 GiB per usare la cache adattiva degli esperti e il calcolo Metal sui pesi compressi. Il valore 0 ripristina la baseline.
 
-Apri [Avvia veloce.command](Avvia%20veloce.command) per caricare il modello una volta e visualizzare la risposta durante la generazione. Ogni riga apre una sessione indipendente. Digita `esci` per liberare i pesi. Inizia con 16 bit. Se le letture su SSD sono il collo di bottiglia, prova 8 bit. La selezione adattiva e la compressione possono cambiare la risposta.
+Apri [Avvia veloce.command](Avvia%20veloce.command) per caricare il modello una volta e visualizzare la risposta durante la generazione. Ogni riga apre una sessione indipendente. Digita `esci` per liberare i pesi. Il valore proposto è `exact`, che consulta tutte le pagine. Inizia con 16 bit. Se le letture su SSD sono il collo di bottiglia, prova 8 bit. La selezione adattiva e la compressione possono cambiare la risposta.
 
 [Guida alla modalità veloce e misure riproducibili](docs/velocita.md)
 
-Per **Defiant Fable 9B** o **Llama 3.1 8B** apri [Avvia selettivo.command](Avvia%20selettivo.command) dal Finder. Scegli il modello e la percentuale di pagine da rileggere durante la generazione. Con 100 usi la modalità esatta. Con `auto` il motore cambia quota per strato e token. La modalità selettiva è approssimata. La versione di Defiant è una copia MLX 8 bit ricavata dal GGUF locale, solo testo. Il modello originale di Ollama rimane invariato.
+Per **Defiant Fable 9B** o **Llama 3.1 8B** apri [Avvia selettivo.command](Avvia%20selettivo.command) dal Finder. Scegli il modello e la percentuale di pagine da rileggere durante la generazione. Il valore predefinito 100 usa la modalità esatta. Con `auto` il motore cambia quota per strato e token. La modalità selettiva è approssimata. La versione di Defiant è una copia MLX 8 bit ricavata dal GGUF locale, solo testo. Il modello originale di Ollama rimane invariato.
 
 [Guida alla selezione e alla conversione](docs/selezione.md) · [Benchmark 8B e 9B](results/SELEZIONE.md) · [Contesti da 8.448 e 16.640 token](results/LONG_CONTEXT.md)
 

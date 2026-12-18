@@ -24,8 +24,14 @@ case "$bits" in
     16|8|4) ;;
     *) echo "Precisione non valida."; exit 1 ;;
 esac
-echo "Selezione adattiva approssimata. I pesi rimangono in RAM fino all’uscita."
+echo "Exact legge tutte le pagine. Auto può alterare la risposta, specialmente su Defiant."
+read -r "policy?Letture exact o auto [exact] > "
+case "$policy" in
+    ""|exact|EXACT) mode=(--fraction 1) ;;
+    auto|AUTO) mode=(--adaptive) ;;
+    *) echo "Modalità non valida."; exit 1 ;;
+esac
 echo "Una domanda indipendente per riga. Scrivi esci per liberare il modello."
 exec .venv/bin/python -m ssd_kv --model ".models/$model" --page "$page" \
     --ram-mib "$budget" --disk-mib 2304 --workspace-mib "$workspace" --ssd-bits "$bits" \
-    --reuse-mib "$reuse" --lookahead --adaptive --prefetch --stream --interactive --tokens 96
+    --reuse-mib "$reuse" --lookahead "${mode[@]}" --prefetch --stream --interactive --tokens 96

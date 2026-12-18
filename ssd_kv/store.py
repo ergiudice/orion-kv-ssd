@@ -1,4 +1,4 @@
-"""Private, append-only scratch file. No prompt or index survives close."""
+"""Immutable optional snapshot followed by a private append-only scratch file."""
 import fcntl
 import os
 import struct
@@ -36,6 +36,8 @@ class PageStore:
         # Large sequential spans read at ~4 GB/s on an M4. Splitting them into
         # 1 MiB pieces halved throughput (scripts/decode_io_bench.py).
         self.merge_bytes = 8 << 20
+        self.snapshot = None
+        self.base_offset = self.base_bytes = 0
         self.file = tempfile.TemporaryFile(dir=directory, buffering=0)
         self.nocache = False
         try:
@@ -53,6 +55,27 @@ class PageStore:
             return (layer * self.prefix_pages + page) * self.record_bytes
         return (page * self.layers + layer) * self.record_bytes
 
+    def attach(self, source, start, length):
+        """Keep verified records in the read-only snapshot, even after replacement."""
+        if self.written or self.snapshot is not None or not 0 <= length <= self.limit:
+            raise ValueError("Archivio KV non vuoto o troppo grande")
+        self.snapshot = os.fdopen(os.dup(source.fileno()), "rb", buffering=0)
+        self.base_offset, self.base_bytes = start, length
+        self.written = length
+
+    def raw_read(self, offset, length):
+        if offset < self.base_bytes:
+            if offset+length > self.base_bytes:
+                raise ValueError("Lettura oltre il prefisso persistente")
+            return os.pread(self.snapshot.fileno(), length, self.base_offset+offset)
+        return os.pread(self.file.fileno(), length, offset-self.base_bytes)
+
+    def rewind(self, end):
+        if not self.base_bytes <= end <= self.written:
+            raise ValueError("Posizione di ripristino non valida")
+        self.file.truncate(end-self.base_bytes)
+        self.written = end
+
     def append(self, layer, page, kv):
         offset = self.offset(layer, page)
         if offset != self.written:
@@ -67,7 +90,7 @@ class PageStore:
         data = memoryview(record)
         data[self.header.size:self.header.size+self.payload_bytes] = payload
         while data:
-            count = os.pwrite(self.file.fileno(), data, offset)
+            count = os.pwrite(self.file.fileno(), data, offset-self.base_bytes)
             if count <= 0:
                 raise OSError("Scrittura incompleta")
             offset += count
@@ -98,7 +121,7 @@ class PageStore:
         length = self.record_bytes * count
         if offset + length > self.written:
             raise IndexError("Pagina non ancora archiviata")
-        data = memoryview(os.pread(self.file.fileno(), length, offset))
+        data = memoryview(self.raw_read(offset, length))
         with self.counters:
             self.read_calls += 1
             self.read_bytes += len(data)
@@ -128,6 +151,9 @@ class PageStore:
         if self.mirror is not None:
             self.mirror.close()
             self.mirror = None
+        if self.snapshot is not None:
+            self.snapshot.close()
+            self.snapshot = None
         self.file.close()
 
     def __enter__(self):

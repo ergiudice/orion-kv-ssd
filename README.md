@@ -14,7 +14,7 @@ This is a research prototype for single-request, text-only inference. The standa
 .venv/bin/python -m ssd_kv.document README.md --model smol
 ```
 
-Pass a UTF-8 text file and enter one question per line. Type `esci` to stop. Choose `smol`, `llama8`, `defiant` or `qwen4`. Each question starts from the same document without previous answers. Reuse lasts only for this session and requires an extra copy of the active ring and model state. Qwen4 uses raw completion and an 8 GiB target by default. The other models use a chat template and allow temporary activation storage when one KV layer fits but the whole prompt does not. This trades extra file writes for fewer KV reads. The standard CLI opts in with `--spill-hidden`. [Costs, limits and measurements in Italian](docs/prefill.md).
+Pass a UTF-8 text file and enter one question per line. Type `esci` to stop. Choose `smol`, `llama8`, `defiant` or `qwen4`. Each question starts from the same document without previous answers. Reuse requires an extra copy of the active ring and model state. Opt in with `--persist` to reuse the prefix across restarts. This stores sensitive model state unencrypted under `~/Library/Caches/Orion/prefixes`. Use `--cache-dir` to choose a private location or `--refresh` to rebuild. [Storage details and 64K results](docs/persistenza.md). Qwen4 uses raw completion and an 8 GiB target by default. The other models use a chat template and allow temporary activation storage when one KV layer fits but the whole prompt does not. This trades extra file writes for fewer KV reads. The standard CLI opts in with `--spill-hidden`. [Costs, limits and measurements in Italian](docs/prefill.md).
 
 ## Run a small model
 
@@ -39,14 +39,14 @@ The answer goes to stdout. JSON on stderr reports logical file reads and writes.
 
 ## Faster inference with bounded extra memory
 
-Open [Avvia veloce.command](Avvia%20veloce.command) or run this command for independent requests with one model load. Type `esci` to exit.
+Open [Avvia veloce.command](Avvia%20veloce.command) or run this command for independent requests with one model load. Type `esci` to exit. Both Finder launchers now use all pages by default. Adaptive selection is optional and can significantly change Defiant outputs.
 
 ```sh
-.venv/bin/python -m ssd_kv --interactive --stream --adaptive --prefetch \
+.venv/bin/python -m ssd_kv --interactive --stream --fraction 1 --prefetch \
   --workspace-mib 32 --reuse-mib 6 --lookahead --ram-mib 4 --ssd-bits 16 --tokens 96
 ```
 
-During decoding, `--reuse-mib` sets aside part of the workspace for frequently used pages. `--lookahead` enables a worker to read one predicted page for the next attention layer while MLX computes the current layer. Only pages selected by the actual query enter attention. Both options are off by default in the CLI and enabled in the fast launcher.
+During decoding, `--reuse-mib` sets aside part of the workspace for frequently used pages. `--lookahead` enables bounded prefetching for the next attention layer while MLX computes the current layer. Only pages selected by the actual query enter attention. Both options are off by default in the CLI and enabled in the fast launcher.
 
 The standard CLI defaults to page streaming and FP16. With additional workspace, the engine processes the initial prompt layer by layer and merges adjacent selected reads before using MLX fused attention. `--workspace-mib` covers retained hidden chunks and a layer’s KV during prefill, or the estimated attention inputs during decoding. It is separate from `--ram-mib` and excludes transient kernel allocations. When space runs out, Orion continues with smaller page operations.
 

@@ -10,13 +10,19 @@ class SharedPrefix:
     """
 
     def __init__(self, session, ids):
+        c = session.cache
+        if not len(ids) or not c or any(c.positions):
+            raise ValueError("Serve un documento e una sessione nuova")
+        logits = (session.forward if hasattr(session, "sparse") else session.prefill)(list(ids))
+        self._capture(session, ids, logits)
+
+    def _capture(self, session, ids, logits):
+        """Freeze the current prefix, whether just computed or restored."""
         self.session = session
         self.ids = tuple(ids)
-        c = session.cache
-        if not self.ids or not c or any(c.positions):
-            raise ValueError("Serve un documento e una sessione nuova")
         self.qwen = hasattr(session, "sparse")
-        self.logits = (session.forward if self.qwen else session.prefill)(list(self.ids))
+        self.logits = logits
+        c = session.cache
         self.end = c.store.written
         self.cold = c.cold_count(len(ids))
         slots = min(c.slots, (len(ids)+c.page-1)//c.page)
@@ -38,8 +44,7 @@ class SharedPrefix:
                 raise RuntimeError("Prefetch ancora attivo")
             s.pipeline.reset_history()
         if c.store.written != self.end:
-            c.store.file.truncate(self.end)
-            c.store.written = self.end
+            c.store.rewind(self.end)
         c.positions[:] = [len(self.ids)] * len(c.positions)
         c.hot[:, :self.hot.shape[1]] = self.hot
         if c.index is not None:

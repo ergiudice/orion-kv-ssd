@@ -67,7 +67,7 @@ class Weights:
         while queue:
             yield receive()
 
-    def _matrix(self, key, rows=None, category="dense", retain=None):
+    def _matrix(self, key, rows=None, category="dense", retain=None, *, decode_only=False):
         shape, kind, offset, length = self.tensors[key]
         block, size = gguf.GGML_QUANT_SIZES[kind]
         if shape[-1] % block or length != int(np.prod(shape)) // block * size:
@@ -104,7 +104,7 @@ class Weights:
             if (self.pack_dense and category == "dense" and len(shape) == 2 and
                     (key.endswith((".attn_qkv_gate", ".ssm_out", ".attn_q", ".attn_output")) or key == "output")):
                 self.pending[key] = packed
-                if key == 'output':
+                if key == 'output' or decode_only:
                     self.compressed[key] = self.pending.pop(key)
                     self.resident_bytes += packed.nbytes
                     return None
@@ -131,8 +131,10 @@ class Weights:
 
     def matvec(self, key, x):
         from .qmv import qmv
-        if self.pack_dense and key == "output" and key not in self.compressed:
-            expanded = self._matrix(key)
+        # A restored prefix has never loaded the dense prefill matrices.
+        # Use the same packed kernels on the first new token as in a live session.
+        if self.pack_dense and key not in self.compressed and key not in self.resident:
+            expanded = self._matrix(key, decode_only=True)
             if expanded is not None:
                 self.resident[key] = expanded
                 self.resident_bytes += expanded.nbytes

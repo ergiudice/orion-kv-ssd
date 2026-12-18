@@ -17,14 +17,14 @@ if [[ ! -x .venv/bin/python || ! -f .models/$model/config.json ]]; then
     read -r "?Premi Invio per uscire."
     exit 1
 fi
-echo "Auto decide per strato e token. 100 usa tutta la cache."
+echo "100 usa tutte le pagine. Le altre opzioni possono alterare la risposta, specialmente su Defiant."
 echo "Con pagine da 128 token, usa prompt brevi per questa demo."
-read -r "quota?auto, 25, 50 o 100 [50] > "
+read -r "quota?auto, 25, 50 o 100 [100] > "
 case "$quota" in
     auto|AUTO) mode=(--adaptive) ;;
     25) mode=(--fraction .25) ;;
-    50|"") mode=(--fraction .50) ;;
-    100) mode=(--fraction 1) ;;
+    50) mode=(--fraction .50) ;;
+    100|"") mode=(--fraction 1) ;;
     *) echo "Percentuale non valida."; exit 1 ;;
 esac
 echo "Usa Invio per la prova automatica o scrivi esci per chiudere."
