@@ -43,6 +43,9 @@ def validate(model):
         raise ValueError("GQA non valido")
 
 
-def logits(model, hidden):
+def logits(model, hidden, every=False):
+    """Last-token logits, or one row per position with every=True."""
     head = model.model.embed_tokens.as_linear if model.args.tie_word_embeddings else model.lm_head
+    if every:
+        return head(hidden)[0].astype(mx.float32)
     return head(hidden[:, -1:, :])[0, 0].astype(mx.float32)

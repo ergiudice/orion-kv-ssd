@@ -69,6 +69,30 @@ Conclusioni:
 - Sei domande e 128 token sono un campione piccolo. Servono a rilevare degradi evidenti, non a certificare l’equivalenza.
 - Con la previsione e `--lookahead`, auto su Llama è arrivata a 6,89 tok/s a 8K e 5,24 a 16K, contro 4,72 e 2,71 dell’exact con `--lookahead`.
 
+## Cosa perde la selezione e come evitarlo
+
+`scripts/selection_diagnosis.py` calcola, a ogni token generato, l’attenzione vera su tutto il documento e misura quanta ne cade sulle pagine scartate (8K, 24 token, testo reale).
+
+| Modello | Pagine lette | Attenzione persa (media) | Caso peggiore |
+|---|---:|---:|---:|
+| Llama 8B, 32 strati di attenzione | 38% | 3,3% | 81% |
+| Defiant 9B, 8 strati di attenzione | 26% | 3,7% | 47% |
+
+Ogni selezione perde parti del documento. Il limite di Quest (minimo e massimo per pagina) non riesce mai a certificare la perdita, perché il suo valore mediano è 1. Llama compensa grazie a 32 strati, Defiant no.
+
+### Decodifica speculativa senza perdite
+
+[`ssd_kv/speculative.py`](../ssd_kv/speculative.py) usa la selezione solo per proporre una bozza di k token. Il percorso exact verifica tutta la bozza con un solo passaggio che legge ogni pagina una volta sola, e tiene soltanto i token che la generazione greedy esatta avrebbe prodotto. La K/V della bozza viene scartata. Nei modelli ibridi gli stati ricorrenti vengono ripristinati e, se una bozza è stata respinta, i token accettati vengono rielaborati in modo esatto. Bozza e verifica restano nella pagina parziale corrente, quindi una bozza respinta non deve mai annullare scritture su SSD. L’idea si ispira a TriForce e MagicDec (2024).
+
+16K token, riassunto libero di 96 token del documento, `scripts/speculative_bench.py`, cache di riuso 384 MiB.
+
+| Modello | exact | auto | speculativa | Testo uguale a exact |
+|---|---:|---:|---:|---|
+| Llama 8B | 3,21 tok/s | 5,69 (diverge al token 30) | **5,45** (bozza 10%, k=8) | 96/96 |
+| Defiant 9B | 5,85 tok/s | 9,42 (diverge al token 3) | **8,10** (bozza 25%, k=8) | 96/96 |
+
+Il testo segue la generazione exact. Solo l’arrotondamento del passaggio su più token differisce, e in caso di quasi parità può cambiare una scelta. Nelle prove non è mai successo.
+
 ## Modelli e conversione
 
 - [Llama 3.1 8B Instruct MLX 4 bit](https://huggingface.co/mlx-community/Meta-Llama-3.1-8B-Instruct-4bit/tree/241a666dad6cb93c8ff213d39a7f34a36bf26db4) usa il percorso Llama dense. Il download occupa circa 4,53 GB e lo script controlla l’hash del file dei pesi.

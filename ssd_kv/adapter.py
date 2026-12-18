@@ -103,7 +103,8 @@ class Session:
             y = self.step(ids[start:start+p], readout=start+p >= last)
         return y
 
-    def step(self, ids, *, decode=False, readout=True):
+    def step(self, ids, *, decode=False, readout=True, pipelined=False):
+        """pipelined: use the decode pipeline for a multi-token exact pass."""
         if self.closed:
             raise RuntimeError("Sessione chiusa")
         n = len(ids)
@@ -114,7 +115,9 @@ class Session:
         if min(ids) < 0 or max(ids) >= self.model.args.vocab_size:
             raise ValueError("ID token non valido")
         try:
-            pipeline = self.pipeline if decode else None
+            if pipelined and (decode or self.cache.fraction != 1):
+                raise ValueError("Pipeline multi-token solo per passaggi exact")
+            pipeline = self.pipeline if decode or pipelined else None
             if pipeline:
                 pipeline.predict(0)
             hidden = self.model.model.embed_tokens(mx.array([ids]))
@@ -137,7 +140,8 @@ class Session:
                     q, k = a.q_norm(q), a.k_norm(k)
                 q = a.rope(q.transpose(0, 2, 1, 3), offset=pos)[0]
                 k = a.rope(k.transpose(0, 2, 1, 3), offset=pos)[0]
-                guess = self._next_query(number, hidden, pos) if pipeline and self.predictive else None
+                guess = (self._next_query(number, hidden, pos)
+                         if pipeline and decode and self.predictive and self.cache.fraction != 1 else None)
                 mx.eval(q, k, v, *([guess] if guess is not None else []))
                 selected = self.cache.selected(i, query=q if decode else None)
                 if guess is not None and i + 1 < len(self.cache.positions):
@@ -173,7 +177,7 @@ class Session:
                 if not mx.all(mx.isfinite(hidden)).item():
                     raise FloatingPointError("Stato non finito")
                 return None
-            y = logits(self.model, self.model.model.norm(hidden))
+            y = logits(self.model, self.model.model.norm(hidden), every=readout == "all")
             mx.eval(y)
             if not mx.all(mx.isfinite(y)).item():
                 raise FloatingPointError("Logits non finiti")
