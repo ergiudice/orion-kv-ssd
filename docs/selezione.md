@@ -93,7 +93,37 @@ Ogni selezione perde parti del documento. Il limite di Quest (minimo e massimo p
 | Llama 8B | 3,21 tok/s | 5,69 (diverge al token 30) | **5,45** (bozza 10%, k=8) | 96/96 |
 | Defiant 9B | 5,85 tok/s | 9,42 (diverge al token 3) | **8,10** (bozza 25%, k=8) | 96/96 |
 
-Il testo segue la generazione exact. Solo l’arrotondamento del passaggio su più token differisce, e in caso di quasi parità può cambiare una scelta. Nelle prove non è mai successo.
+Il testo segue la generazione exact. Solo l’arrotondamento del passaggio su più token differisce, e in caso di quasi parità può cambiare una scelta.
+
+Con `adaptive=True` (predefinito) la lunghezza della bozza si sceglie a ogni ciclo, da 0 a k, in base all’accettazione e ai tempi misurati. Il valore 0 corrisponde a un passo exact normale. Quando l’accettazione è bassa, la speculazione non rallenta il passo exact. La scelta cambia solo la velocità, mai i token.
+
+#### Compiti vari
+
+`scripts/speculative_eval.py` prepara tre documenti locali con un solo prefill per documento (`SharedPrefix`). Poi genera 128 token greedy per ogni compito:
+
+- **codice**: sorgenti di argparse, logging, json e csv; tre compiti (spiegare una classe, scrivere uno script, trovare un metodo e citarne la firma);
+- **italiano**: README e docs del progetto; due compiti (riassunto a punti, istruzioni di avvio);
+- **fatti**: documento pydoc con fatti inseriti; due compiti (estrazione JSON, elenco dei fatti).
+
+Riuso 384 MiB. Le velocità sono la media pesata sui token.
+
+| Modello, contesto | exact | auto | spec 10%, k=8 | spec 25%, k=8 |
+|---|---:|---:|---:|---:|
+| Llama 8B, 16K (7 compiti) | 2,43 tok/s, 7/7 | 4,58, **1/7 uguali** | 3,76, **7/7** | 3,51, **7/7** |
+| Defiant 9B, 16K (7 compiti) | 3,81, 7/7 | 8,74, **2/7 uguali** | 7,38, **7/7** | 7,74, 6/7 |
+| Llama 8B, 32K (5 compiti, codice e fatti) | 1,19, 5/5 | — | **3,22**, 5/5 | 2,75, 5/5 |
+
+- In 37 esecuzioni speculative su 38 il testo è identico all’exact, per un totale di 4.592 token.
+- Auto produce testo identico all’exact in 3 compiti su 14. Negli altri diverge fra il token 2 e l’87.
+- L’unica differenza speculativa riguarda Defiant, compito it-how, bozza 25%, token 46. In quel punto l’exact stesso ha i due candidati migliori separati di 0,0156 nei logits (" ap" e " nella"). È il margine più piccolo dell’intera sequenza ed è al limite dell’arrotondamento bf16. Rieseguendo la stessa configurazione, il testo è identico. È quindi un pareggio numerico che dipende da dove cade il passaggio multi-token, non un errore di logica.
+- A 32K la speculazione è 2,3–2,7 volte più veloce dell’exact, perché ogni ciclo legge le pagine fredde una volta sola per k token.
+- Le velocità a 16K vengono da una prova singola. È stata misurata in parte mentre girava un altro benchmark pesante. Usare i rapporti come ordine di grandezza.
+
+Dati locali in `results/spec-eval-18dec/`. Per ripetere la prova:
+
+```sh
+PYTHONPATH=. .venv/bin/python scripts/speculative_eval.py --model .models/llama8 --output results/nuovo/llama-16k.jsonl
+```
 
 ## Modelli e conversione
 

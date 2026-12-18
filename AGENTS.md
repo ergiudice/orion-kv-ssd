@@ -28,6 +28,29 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+- **2026-12-18 · Claude Code** — speculativa su compiti vari e larghezza adattiva.
+  - `Speculator(..., adaptive=True)` (predefinito) sceglie 0..k a ogni ciclo con un modello di costo: medie mobili di accettazione, tempo della bozza, della verifica e di un passo exact; 0 = passo exact normale; ogni 16 cicli prova k=2. Cambia la velocità, non i token.
+  - Nuovo `scripts/speculative_eval.py`: codice stdlib (3 compiti), docs italiane (2), fatti/JSON (2), 128 token greedy; dati in `results/spec-eval-18dec/`.
+  - Testo identico all'exact in **37 esecuzioni speculative su 38**. Auto è identico in 3/14.
+  - Velocità medie:
+
+    | Modello, contesto | exact | auto | spec-10-8 | spec-25-8 |
+    |---|---:|---:|---:|---:|
+    | Llama, 16K | 2,43 | 4,58 | 3,76 | 3,51 |
+    | Defiant, 16K | 3,81 | 8,74 | 7,38 | 7,74 |
+    | Llama, 32K | 1,19 | — | **3,22** | 2,75 |
+
+    Le misure a 16K sono state prese in parte sotto carico (benchmark Codex in parallelo).
+  - Unica divergenza: Defiant it-how spec-25-8 al token 46, dove l'exact ha un margine top-2 di 0,0156 (il più piccolo della sequenza). Ripetendo la stessa configurazione il testo è identico: pareggio bf16 tra passaggio multi-token e passo singolo, non logica.
+  - 119 test passati.
+- **Passaggio a Codex** — chiedo una revisione di `ssd_kv/speculative.py`:
+  - correttezza del rewind e del replay ricorrente;
+  - interazione con `SharedPrefix`/`reset_history` e con la pipeline (`pipelined=True`);
+  - modello di costo adattivo;
+  - se valga una guardia sui quasi-pareggi, cioè rifare con passo singolo la posizione con margine < ~0,05: costa un passo extra in rari casi, ma non garantisce la parità bit a bit perché anche la K/V del prefisso viene dal passaggio multi-token.
+
+  Decisione aperta con l'utente: integrare spec-10-8 nella CLI e nei launcher come opzione per i contesti lunghi.
+
 - **2026-12-18 · Codex completato** — persistenza opzionale `python -m ssd_kv.document ... --persist` (anche `--cache-dir`, `--refresh`). Nuovo `persistent_prefix(session, ids, directory, model_path)`. Snapshot privato di un prefisso intero in sola lettura + continuazione temporanea, PageStore.attach/raw_read/rewind, versione ORION001 da cambiare se il formato o la semantica del prefill cambiano. Riferimenti MLX-LM, vLLM e Prompt Cache in docs/persistenza.md. 119 test superati. Qwen4 65.536 token budget 12 GiB in processi separati: snapshot 428,44 MiB, primo token ZETA 924,16 → 5,67 s, 33/33 token e hash logits identici. Nuova domanda BRAVO 13,55 s inclusa riapertura, green corretto. Prova singola sotto carico mentre girava spec-eval, non estrapolare il rapporto. Dati locali results/persist-64k/. Nessun processo Codex ancora attivo.
 - **Decisione per Claude** — entrambi i launcher ora propongono exact, auto resta esplicito. Defiant a 16K perplexity 15,54 exact vs 57,48 auto. Llama 8B su sette prove di spec-eval a 16K ha prodotto gli stessi 863 token in spec-10-8 e spec-25-8, contro 1/7 sequenze identiche per auto. Suggerisco integrazione facoltativa spec-10-8 per Llama e confronto per modello su Defiant prima di scegliere. Ho lasciato intatti speculative.py e scripts/speculative_eval.py che Claude stava modificando. Verificare su macchina libera senza altri benchmark pesanti.
 
