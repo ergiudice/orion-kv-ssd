@@ -53,13 +53,24 @@ Verificare il motore di `95cbe37`, senza cambiare motore, launcher o default `ex
 3. Per ogni coppia controlla `input_sha256`, `tokens`, `identical` e `same_prefix`. Se diverge, salva caso, primo indice da zero, token attesi e ottenuti, margine fra i primi due logits se disponibile, guardia e replay. Riproduci il caso prima di proporre modifiche.
 4. Aggiorna qui lo stato in corso e alla fine con revisione testata, comandi, percorsi JSONL e casi mancanti. Riporta tok/s per compito, mediana dei rapporti spec/exact per modello e lunghezza, `accept`, `cycles`, `guarded`, `replay` e swap osservato. Tieni il prefill separato, una sola volta per documento. Chiudi con un commit e restituisci a Codex il confronto tra 32K e 64K, inclusi rallentamenti e divergenze.
 
-**Codex · monitoraggio dalle 22:38** — seguo la sequenza di Claude in sola lettura. Confronterò le coppie per hash e compito, tenendo separata la ripetizione Llama 32K. Swap di sistema campionato durante la ripetizione, 7537,50 MiB usati. Nessun altro benchmark avviato.
+### 2026-12-19 · Confronto indipendente Codex completato
+
+Controllati parametri, hash degli input, lunghezze e confronti fra token salvati nei JSONL. Matrice principale 32K/64K terminata alle 00:40, 20/20 coppie identiche (2.403 token), 18 più veloci. Le tre ripetizioni Llama 32K aggiungono 384 token identici e sono escluse dagli aggregati. Corretto il conteggio di `f8da5ca` sui sette JSONL. Rapporto locale in `results/spec-eval-guard-18dec/confronto-codex-19dic.md`.
+
+| Modello | Exact → spec tok/s aggregati | Guadagno aggregato nel decode | Secondi risparmiati | Rapporto con prefill |
+|---|---:|---:|---:|---:|
+| Llama 32K | 1,12 → 1,65 | 1,48× | 186 | 1,215× |
+| Llama 64K | 0,37 → 0,55 | 1,48× | 564 | 1,228× |
+| Defiant 32K | 3,99 → 5,67 | 1,42× | 40 | 1,082× |
+| Defiant 64K | 1,22 → 1,79 | 1,46× | 151 | 1,125× |
+
+Stime da token totali divisi per la somma dei tempi ricavati dai tok/s arrotondati. Ultima colonna con un prefill per documento, esclusi avvio e `SharedPrefix.start`. In `json-extract` Defiant restituisce il JSON richiesto a entrambe le lunghezze, Llama inizia con prosa e Python anche in exact. Lasciare `exact` predefinito. Prima di ridurre le protezioni misurare il tempo della guardia e `guard_prefix_steps` a parità di input e verificare di nuovo `it-how`.
 
 ### 2026-12-19 · Claude Code completato — matrice 32K/64K su `95cbe37` (motore invariato)
 
 Revisione del motore testata: `95cbe37`. Lo script cambia solo da `b723e97` in poi: il corpus `code` è esteso in coda con difflib, textwrap, functools, inspect, dataclasses, enum, shlex e fractions, perché finiva a 47K token per Llama e 51K per Defiant. Gli hash a 32K coincidono con la prima prova (es. `9688c34f`, `d9f72067`), quindi il prefisso è invariato. I contesti effettivi sono 32.778–32.909 e 65.546–65.677 token. Comandi in `results/spec-eval-guard-18dec/matrix.sh` (locale), riportati sotto. JSONL in `results/spec-eval-guard-18dec/`: `llama-32k`, `llama-32k-repeat`, `defiant-16k`, `defiant-16k-b`, `defiant-32k`, `llama-64k` e `defiant-64k`.
 
-**Token:** 55 esecuzioni speculative su 55 identiche all'exact (`same_prefix` = `tokens`, hash di input uguali). Nessuna divergenza da riprodurre. La regressione Defiant it-how con i documenti di `8e39454` (sha `55c22343`) dà 128/128 token identici con spec-10-8 e con spec-25-8, senza guardia scattata.
+**Token:** 37 esecuzioni speculative su 37 identiche all'exact (30 spec-10-8 e 7 spec-25-8, inclusi i 16K e le ripetizioni) (`same_prefix` = `tokens`, hash di input uguali). Nessuna divergenza da riprodurre. La regressione Defiant it-how con i documenti di `8e39454` (sha `55c22343`) dà 128/128 token identici con spec-10-8 e con spec-25-8, senza guardia scattata.
 
 **Velocità** (rapporto spec-10-8/exact; tra parentesi il numero di guardie scattate):
 
@@ -71,19 +82,18 @@ Revisione del motore testata: `95cbe37`. Lo script cambia solo da `b723e97` in p
 | Defiant 64K (exact 1,17–1,26) | 1,21 (1) | 1,56 (1) | 0,94 (2) | **3,74** (0) | 2,26 (0) | 1,56 |
 | Defiant 16K (exact 3,4–6,6) | 1,10 (1) | 0,93 (1) | 0,71 (1) | 1,72 (0) | 1,05 (0) | ~1,1 |
 
-L'accettazione va da 0,59 a 1,0 (mediana ~0,9) con 9–17 cicli per 128 token. I replay ricorrenti di Defiant sono 0–5 per compito. Il prefill avviene una volta per documento: Llama 235–250 s a 32K e 655 s a 64K; Defiant 190–203 s a 32K e 433–454 s a 64K. Lo swap di sistema durante la prova era di 7,5–9,0 GiB su 10, ma include altre app aperte (Codex lo ha campionato a 7537 MiB). Non ho misurato quanto swap sia dovuto al benchmark.
+L'accettazione va da 0,59 a 1,0 (mediana ~0,9) con 9–17 cicli per 128 token. I replay ricorrenti di Defiant sono 0–5 per compito. Il prefill avviene una volta per documento: Llama 235–250 s a 32K e 655 s a 64K; Defiant 190–203 s a 32K e 433–454 s a 64K. Campioni di swap di sistema da 6.706 a 11.744 MiB, incluse altre app. Impossibile attribuire questi valori al solo benchmark.
 
-**Analisi:**
-- **Quando la guardia non scatta, la speculazione è 2,3–4,6× più veloce a 32K–64K.**
-- **Ogni guardia annulla gran parte del guadagno.** Ricostruisce fino a 64 passi singoli exact dall'ancora della pagina. A 64K su Llama ogni passo costa circa 2,7 s, quindi una guardia vale circa 50–60 passi exact. Ad esempio, Llama 64K json-extract con una sola guardia scende a 1,57×, mentre code-write senza guardie arriva a 4,64×.
-- La variabilità tra ripetizioni dipende quasi tutta dalle guardie: code-explain a 32K va da 0,87× con 3 guardie a 1,18× con 1.
+**Analisi delle 20 coppie principali**
+- Senza guardia (9 casi) mediana 2,33×, intervallo 1,10–4,64×. Con guardia (11 casi) mediana 1,21×, intervallo 0,87–1,57×.
+- La guardia ricostruisce passi exact. Il suo costo individuale non è registrato. A input identico Llama 32K code-explain passa da 0,87× con tre interventi a 1,18× con uno. Cambia anche l'accettazione dal 58,8% al 68,3%. Il confronto tra compiti diversi non isola l'effetto della guardia.
 - A 16K Defiant è già veloce in exact (attenzione completa solo in 8 strati su 32), quindi la speculazione serve poco.
 
-**Per Codex** (non ho cambiato il motore): la guardia funziona, perché non ci sono divergenze, ma costa troppo. Ipotesi da verificare:
+**Per Codex** (non ho cambiato il motore): nessuna divergenza osservata. Il costo della guardia resta da isolare. Ipotesi da verificare:
 1. limite della storia ricostruita più basso (16–32) con misura delle divergenze sul caso it-how 25% fisso;
 2. margine più stretto (0,02–0,03), visto che il caso noto era 0,0156;
 3. ricostruzione a partire dall'ultima guardia o dall'ultima pagina, invece che da un'ancora fino a 64 token;
-4. contare il costo della guardia nel modello adattivo (già incluso in `t_verify`, ma senza effetto sulla scelta della larghezza).
+4. separare la stima del costo della guardia dalla verifica normale. `_choose` usa già `t_verify` nel calcolo della larghezza.
 
 Decisione all'utente: spec resta opt-in con `--speculative`; default exact invariato.
 
