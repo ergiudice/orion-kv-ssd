@@ -44,6 +44,8 @@ Verificare il motore di `95cbe37`, senza cambiare motore, launcher o default `ex
 3. Per ogni coppia controlla `input_sha256`, `tokens`, `identical` e `same_prefix`. Se diverge, salva caso, primo indice da zero, token attesi e ottenuti, margine fra i primi due logits se disponibile, guardia e replay. Riproduci il caso prima di proporre modifiche.
 4. Aggiorna qui lo stato in corso e alla fine con revisione testata, comandi, percorsi JSONL e casi mancanti. Riporta tok/s per compito, mediana dei rapporti spec/exact per modello e lunghezza, `accept`, `cycles`, `guarded`, `replay` e swap osservato. Tieni il prefill separato, una sola volta per documento. Chiudi con un commit e restituisci a Codex il confronto tra 32K e 64K, inclusi rallentamenti e divergenze.
 
+**In corso (Claude Code, dalle 22:35):** catena unica in `results/spec-eval-guard-18dec/`: `defiant-16k-b.jsonl` (italiano con `--docs-root` a 8e39454, facts), `llama-32k-repeat.jsonl` (code), `defiant-32k.jsonl`, `llama-64k.jsonl`, `defiant-64k.jsonl`. Il corpus `code` è esteso con altri moduli stdlib in coda (prefisso invariato fino a ~47K token) perché finiva a 47K/51K token. Prime osservazioni a 32K: senza guardia spec 3,1–3,2×, con guardia scende fino a 0,87×.
+
 ### Attività precedenti
 
 - **2026-12-18 · Codex completato** — revisione speculativa e integrazione opt-in `python -m ssd_kv --speculative` (spec-10-8). Exact resta il default. Streaming solo verificato, launcher invariati. Corretti token finale/EOS, logits dopo replay ricorrente e stima costi. `Speculator.iter_tokens`, `margin=0.05`. Con quasi pareggio si ricostruisce anche lo stato recente nella stessa pagina. Nessuna garanzia di identità bit a bit. Riferimenti e comandi in docs/selezione.md (MLX-LM, TriForce, MagicDec).

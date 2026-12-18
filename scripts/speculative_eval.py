@@ -47,7 +47,12 @@ TASKS = {
 def document(kind, tok, tokens, docs_root=None):
     if kind == "code":
         import argparse as a, logging, json as j, csv
-        text = "\n\n".join(inspect.getsource(m) for m in (a, logging, j.decoder, j.encoder, csv))
+        import difflib, textwrap, functools, inspect as ins, dataclasses, enum, shlex, fractions
+        # The first five modules give the 16K and 32K documents; the rest only
+        # extend them (same prefix, same hashes) so that 64K is real code.
+        modules = (a, logging, j.decoder, j.encoder, csv,
+                   difflib, textwrap, functools, ins, dataclasses, enum, shlex, fractions)
+        text = "\n\n".join(inspect.getsource(m) for m in modules)
     elif kind == "italiano":
         root = docs_root or Path(__file__).resolve().parents[1]
         text = "\n\n".join(p.read_text() for p in [root / "README.it.md", *sorted((root / "docs").glob("*.md"))])
