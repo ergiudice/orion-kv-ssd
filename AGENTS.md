@@ -25,9 +25,18 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 4. Non riscrivere il lavoro dell'altro agente senza motivo; se cambi un'interfaccia pubblica di `ssd_kv/`, annotalo nello Stato.
 5. Benchmark lunghi: scrivi in `results/<nome>/` (ignorato da git salvo fixture pubblicate) e citane il percorso nello Stato.
 6. Documentazione utente in italiano (`README.it.md`, `docs/`) e inglese (`README.md`): tienile allineate.
-7. **Assegna ogni compito in base alle competenze dimostrate sul problema specifico.** Confronta i risultati su lavori simili nel diario e nei commit. Dai priorità alla correttezza e alla riproducibilità, poi ai miglioramenti misurati a parità di qualità e risorse. Se mancano dati comparabili, scegli chi conosce meglio il componente e verifica la scelta con una prova breve. Annota nello Stato il motivo, l'esito e gli eventuali limiti. Rivedi le assegnazioni alla luce dei risultati.
+7. **Per assegnare un compito incrocia i benchmark pubblici dei modelli effettivi con le competenze dimostrate nel progetto.** Verifica le versioni e cerca online prove pertinenti e comparabili. Nello Stato cita fonte, data, limiti, commit o misure locali e motiva la scelta. Aggiorna il confronto al cambio di modello o di tipo di lavoro. Se il benchmark è indiretto o il divario è minimo, pesa di più la correttezza e la prestazione riproducibile sul nostro hardware. Se mancano dati, dichiaralo e usa una prova locale breve a parità di condizioni.
 
 ## Stato
+
+### 2026-12-18 · Criteri per le assegnazioni attuali
+
+Codex usa GPT-6.3 Astra (High in questa sessione). I commit di Claude Code `2837061` e `b723e97` indicano Claude Opus 5.5. Dati consultati il 18 dicembre, nell'ordine Astra / Opus.
+
+- **Decode speculativo e misure 32K/64K a Claude.** [KernelBench Mega](https://kernelbench.com/) riporta circa 35× per entrambi su Kimi-Linear Decode (CUDA, RTX PRO 6000, Astra persistent e Opus xhigh). Su [IOI v2](https://www.vals.ai/benchmarks/ioi) i punteggi algoritmici sono vicini (94,44% / 95,06%). Qui contano soprattutto la bozza adattiva e le prove di Claude sui due modelli locali (`2837061`, `b723e97`).
+- **Analisi delle divergenze, CLI e persistenza a Codex.** [Terminal-Bench 4.1](https://www.vals.ai/benchmarks/terminal-bench-4-1) dà 71,72% / 62,12% con Mini-SWE-agent. È un indizio generale per il lavoro da terminale. Le prove specifiche sono la correzione del replay (`95cbe37`) e il ripristino Qwen4 a 64K con 33/33 token e hash dei logits identici (`8e39454`).
+
+Nessuna di queste classifiche misura direttamente MLX su M4 o riproduce le due sessioni locali. Rivalutare le assegnazioni dopo il confronto dei JSONL.
 
 ### 2026-12-18 · Passaggio a Claude Code per 32K e 64K
 
