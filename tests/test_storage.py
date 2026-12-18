@@ -104,12 +104,13 @@ def test_read_window_never_costs_a_hot_slot():
     with PagedKV(2, 1, 8, 128, 1 << 20, 2**20, 4096, prefetch=False) as base:
         record, slots = base.store.record_bytes, base.slots
         assert base.depth == 1
-    # Room for exactly one hot row and a two-record reserve: the window shrinks.
-    with PagedKV(2, 1, 8, 128, base.reserve + 2*base.store.page_bytes, 2**20, 4096,
+    # Room for exactly one hot row and the minimum reserve: window and queue shrink.
+    page = base.store.page_bytes
+    with PagedKV(2, 1, 8, 128, 2*record + 2*page + 2*page, 2**20, 4096,
                  prefetch=True) as tight:
-        assert tight.slots == 1 and tight.depth == 1
+        assert tight.slots == 1 and tight.depth == 1 and tight.queued == 0
     with PagedKV(2, 1, 8, 128, 1 << 20, 2**20, 4096, prefetch=True) as wide:
-        assert wide.depth == 4 and wide.slots == slots
+        assert wide.depth == 4 and wide.queued == 2 and wide.slots == slots
         for i in range(30):
             wide.append(0, *np.full((2, 1, 128, 8), i, np.float16))
             wide.append(1, *np.full((2, 1, 128, 8), i, np.float16))

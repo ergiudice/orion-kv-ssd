@@ -133,7 +133,7 @@ class Session:
                     out = fused(q, k, v, pages, a.scale)
                     self.fused_calls += 1
                 else:
-                    out = exact(q, k, v, pages, a.scale)
+                    out = exact(q, k, v, pages, a.scale, self.cache.queued)
                     self.stream_calls += 1
                 self.cache.append(i, np.asarray(k), np.asarray(v))
                 i += 1

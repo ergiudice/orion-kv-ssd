@@ -33,17 +33,22 @@ class PagedKV:
             capacity = min(pages-1, disk_bytes//(layers*self.store.record_bytes))
             self.index_bytes = capacity*layers*heads*dim*4 if fraction != 1 else 0
             # Queued records plus the current one, MLX import and incoming FP16
-            # chunk. The read window may only use RAM that no hot slot can use.
-            def plan(depth):
-                reserve = max(2, depth + 1) * self.store.record_bytes + 2 * self.store.page_bytes
+            # chunk. Read window and queued attention pages may only use RAM
+            # that no hot slot can use; otherwise they shrink.
+            def plan(depth, queued):
+                reserve = (max(2, depth + 1) * self.store.record_bytes
+                           + (2 + queued) * self.store.page_bytes)
                 if self.store.codec:
                     # The encoded page, its FP16 input and GPU quantization outputs.
                     reserve += 2 * self.store.page_bytes
                 return reserve, min((ram_bytes - reserve - self.index_bytes) // row, pages)
-            slots = plan(1)[1]
-            while self.depth > 1 and plan(self.depth)[1] < slots:
+            slots = plan(1, 0)[1]
+            self.queued = 2
+            while self.queued and plan(1, self.queued)[1] < slots:
+                self.queued -= 1
+            while self.depth > 1 and plan(self.depth, self.queued)[1] < slots:
                 self.depth -= 1
-            self.reserve, self.slots = plan(self.depth)
+            self.reserve, self.slots = plan(self.depth, self.queued)
             if self.slots < 1:
                 raise BufferError(f"Budget KV minimo {row + self.reserve + self.index_bytes} byte")
             self.index = PageIndex(layers, capacity, heads, dim, fine=fine) if fraction != 1 else None
