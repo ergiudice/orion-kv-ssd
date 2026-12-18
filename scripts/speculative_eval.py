@@ -6,6 +6,7 @@ facts. Each document is prefilled once (SharedPrefix); every task is answered by
 free greedy generation with exact, auto and speculative configurations.
 """
 import argparse
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -43,12 +44,12 @@ TASKS = {
 }
 
 
-def document(kind, tok, tokens):
+def document(kind, tok, tokens, docs_root=None):
     if kind == "code":
         import argparse as a, logging, json as j, csv
         text = "\n\n".join(inspect.getsource(m) for m in (a, logging, j.decoder, j.encoder, csv))
     elif kind == "italiano":
-        root = Path(__file__).resolve().parents[1]
+        root = docs_root or Path(__file__).resolve().parents[1]
         text = "\n\n".join(p.read_text() for p in [root / "README.it.md", *sorted((root / "docs").glob("*.md"))])
     else:
         return qe.build(tok, tokens)[0]
@@ -65,7 +66,7 @@ def run(s, shared, ids, mode, limit, stops, results):
         sp = Speculator(s, draft=None if frac == "auto" else float(frac) / 100, width=int(width))
         out = sp.generate(y, limit, stops)
         stats = dict(accept=round(sp.stats["accepted"] / max(1, sp.stats["drafted"]), 3),
-                     cycles=sp.stats["cycles"], replay=sp.stats["replay"])
+                     cycles=sp.stats["cycles"], replay=sp.stats["replay"], guarded=sp.stats["guarded"])
     else:
         s.cache.fraction = 1.0 if mode == "exact" else None
         out, token = [], mx.argmax(y).item()
@@ -77,7 +78,7 @@ def run(s, shared, ids, mode, limit, stops, results):
         finally:
             s.cache.fraction = None
     seconds = time.perf_counter() - t
-    ref = results.get("exact", out)
+    ref = out if mode == "exact" else results["exact"]
     same = next((i for i, (a, b) in enumerate(zip(out, ref)) if a != b), min(len(out), len(ref)))
     identical = out == ref
     return out, dict(mode=mode, tok_s=round(len(out) / seconds, 2), tokens=len(out),
@@ -93,8 +94,11 @@ def main():
     p.add_argument("--reuse-mib", type=int, default=384)
     p.add_argument("--documents", nargs="+", default=list(TASKS), choices=list(TASKS))
     p.add_argument("--modes", nargs="+", default=["exact", "auto", "spec-10-8", "spec-25-8"])
+    p.add_argument("--docs-root", type=Path, help="frozen README.it.md and docs/ for italiano")
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
+    if args.modes[0] != "exact":
+        p.error("exact must be the first reference mode")
     model, tok = load_local(args.model)
     stops = set(tok.eos_token_ids)
     marker = "\x00DOCUMENT\x00"
@@ -104,7 +108,7 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     log = args.output.open("x")
     for kind in args.documents:
-        body = document(kind, tok, args.context)
+        body = document(kind, tok, args.context, args.docs_root)
         doc = tok.encode(before + "Read the following document carefully.\n\n" + body,
                          add_special_tokens=False)
         questions = [(name, tok.encode(f"\n\nQuestion: {q}" + after, add_special_tokens=False))
@@ -117,11 +121,13 @@ def main():
             shared = SharedPrefix(s, doc)
             prefill = time.perf_counter() - tick
             for name, suffix in questions:
+                fingerprint = hashlib.sha256(json.dumps([doc, suffix]).encode()).hexdigest()
                 results = {}
                 for mode in args.modes:
                     out, row = run(s, shared, doc + suffix, mode, args.tokens, stops, results)
                     results[mode] = out
-                    row.update(model=args.model, context=len(doc), document=kind, task=name,
+                    row.update(input_sha256=fingerprint, ram_mib=args.ram_mib, reuse_mib=args.reuse_mib,
+                               model=args.model, context=len(doc), document=kind, task=name,
                                prefill_s=round(prefill, 1))
                     if mode == "exact":
                         row["text"] = tok.decode(out)[:400]

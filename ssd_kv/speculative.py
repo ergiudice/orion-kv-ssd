@@ -1,14 +1,7 @@
-"""Lossless speculative decode: a selective draft, an exact verifier, one KV file.
+"""Self-speculative greedy generation with a selective draft and full verification.
 
-The same model and the same paged cache play both roles (self-speculation,
-cf. TriForce / MagicDec). Draft steps use page selection, which is fast but can
-miss pages. Their K/V are discarded. The exact path then checks every drafted
-token in one multi-token pass that reads each cold page once, and keeps only
-the tokens exact greedy decoding produces. The text therefore follows exact
-decoding; only floating-point rounding of the multi-token pass differs.
-
-Draft and verification stay inside the current partial page, so a rejected
-draft never has to undo a page written to the SSD or the page index.
+Drafts never evict a page. Only the verified prefix enters subsequent steps.
+Multi-token MLX kernels can round differently from single-token decoding.
 """
 import time
 
@@ -17,15 +10,19 @@ import mlx.core as mx
 
 class Speculator:
     """width: maximum draft length. adaptive=True picks 0..width per cycle from
-    measured acceptance and timings (0 = plain exact step); it changes speed
-    only, never the produced tokens."""
+    measured acceptance and timings. Zero means a single full step."""
 
-    def __init__(self, session, draft=None, width=4, adaptive=True):
+    def __init__(self, session, draft=None, width=4, adaptive=True, margin=0.05):
         cache = session.cache
         if cache.index is None:
             raise ValueError("La bozza selettiva richiede una sessione con indice (fraction != 1)")
         if not 1 <= width < cache.page:
             raise ValueError("Ampiezza della bozza non valida")
+        if draft is not None and not 0 < draft <= 1:
+            raise ValueError("Quota bozza fuori da (0, 1]")
+        if not 0 <= margin < float("inf"):
+            raise ValueError("Margine di verifica non valido")
+        self.margin = margin
         self.s = session
         self.draft = draft          # fraction for drafting: None = auto
         self.width = width
@@ -35,7 +32,7 @@ class Speculator:
         self.rate, self.t_draft, self.t_verify, self.t_plain = 0.8, None, None, None
         self.probe = 0
         self.stats = dict(cycles=0, drafted=0, accepted=0, plain=0,
-                          draft_s=0.0, verify_s=0.0, replay=0)
+                          draft_s=0.0, verify_s=0.0, replay=0, guarded=0, guard_prefix_steps=0)
 
     def _states(self):
         return {i: list(c.cache) for i, c in self.s.recurrent.items()}
@@ -56,8 +53,12 @@ class Speculator:
         """Draft length with the best expected verified tokens per second."""
         if not self.adaptive or self.t_draft is None or self.t_verify is None:
             return room
+        # Calibrate against a real serial pass rather than a multi-token
+        # verification that may also have included a costly replay.
+        if self.t_plain is None:
+            return 0
         a = min(self.rate, 0.999)
-        best, value = 0, 1 / self.t_plain if self.t_plain else 0.0
+        best, value = 0, 1 / max(self.t_plain, 1e-9)
         for w in range(1, room + 1):
             tokens = (1 - a ** (w + 1)) / (1 - a)
             speed = tokens / (w * self.t_draft + self.t_verify)
@@ -78,69 +79,128 @@ class Speculator:
         finally:
             cache.fraction = old
 
-    def generate(self, logits, limit, stops=()):
-        """Greedy tokens from the exact logits of the last prompt token."""
-        s, cache, st = self.s, self.s.cache, self.stats
-        out = []
+    def _plain(self, token):
+        self.stats["plain"] += 1
+        tick = time.perf_counter()
+        choice = mx.argmax(self._exact([token], decode=True)).item()
+        self.t_plain = self._ema(self.t_plain, time.perf_counter()-tick)
+        return choice
+
+    def _draft(self, token, width, stops):
+        cache = self.s.cache
+        old, cache.fraction = cache.fraction, self.draft
+        drafts = []
+        try:
+            for _ in range(width):
+                token = mx.argmax(self.s.step([token], decode=True)).item()
+                if token in stops:
+                    # EOS may be wrong. Leave it for the verifier to predict.
+                    break
+                drafts.append(token)
+        finally:
+            cache.fraction = old
+        return drafts
+
+    def _close_call(self, scores):
+        if not self.margin:
+            return False
+        pair = mx.topk(scores, 2, axis=-1)
+        return mx.any(mx.abs(pair[..., 0]-pair[..., 1]) < self.margin).item()
+
+    def _verify(self, pos, states, token, drafts, anchor, history):
+        inputs = [token, *drafts]
+        scores = self._exact(inputs, readout="all", pipelined=True)
+        choices = mx.argmax(scores, axis=-1).tolist()
+        accepted = 0
+        while accepted < len(drafts) and choices[accepted] == drafts[accepted]:
+            accepted += 1
+        # Rows beyond the first disagreement have a hypothetical prefix.
+        close = self._close_call(scores[:accepted+1])
+        following = choices[accepted]
+        if accepted < len(drafts) and not close:
+            if self.s.recurrent:
+                # Restore both recurrent history and the matching next logits.
+                self._rewind(pos, states)
+                y = self._exact(inputs[:accepted+1], pipelined=True)
+                self.stats["replay"] += 1
+                following = mx.argmax(y).item()
+                close = self._close_call(y)
+            else:
+                self.s.cache.positions[:] = [pos+1+accepted]*len(self.s.cache.positions)
+        if close:
+            # Earlier batched steps can perturb the state entering this cycle.
+            # Rebuild a bounded prefix within the same page using fixed tokens.
+            # No previous output is retracted or emitted again.
+            self.stats["guarded"] += 1
+            self.stats["guard_prefix_steps"] += len(history)
+            self._rewind(*anchor)
+            for current in history:
+                self._exact([current], decode=True)
+            for accepted, current in enumerate(inputs):
+                following = mx.argmax(self._exact([current], decode=True)).item()
+                if accepted == len(drafts) or following != drafts[accepted]:
+                    break
+        return accepted, following, close
+
+    def iter_tokens(self, logits, limit, stops=()):
+        """Yield only verified tokens. Keep the final emitted token pending at limit."""
+        cache, st = self.s.cache, self.stats
         token = mx.argmax(logits).item()
-        while len(out) < limit and token not in stops:
-            out.append(token)
-            if len(out) == limit:
-                break
+        remaining = limit
+        anchor, history = None, []
+        while remaining > 0 and token not in stops:
+            yield token
+            remaining -= 1
+            if remaining == 0:
+                return
             pos = cache.positions[0]
-            # Draft tokens and the verified pass must fit in this partial page.
-            room = min(self.width, cache.page - pos % cache.page - 1, limit - len(out))
-            width = self._choose(room) if pos % cache.page and room >= 1 else 0
-            if width < 1:
-                st["plain"] += 1
-                tick = time.perf_counter()
-                token = mx.argmax(self._exact([token], decode=True)).item()
-                self.t_plain = self._ema(self.t_plain, time.perf_counter() - tick)
+            # Reserve one prediction for the verifier and stay in the partial
+            # page. The next step at a page boundary must own the eviction.
+            room = min(self.width, cache.page-pos % cache.page-1, remaining-1)
+            width = (self._choose(room) if room and pos % cache.page
+                     and cache.cold_count(pos) else 0)
+            # Never rewind through an eviction or keep an unbounded replay log.
+            if pos % cache.page == 0 or len(history) >= 64:
+                anchor, history = None, []
+            if not width:
+                if anchor is not None:
+                    history.append(token)
+                token = self._plain(token)
                 continue
             states = self._states()
+            if anchor is None:
+                anchor = (pos, states)
             tick = time.perf_counter()
-            old, cache.fraction = cache.fraction, self.draft
-            drafts, t = [], token
-            try:
-                for _ in range(width):
-                    t = mx.argmax(s.step([t], decode=True)).item()
-                    drafts.append(t)
-                    if t in stops:
-                        break
-            finally:
-                cache.fraction = old
+            drafts = self._draft(token, width, stops)
             self._rewind(pos, states)
-            spent = time.perf_counter() - tick
+            spent = time.perf_counter()-tick
             st["draft_s"] += spent
-            self.t_draft = self._ema(self.t_draft, spent / len(drafts))
+            attempts = min(width, len(drafts)+1)
+            self.t_draft = self._ema(self.t_draft, spent/attempts)
+            if not drafts:
+                history.append(token)
+                token = self._plain(token)
+                continue
+
             tick = time.perf_counter()
-            ys = self._exact([token, *drafts], readout="all", pipelined=True)
-            choice = mx.argmax(ys, axis=-1).tolist()
-            accepted = 0
-            while accepted < len(drafts) and drafts[accepted] == choice[accepted]:
-                accepted += 1
-            spent = time.perf_counter() - tick
+            accepted, following, guarded = self._verify(pos, states, token, drafts, anchor, history)
+            if guarded:
+                anchor, history = None, []
+            else:
+                history.extend([token, *drafts[:accepted]])
+            token = following
+            # Charge verification for recurrent replay and near-tie checks too.
+            spent = time.perf_counter()-tick
             st["verify_s"] += spent
             self.t_verify = self._ema(self.t_verify, spent)
-            self.rate = self._ema(self.rate, accepted / len(drafts))
-            if self.t_plain is None:
-                # Until a plain step is timed, a one-token pass costs about one read.
-                self.t_plain = self.t_verify
+            # No observations after the first rejection.
+            tested = min(accepted+1, len(drafts))
+            self.rate = self._ema(self.rate, accepted/tested)
             st["cycles"] += 1
             st["drafted"] += len(drafts)
             st["accepted"] += accepted
-            # Keep K/V of the pending token and the accepted drafts only.
-            keep = pos + 1 + accepted
-            if s.recurrent and accepted < len(drafts):
-                # Recurrent states cannot drop tokens: replay the accepted ones.
-                self._rewind(pos, states)
-                self._exact([token, *drafts[:accepted]], readout=False)
-                st["replay"] += 1
-            else:
-                cache.positions[:] = [keep] * len(cache.positions)
-            for d in drafts[:accepted]:
-                if len(out) == limit or d in stops:
-                    return out
-                out.append(d)
-            token = choice[accepted]
-        return out
+            remaining -= accepted
+            yield from drafts[:accepted]
+
+    def generate(self, logits, limit, stops=()):
+        return list(self.iter_tokens(logits, limit, stops))

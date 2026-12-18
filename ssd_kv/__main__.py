@@ -59,6 +59,8 @@ def main():
     parser.add_argument("--stream", action="store_true", help="mostra i token durante la generazione")
     parser.add_argument("--interactive", action="store_true", help="una richiesta per riga con pesi condivisi")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--speculative", action="store_true",
+                      help="spec-10-8 sperimentale, bozza al 10%% e verifica su tutte le pagine")
     mode.add_argument("--adaptive", action="store_true", help="scegli 25/50/100%% per strato e token")
     mode.add_argument("--fraction", type=float, default=1.0,
                         help="frazione delle pagine su file in decode, 1 = exact")
@@ -71,6 +73,8 @@ def main():
         parser.error("Numero di token o spazio temporaneo non valido")
     if not 0 < args.fraction <= 1 or args.page <= 0:
         parser.error("Servono frazione in (0, 1] e pagina positiva")
+    if args.speculative and args.page <= 8:
+        parser.error("spec-10-8 richiede pagine di almeno 9 token")
     if not args.interactive:
         prompt = sys.stdin.read()
         if not prompt.strip():
@@ -98,6 +102,16 @@ def main():
                 print(str(exc), file=sys.stderr)
 
 
+def _greedy(session, logits, limit, stops):
+    for i in range(limit):
+        if i:
+            logits = session.step([token], decode=True)
+        token = mx.argmax(logits).item()
+        if token in stops:
+            break
+        yield token
+
+
 def generate(model, tok, args, prompt):
     if args.raw:
         ids = tok.encode(prompt)
@@ -109,28 +123,36 @@ def generate(model, tok, args, prompt):
         raise ValueError("Prompt vuoto o finestra nativa superata")
     stream = tok.detokenizer if args.stream else None
     started = time.perf_counter()
-    with Session(model, **options(args), fraction=None if args.adaptive else args.fraction,
+    fraction = None if args.adaptive or args.speculative else args.fraction
+    with Session(model, **options(args), fraction=fraction,
                  context_limit=len(ids)+args.tokens, spill_hidden=args.spill_hidden) as s:
         store = s.cache.store
         y = s.prefill(ids)
         prefill = store.read_bytes
-        full_read = 0
+        spec = None
+        if args.speculative:
+            from .speculative import Speculator
+            spec = Speculator(s, draft=.10, width=8)
+            tokens = spec.iter_tokens(y, args.tokens, tok.eos_token_ids)
+        else:
+            tokens = _greedy(s, y, args.tokens, tok.eos_token_ids)
         generated = []
-        for i in range(args.tokens):
-            if i:
-                full_read += (s.cache.cold_count(s.cache.positions[0])
-                              * store.layers * store.record_bytes)
-                y = s.step([generated[-1]], decode=True)
-            token = mx.argmax(y).item()
-            if i == 0:
+        first = None
+        for token in tokens:
+            if first is None:
                 first = time.perf_counter()
-            if token in tok.eos_token_ids:
-                break
             generated.append(token)
             if stream is not None:
                 stream.add_token(token)
                 print(stream.last_segment, end="", flush=True)
-        elapsed = time.perf_counter()-first
+        end = time.perf_counter()
+        if first is None:
+            first = end
+        elapsed = end-first
+        # Count committed positions only. Draft and replay reads remain in actual.
+        steps = s.cache.positions[0]-len(ids)
+        full_read = sum(s.cache.cold_count(len(ids)+j) for j in range(steps))
+        full_read *= store.layers * store.record_bytes
         if stream is not None:
             stream.finalize()
             print(stream.last_segment, flush=True)
@@ -140,9 +162,12 @@ def generate(model, tok, args, prompt):
         saving = round(100*(1-actual/full_read), 2) if full_read else None
         print(json.dumps(dict(prompt_tokens=len(ids), output_tokens=len(generated),
                               fraction="adaptive" if args.adaptive else args.fraction,
+                              speculative=(dict(profile="spec-10-8", margin=spec.margin, **spec.stats)
+                                           if spec else None),
                               decisions=dict(s.cache.index.decisions) if args.adaptive else {},
                               ttft_ms=round((first-started)*1000, 2),
-                              decode_steps=i, decode_steps_s=round(i/elapsed, 3) if i and elapsed else None,
+                              decode_steps=steps,
+                              decode_steps_s=round(steps/elapsed, 3) if steps and elapsed else None,
                               layer_first=s.layer_first, layer_first_tokens=s.layer_first_tokens,
                               workspace_mib=args.workspace_mib, prefill_tile=s.tile,
                               ssd_bits=store.bits, fused_calls=s.fused_calls, stream_calls=s.stream_calls,

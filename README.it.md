@@ -18,6 +18,8 @@ Per Qwen4 apri [Avvia Qwen4.command](Avvia%20Qwen4.command). Puoi completare un 
 
 Apri [Avvia veloce.command](Avvia%20veloce.command) per caricare il modello una volta e visualizzare la risposta durante la generazione. Ogni riga apre una sessione indipendente. Digita `esci` per liberare i pesi. Il valore proposto è `exact`, che consulta tutte le pagine. Inizia con 16 bit. Se le letture su SSD sono il collo di bottiglia, prova 8 bit. La selezione adattiva e la compressione possono cambiare la risposta.
 
+La CLI standard offre anche `--speculative` (spec-10-8, sperimentale). Propone fino a otto token con il 10% delle pagine su file e verifica le proposte con tutte le pagine. Funziona con `--stream` e `--interactive`. Usalo senza `--fraction` e senza `--adaptive`. Il percorso predefinito resta exact. Nei quasi pareggi gli arrotondamenti possono cambiare il testo e la verifica aggiuntiva può rallentare la risposta. [Istruzioni e verifica su Defiant](docs/selezione.md#decodifica-speculativa-con-verifica-completa).
+
 [Guida alla modalità veloce e misure riproducibili](docs/velocita.md)
 
 Per **Defiant Fable 9B** o **Llama 3.1 8B** apri [Avvia selettivo.command](Avvia%20selettivo.command) dal Finder. Scegli il modello e la percentuale di pagine da rileggere durante la generazione. Il valore predefinito 100 usa la modalità esatta. Con `auto` il motore cambia quota per strato e token. La modalità selettiva è approssimata. La versione di Defiant è una copia MLX 8 bit ricavata dal GGUF locale, solo testo. Il modello originale di Ollama rimane invariato.

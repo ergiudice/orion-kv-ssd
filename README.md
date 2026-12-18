@@ -46,6 +46,8 @@ Open [Avvia veloce.command](Avvia%20veloce.command) or run this command for inde
   --workspace-mib 32 --reuse-mib 6 --lookahead --ram-mib 4 --ssd-bits 16 --tokens 96
 ```
 
+The standard CLI also offers experimental `--speculative` (spec-10-8). It drafts up to eight tokens using 10% of cold pages, verifies against all pages and streams only verified output. Use it without `--adaptive` or `--fraction`. Full serial decoding remains the default. Near ties can still change output through rounding, and rechecking them can cost more than serial decoding. [Usage and Defiant validation in Italian](docs/selezione.md#decodifica-speculativa-con-verifica-completa).
+
 During decoding, `--reuse-mib` sets aside part of the workspace for frequently used pages. `--lookahead` enables bounded prefetching for the next attention layer while MLX computes the current layer. Only pages selected by the actual query enter attention. Both options are off by default in the CLI and enabled in the fast launcher.
 
 The standard CLI defaults to page streaming and FP16. With additional workspace, the engine processes the initial prompt layer by layer and merges adjacent selected reads before using MLX fused attention. `--workspace-mib` covers retained hidden chunks and a layer’s KV during prefill, or the estimated attention inputs during decoding. It is separate from `--ram-mib` and excludes transient kernel allocations. When space runs out, Orion continues with smaller page operations.

@@ -82,9 +82,48 @@ Conclusioni:
 
 Ogni selezione perde parti del documento. Il limite di Quest (minimo e massimo per pagina) non riesce mai a certificare la perdita, perché il suo valore mediano è 1. Llama compensa grazie a 32 strati, Defiant no.
 
-### Decodifica speculativa senza perdite
+### Decodifica speculativa con verifica completa
 
-[`ssd_kv/speculative.py`](../ssd_kv/speculative.py) usa la selezione solo per proporre una bozza di k token. Il percorso exact verifica tutta la bozza con un solo passaggio che legge ogni pagina una volta sola, e tiene soltanto i token che la generazione greedy esatta avrebbe prodotto. La K/V della bozza viene scartata. Nei modelli ibridi gli stati ricorrenti vengono ripristinati e, se una bozza è stata respinta, i token accettati vengono rielaborati in modo esatto. Bozza e verifica restano nella pagina parziale corrente, quindi una bozza respinta non deve mai annullare scritture su SSD. L’idea si ispira a TriForce e MagicDec (2024).
+La CLI standard offre `--speculative` (profilo sperimentale spec-10-8). Il valore predefinito resta exact. Si può usare anche con `--interactive` e `--stream`, che mostra solo i token già verificati. L'opzione è alternativa a `--fraction` e `--adaptive` e richiede almeno 9 token per pagina. Il percorso Qwen4 e la CLI documento rimangono separati.
+
+```sh
+.venv/bin/python -m ssd_kv --model .models/llama8 --page 128 --ram-mib 64 \
+  --disk-mib 4096 --workspace-mib 768 --reuse-mib 384 --lookahead \
+  --speculative --stream --tokens 128 < prompt.txt
+```
+
+[Speculator](../ssd_kv/speculative.py) propone fino a otto token leggendo il 10% delle pagine fredde arrotondato per eccesso. La verifica usa tutte le pagine nella precisione scelta. Per confronti di qualità usare FP16. Senza pagine fredde, al confine di pagina o se il costo stimato è sfavorevole, il motore esegue un passo ordinario. La bozza resta nella pagina parziale. Le proposte non verificate non entrano nella risposta. Sui modelli ricorrenti un rifiuto richiede la ricostruzione dello stato e dei logits sul prefisso accettato. Il JSON `speculative` include cicli, proposte, accettazioni, replay, controlli dei quasi pareggi e passi seriali. I byte effettivi comprendono anche bozze e ripetizioni.
+
+Riferimenti per la revisione: [TriForce](https://arxiv.org/abs/2404.11912), [MagicDec](https://github.com/Infini-AI-Lab/MagicDec/), [MLX-LM generate](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/generate.py) e [discussione sui limiti del rollback ricorrente](https://github.com/ml-explore/mlx-lm/issues/1446).
+
+#### Verifica della divergenza su Defiant
+
+Il caso storico `it-how` usa i testi italiani del commit `8e39454`. Il testo presente al momento della revisione era diverso dal token di indice 12.701. Il benchmark ora registra `input_sha256` su prefisso e suffisso e richiede exact come prima misura. Per congelare gli input della prova storica:
+
+```sh
+frozen=$(mktemp -d)
+git archive 8e39454 README.it.md docs | tar -xf - -C "$frozen"
+PYTHONPATH=. .venv/bin/python scripts/speculative_eval.py --model .models/defiant \
+  --documents italiano --docs-root "$frozen" --modes exact spec-10-8 spec-25-8 \
+  --output results/nuovo/defiant-it.jsonl
+```
+
+Dopo 46 token uguali, il riferimento preferisce ` ap` (18,109375) a ` nella` (18,09375). Ripartendo da stati seriali e verificando sei token insieme, entrambi raggiungono 18,09375. La causa è compatibile con l'arrotondamento del calcolo a blocchi. Il divario osservato da solo non identifica il tipo numerico o il kernel responsabile.
+
+Quando il margine fra i due logits migliori è inferiore a 0,05, il motore ripete il ciclo un token alla volta. Prima ricostruisce anche lo stato recente entro la pagina corrente, fino a 63 passi iniziali. Controllare soltanto l'ultimo blocco lasciava la divergenza riproducibile con lunghezza fissa 8. Lo stato precedente alla finestra di ripristino può ancora differire. Il controllo limita il rischio e non garantisce identità numerica.
+
+Misure della revisione, una generazione di 128 token per configurazione sullo stesso documento, dopo il prefill. Il profilo CLI è il 10% adattivo. Il 25% è un controllo di laboratorio.
+
+| Percorso | Token/s | Token uguali al riferimento | Passi precedenti ricostruiti |
+|---|---:|---:|---:|
+| Exact | 6,55 | 128 | 0 |
+| Bozza 10%, fino a 8 | 6,38 | 128 | 0 |
+| Bozza 25%, fino a 8 | 6,28 | 128 | 0 |
+| Bozza 25%, 8 fissi se possibile | 4,80 | 128 | 37 |
+
+Il modello di costo misura anche un passo singolo reale. Tiene conto del tempo di replay e dei controlli, e stima la probabilità di accettazione dalle sole proposte verificate fino al primo rifiuto. I contatori `drafted` e `accepted` riportano invece tutte le proposte non EOS e quelle usate. I pesi espansi, le copie degli stati ricorrenti e i logits temporanei richiedono memoria oltre al budget del solo anello KV.
+
+#### Misure precedenti alla revisione
 
 16K token, riassunto libero di 96 token del documento, `scripts/speculative_bench.py`, cache di riuso 384 MiB.
 
@@ -95,7 +134,7 @@ Ogni selezione perde parti del documento. Il limite di Quest (minimo e massimo p
 
 Il testo segue la generazione exact. Solo l’arrotondamento del passaggio su più token differisce, e in caso di quasi parità può cambiare una scelta.
 
-Con `adaptive=True` (predefinito) la lunghezza della bozza si sceglie a ogni ciclo, da 0 a k, in base all’accettazione e ai tempi misurati. Il valore 0 corrisponde a un passo exact normale. Quando l’accettazione è bassa, la speculazione non rallenta il passo exact. La scelta cambia solo la velocità, mai i token.
+Con `adaptive=True` (predefinito) la lunghezza della bozza si sceglie a ogni ciclo, da 0 a k, in base all’accettazione e ai tempi misurati. Il valore 0 corrisponde a un passo exact normale. Il costo può superare quello di exact, soprattutto quando si ripetono molti passi. Gli arrotondamenti dipendono anche dalla lunghezza del blocco.
 
 #### Compiti vari
 
@@ -115,7 +154,7 @@ Riuso 384 MiB. Le velocità sono la media pesata sui token.
 
 - In 37 esecuzioni speculative su 38 il testo è identico all’exact, per un totale di 4.592 token.
 - Auto produce testo identico all’exact in 3 compiti su 14. Negli altri diverge fra il token 2 e l’87.
-- L’unica differenza speculativa riguarda Defiant, compito it-how, bozza 25%, token 46. In quel punto l’exact stesso ha i due candidati migliori separati di 0,0156 nei logits (" ap" e " nella"). È il margine più piccolo dell’intera sequenza ed è al limite dell’arrotondamento bf16. Rieseguendo la stessa configurazione, il testo è identico. È quindi un pareggio numerico che dipende da dove cade il passaggio multi-token, non un errore di logica.
+- L’unica differenza speculativa riguarda Defiant, compito it-how, bozza 25%, dopo 46 token uguali. Le elaborazioni in blocco possono cambiare un argmax vicino a un pareggio. La tabella riporta esecuzioni del codice precedente alla correzione.
 - A 32K la speculazione è 2,3–2,7 volte più veloce dell’exact, perché ogni ciclo legge le pagine fredde una volta sola per k token.
 - Le velocità a 16K vengono da una prova singola. È stata misurata in parte mentre girava un altro benchmark pesante. Usare i rapporti come ordine di grandezza.
 

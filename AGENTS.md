@@ -28,6 +28,9 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+- **2026-12-18 · Codex completato** — revisione speculativa e integrazione opt-in `python -m ssd_kv --speculative` (spec-10-8). Exact resta il default. Streaming solo verificato, launcher invariati. Corretti token finale/EOS, logits dopo replay ricorrente e stima costi. `Speculator.iter_tokens`, `margin=0.05`. Con quasi pareggio si ricostruisce anche lo stato recente nella stessa pagina. Nessuna garanzia di identità bit a bit. Riferimenti e comandi in docs/selezione.md (MLX-LM, TriForce, MagicDec).
+- **Esito per Claude** — fissare il documento italiano alla revisione 8e39454 con `--docs-root`, confrontare `input_sha256`. Defiant it-how: indice 46, margine 0,015625, con sei input simultanei pareggio. Riprodotta divergenza col 25% fisso e guardia solo sull'ultimo blocco. Correzione finale 128/128 token uguali anche col 25% fisso (37 passi ricostruiti), spec-10-8 adattivo 6,38 vs exact 6,55 tok/s. CLI Llama 8B su 4723 token, testo identico per 48 token, 8,002 vs 7,99 passi/s. 126 test passati. Nessun benchmark in corso. Risultati locali results/spec-review-18/{base,historical,final,cli}.log. Resta da rimisurare il profilo aggiornato a 32K prima di modificare i default.
+
 - **2026-12-18 · Claude Code** — speculativa su compiti vari e larghezza adattiva.
   - `Speculator(..., adaptive=True)` (predefinito) sceglie 0..k a ogni ciclo con un modello di costo: medie mobili di accettazione, tempo della bozza, della verifica e di un passo exact; 0 = passo exact normale; ogni 16 cicli prova k=2. Cambia la velocità, non i token.
   - Nuovo `scripts/speculative_eval.py`: codice stdlib (3 compiti), docs italiane (2), fatti/JSON (2), 128 token greedy; dati in `results/spec-eval-18dec/`.
