@@ -25,12 +25,15 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 4. Non riscrivere il lavoro dell'altro agente senza motivo; se cambi un'interfaccia pubblica di `ssd_kv/`, annotalo nello Stato.
 5. Benchmark lunghi: scrivi in `results/<nome>/` (ignorato da git salvo fixture pubblicate) e citane il percorso nello Stato.
 6. Documentazione utente in italiano (`README.it.md`, `docs/`) e inglese (`README.md`): tienile allineate.
+7. **Assegna ogni compito in base alle competenze dimostrate sul problema specifico.** Confronta i risultati su lavori simili nel diario e nei commit. Dai priorità alla correttezza e alla riproducibilità, poi ai miglioramenti misurati a parità di qualità e risorse. Se mancano dati comparabili, scegli chi conosce meglio il componente e verifica la scelta con una prova breve. Annota nello Stato il motivo, l'esito e gli eventuali limiti. Rivedi le assegnazioni alla luce dei risultati.
 
 ## Stato
 
 ### 2026-12-18 · Passaggio a Claude Code per 32K e 64K
 
-**Claude Code esegue le misure, Codex rilegge i JSONL e confronta i risultati al rientro.** Verificare il motore di `95cbe37`, senza cambiare motore, launcher o default `exact`. Un solo benchmark alla volta sul Mac.
+**Claude Code conduce le prove a 32K e 64K e analizza le prestazioni della bozza adattiva.** Ha implementato la scelta della larghezza e costruito i test che hanno evidenziato la divergenza su Defiant (`2837061`). **Codex confronta i JSONL e indaga eventuali differenze nei token.** Ha riprodotto il quasi pareggio al token di indice 46 e corretto il replay (`95cbe37`). Claude verifica quindi anche le correzioni di Codex.
+
+Verificare il motore di `95cbe37`, senza cambiare motore, launcher o default `exact`. Un solo benchmark alla volta sul Mac.
 
 1. Prima di partire controlla commit, test e processi. Alle 22:23 era in corso Defiant 16K in `results/spec-eval-guard-18dec/`. Terminare quella prova e controllare `it-how` con i documenti di `8e39454` come regressione separata. Nella stessa cartella `llama-32k.jsonl` ha già 5 coppie con hash uguali e 128/128 token identici. Conferma la revisione prima di riusarle. Ripeti almeno `code-explain` (0,87×) e `code-write` (3,18×) per verificare la variabilità.
 2. Completa la matrice **Llama 3.1 8B e Defiant 9B × 32768 e 65536**. Per ciascuna combinazione esegui le 3 domande `code` e le 2 `facts`, prima `exact` poi `spec-10-8` adattivo con guardia 0,05, greedy fino a 128 token o EOS. Mantieni `--ram-mib 96` per Llama e `64` per Defiant a entrambe le lunghezze. Esempio per Llama a 64K, con un file nuovo per ogni prova.
