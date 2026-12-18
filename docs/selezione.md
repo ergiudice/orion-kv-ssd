@@ -33,15 +33,41 @@ Il budget RAM comprende pool, riserva di trasferimento e indice. Le matrici di p
 
 ## Qualità rispetto al modello originale
 
-Llama 3.1 8B, token sintetici, 14 passi teacher-forced, confronto con MLX-LM con l’intera cache FP16 in RAM (`scripts/decode_io_bench.py`, 18 dicembre 2026).
+### Logits su token sintetici
+
+Llama 3.1 8B, 14 passi teacher-forced, confronto con MLX-LM con l’intera cache FP16 in RAM (`scripts/decode_io_bench.py`).
 
 | Contesto | exact (100) | auto |
 |---:|---|---|
 | 4.160 | logits identici, argmax 15/15 | differenza max 0,76, argmax 15/15 |
 | 8.192 | logits identici, argmax 15/15 | differenza max 0,62, argmax 15/15 |
-| 16.384 | logits identici, argmax 15/15 | differenza max 0,85, **argmax 14/15** |
+| 16.384 | logits identici, argmax 15/15 | differenza max 0,85, argmax 14/15 |
 
-Solo la modalità exact garantisce le stesse risposte del modello originale. Con la previsione e `--lookahead`, auto è arrivata a 6,89 tok/s a 8K e 5,24 a 16K, contro 4,72 e 2,71 dell’exact con `--lookahead`. Questi token casuali non misurano le capacità su compiti reali.
+### Compiti su testo reale
+
+`scripts/quality_eval.py`, 18 dicembre 2026. Il documento è inglese naturale (documentazione pydoc della libreria standard Python, generata in locale) con sette fatti inseriti a profondità diverse. Le domande sono sei: cinque richiedono un fatto e una richiede due fatti distanti (20% e 80%). Le risposte si generano liberamente. La continuazione misura 128 token reali del documento in teacher forcing, rispetto all’exact. Template chat del modello, ragionamento disattivato. Risultati locali in `results/quality-18dec/` e `results/quality-defiant-18dec/`.
+
+| Modello | Contesto | Modalità | Risposte giuste | Uguali a exact | Perplexity | KL medio (max) | Top-1 = exact |
+|---|---:|---|---:|---:|---:|---:|---:|
+| Llama 8B | 8K | exact | 6/6 | — | 2,25 | 0 | 100% |
+| Llama 8B | 8K | auto | 6/6 | 6/6 | 2,24 | 0,003 (0,05) | 97,7% |
+| Llama 8B | 16K | exact | 6/6 | — | 1,85 | 0 | 100% |
+| Llama 8B | 16K | auto | 6/6 | 6/6 | 1,80 | 0,012 (0,26) | 97,7% |
+| Llama 8B | 16K | 50% | 6/6 | 6/6 | 1,83 | 0,005 (0,10) | 98,4% |
+| Defiant 9B | 8K | exact | 6/6 | — | 3,47 | 0 | 100% |
+| Defiant 9B | 8K | auto | 6/6 | 6/6 | 2,89 | **0,83 (24)** | **91,4%** |
+| Defiant 9B | 8K | 50% | 6/6 | 6/6 | 3,63 | 0,14 (5,6) | 96,1% |
+| Defiant 9B | 16K | exact | 6/6 | — | 15,5 | 0 | 100% |
+| Defiant 9B | 16K | auto | 6/6 | 6/6 | **57,5** | **1,39 (30)** | **82,0%** |
+| Defiant 9B | 16K | 50% | 6/6 | 6/6 | 28,0 | 0,46 (18) | 94,5% |
+
+Conclusioni:
+
+- **Solo exact garantisce le stesse capacità del modello originale.** I suoi logits coincidono con quelli di MLX-LM.
+- **Llama 8B** tollera la selezione fino a 16K: risposte identiche, KL sotto 0,013, oltre il 97% di accordo sul token successivo.
+- **Defiant 9B non la tollera.** Le risposte brevi restano giuste, perché la domanda passa per il prefill exact. Nella generazione lunga, invece, la distribuzione si allontana molto dall’originale: a 16K con auto la perplexity quadruplica e un token su cinque cambia. Defiant ha solo 8 strati di attenzione completa, e ogni pagina omessa pesa di più. Con questo modello va usata la modalità exact.
+- Sei domande e 128 token sono un campione piccolo. Servono a rilevare degradi evidenti, non a certificare l’equivalenza.
+- Con la previsione e `--lookahead`, auto su Llama è arrivata a 6,89 tok/s a 8K e 5,24 a 16K, contro 4,72 e 2,71 dell’exact con `--lookahead`.
 
 ## Modelli e conversione
 
