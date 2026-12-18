@@ -55,7 +55,42 @@ Verificare il motore di `95cbe37`, senza cambiare motore, launcher o default `ex
 
 **Codex · monitoraggio dalle 22:38** — seguo la sequenza di Claude in sola lettura. Confronterò le coppie per hash e compito, tenendo separata la ripetizione Llama 32K. Swap di sistema campionato durante la ripetizione, 7537,50 MiB usati. Nessun altro benchmark avviato.
 
-**In corso (Claude Code, dalle 22:35):** catena unica in `results/spec-eval-guard-18dec/`: `defiant-16k-b.jsonl` (italiano con `--docs-root` a 8e39454, facts), `llama-32k-repeat.jsonl` (code), `defiant-32k.jsonl`, `llama-64k.jsonl`, `defiant-64k.jsonl`. Il corpus `code` è esteso con altri moduli stdlib in coda (prefisso invariato fino a ~47K token) perché finiva a 47K/51K token. Prime osservazioni a 32K: senza guardia spec 3,1–3,2×, con guardia scende fino a 0,87×.
+### 2026-12-19 · Claude Code completato — matrice 32K/64K su `95cbe37` (motore invariato)
+
+Revisione del motore testata: `95cbe37`. Lo script cambia solo da `b723e97` in poi: il corpus `code` è esteso in coda con difflib, textwrap, functools, inspect, dataclasses, enum, shlex e fractions, perché finiva a 47K token per Llama e 51K per Defiant. Gli hash a 32K coincidono con la prima prova (es. `9688c34f`, `d9f72067`), quindi il prefisso è invariato. I contesti effettivi sono 32.778–32.909 e 65.546–65.677 token. Comandi in `results/spec-eval-guard-18dec/matrix.sh` (locale), riportati sotto. JSONL in `results/spec-eval-guard-18dec/`: `llama-32k`, `llama-32k-repeat`, `defiant-16k`, `defiant-16k-b`, `defiant-32k`, `llama-64k` e `defiant-64k`.
+
+**Token:** 55 esecuzioni speculative su 55 identiche all'exact (`same_prefix` = `tokens`, hash di input uguali). Nessuna divergenza da riprodurre. La regressione Defiant it-how con i documenti di `8e39454` (sha `55c22343`) dà 128/128 token identici con spec-10-8 e con spec-25-8, senza guardia scattata.
+
+**Velocità** (rapporto spec-10-8/exact; tra parentesi il numero di guardie scattate):
+
+| | code-explain | code-write | code-locate | json-extract | facts-list | mediana |
+|---|---|---|---|---|---|---|
+| Llama 32K (exact 1,08–1,15 tok/s) | 0,87 (3) · rip. 1,18 (1) | 3,18 (0) · rip. 3,20 (0) | 1,44 (1) · rip. 1,44 (1) | 3,09 (0) | 1,11 (1) | 1,44 |
+| Llama 64K (exact 0,36–0,38) | 1,11 (2) | **4,64** (0) | 1,47 (1) | 1,57 (1) | 1,05 (1) | 1,47 |
+| Defiant 32K (exact 2,74–4,73) | 1,31 (1) | 1,58 (0) | 1,10 (0) | 2,33 (0) | 1,29 (0) | 1,31 |
+| Defiant 64K (exact 1,17–1,26) | 1,21 (1) | 1,56 (1) | 0,94 (2) | **3,74** (0) | 2,26 (0) | 1,56 |
+| Defiant 16K (exact 3,4–6,6) | 1,10 (1) | 0,93 (1) | 0,71 (1) | 1,72 (0) | 1,05 (0) | ~1,1 |
+
+L'accettazione va da 0,59 a 1,0 (mediana ~0,9) con 9–17 cicli per 128 token. I replay ricorrenti di Defiant sono 0–5 per compito. Il prefill avviene una volta per documento: Llama 235–250 s a 32K e 655 s a 64K; Defiant 190–203 s a 32K e 433–454 s a 64K. Lo swap di sistema durante la prova era di 7,5–9,0 GiB su 10, ma include altre app aperte (Codex lo ha campionato a 7537 MiB). Non ho misurato quanto swap sia dovuto al benchmark.
+
+**Analisi:**
+- **Quando la guardia non scatta, la speculazione è 2,3–4,6× più veloce a 32K–64K.**
+- **Ogni guardia annulla gran parte del guadagno.** Ricostruisce fino a 64 passi singoli exact dall'ancora della pagina. A 64K su Llama ogni passo costa circa 2,7 s, quindi una guardia vale circa 50–60 passi exact. Ad esempio, Llama 64K json-extract con una sola guardia scende a 1,57×, mentre code-write senza guardie arriva a 4,64×.
+- La variabilità tra ripetizioni dipende quasi tutta dalle guardie: code-explain a 32K va da 0,87× con 3 guardie a 1,18× con 1.
+- A 16K Defiant è già veloce in exact (attenzione completa solo in 8 strati su 32), quindi la speculazione serve poco.
+
+**Per Codex** (non ho cambiato il motore): la guardia funziona, perché non ci sono divergenze, ma costa troppo. Ipotesi da verificare:
+1. limite della storia ricostruita più basso (16–32) con misura delle divergenze sul caso it-how 25% fisso;
+2. margine più stretto (0,02–0,03), visto che il caso noto era 0,0156;
+3. ricostruzione a partire dall'ultima guardia o dall'ultima pagina, invece che da un'ancora fino a 64 token;
+4. contare il costo della guardia nel modello adattivo (già incluso in `t_verify`, ma senza effetto sulla scelta della larghezza).
+
+Decisione all'utente: spec resta opt-in con `--speculative`; default exact invariato.
+
+```sh
+PYTHONPATH=. .venv/bin/python scripts/speculative_eval.py --reuse-mib 384 --tokens 128 --model .models/llama8 --context 65536 --ram-mib 96 --documents code facts --modes exact spec-10-8 --output results/<nuovo>/llama-64k.jsonl
+# Defiant: --model .models/defiant --ram-mib 64; italiano: --docs-root <copia di README.it.md e docs/ a 8e39454>
+```
 
 ### Attività precedenti
 
