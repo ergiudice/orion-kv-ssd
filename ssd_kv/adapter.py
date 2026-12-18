@@ -12,7 +12,7 @@ from .pipeline import DecodePipeline
 
 class Session:
     def __init__(self, model, context_limit=None, workspace_bytes=0,
-                 reuse_bytes=0, lookahead=False, scratch_bytes=0, **options):
+                 reuse_bytes=0, lookahead=False, scratch_bytes=0, spill_hidden=False, **options):
         validate(model)
         if workspace_bytes < 0:
             raise ValueError("Spazio temporaneo negativo")
@@ -22,6 +22,9 @@ class Session:
             options["prefetch"] = True
         if scratch_bytes < 0:
             raise ValueError("Budget temporanei negativo")
+        self.spill_hidden = spill_hidden
+        self.directory = options.get("directory")
+        self.hidden_reads = self.hidden_writes = 0
         self.scratch = scratch_bytes
         self.tile = 1024
         self.workspace = workspace_bytes
@@ -65,15 +68,27 @@ class Session:
         width = self.cache.store.page_bytes // p + 2 * self.model.args.hidden_size
         limit = self.workspace // width
         initial = last if last <= limit else limit // p * p
+        spill = False
         if self.cache.positions[0]:
             initial = 0
+        elif self.spill_hidden and initial < last:
+            # One full layer plus room for tile input, output and transfer.
+            store = self.cache.store
+            hidden = 2 * self.model.args.hidden_size
+            room = self.workspace - last * (width - hidden)
+            kv_file = self.cache.cold_count(last) * store.record_bytes * store.layers
+            tile = min(self.tile, room // (3 * hidden))
+            if tile >= p and kv_file + last * hidden <= store.limit:
+                self.tile = tile // p * p
+                spill = True
+                initial = last
         if initial:
             self.cache.check_step(last, initial=True)
             if min(ids) < 0 or max(ids) >= self.model.args.vocab_size:
                 raise ValueError("ID token non valido")
             try:
                 self.layer_first_tokens = initial
-                y = layer_prefill(self, ids[:initial], readout=initial == last)
+                y = layer_prefill(self, ids[:initial], readout=initial == last, spill=spill)
                 if initial == last:
                     return y
             except BaseException:

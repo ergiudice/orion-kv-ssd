@@ -55,6 +55,7 @@ def options(args):
 def main():
     parser = arguments()
     speed_options(parser)
+    parser.add_argument("--spill-hidden", action="store_true", help="consenti attivazioni temporanee su file nel prefill")
     parser.add_argument("--stream", action="store_true", help="mostra i token durante la generazione")
     parser.add_argument("--interactive", action="store_true", help="una richiesta per riga con pesi condivisi")
     mode = parser.add_mutually_exclusive_group()
@@ -109,7 +110,7 @@ def generate(model, tok, args, prompt):
     stream = tok.detokenizer if args.stream else None
     started = time.perf_counter()
     with Session(model, **options(args), fraction=None if args.adaptive else args.fraction,
-                 context_limit=len(ids)+args.tokens) as s:
+                 context_limit=len(ids)+args.tokens, spill_hidden=args.spill_hidden) as s:
         store = s.cache.store
         y = s.prefill(ids)
         prefill = store.read_bytes
@@ -147,6 +148,7 @@ def generate(model, tok, args, prompt):
                               ssd_bits=store.bits, fused_calls=s.fused_calls, stream_calls=s.stream_calls,
                               index_bytes=s.cache.index_bytes,
                               hot_bytes=s.cache.hot.nbytes, staging_budget=s.cache.reserve,
+                              hidden_read_bytes=s.hidden_reads, hidden_write_bytes=s.hidden_writes,
                               prefill_read_bytes=prefill, decode_read_bytes=actual,
                               full_decode_bytes_same_slots=full_read, saved_percent=saving,
                               pipeline=s.pipeline_stats(),

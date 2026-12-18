@@ -8,6 +8,14 @@ Orion KV-SSD keeps recent keys and values in a fixed-size ring and streams older
 
 This is a research prototype for single-request, text-only inference. The standard path keeps the model weights resident. An experimental [Qwen4 35B A3B path](docs/qwen4.md) streams routed experts and individual embedding rows directly from a local Q4_K_M GGUF, with a paged KV cache and native four-token group selection. Use `--memory-gib 8`, `12` or `16` to enable adaptive expert caching, predictive reads and Metal matvecs on packed weights. These are process memory targets. The CLI defaults to the baseline (`0`).
 
+## Ask several questions about one document
+
+```sh
+.venv/bin/python -m ssd_kv.document README.md --model smol
+```
+
+Pass a UTF-8 text file and enter one question per line. Type `esci` to stop. Choose `smol`, `llama8`, `defiant` or `qwen4`. Each question starts from the same document without previous answers. Reuse lasts only for this session and requires an extra copy of the active ring and model state. Qwen4 uses raw completion and an 8 GiB target by default. The other models use a chat template and allow temporary activation storage when one KV layer fits but the whole prompt does not. This trades extra file writes for fewer KV reads. The standard CLI opts in with `--spill-hidden`. [Costs, limits and measurements in Italian](docs/prefill.md).
+
 ## Run a small model
 
 Use an Apple Silicon Mac with Metal, Python 3.11 and [uv](https://docs.astral.sh/uv/). Run these commands from the repository root. The download script fetches [SmolLM2 135M Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) and checks its SHA-256 digests. Model weights are excluded from this repository.

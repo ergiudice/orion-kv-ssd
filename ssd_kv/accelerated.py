@@ -6,7 +6,7 @@ from mlx_lm.models.cache import KVCache
 from .model import logits
 
 
-def layer_prefill(session, ids, *, readout=True):
+def layer_prefill(session, ids, *, readout=True, spill=False):
     """Sweep a fresh prompt through one transformer layer at a time.
 
     Hold only that layer's K/V. Replace hidden chunks in place, so the MLP
@@ -17,10 +17,22 @@ def layer_prefill(session, ids, *, readout=True):
     cache.store.prefix_pages = cache.cold_count(length)
     if session.scratch:
         from .budget import prefill_tile
-        session.tile = prefill_tile(session.scratch, model.args.hidden_size)
-    chunk = session.tile
-    chunks = [model.model.embed_tokens(mx.array([ids[i:i+chunk]]))
-              for i in range(0, length, chunk)]
+        session.tile = min(session.tile, prefill_tile(session.scratch, model.args.hidden_size))
+    if not spill:
+        return _sweep(session, ids, readout, None)
+    from .hidden import HiddenTiles
+    scratch = HiddenTiles(session.directory, session.tile, model.args.hidden_size)
+    try:
+        return _sweep(session, ids, readout, scratch)
+    finally:
+        scratch.file.close()
+        session.hidden_reads, session.hidden_writes = scratch.read, scratch.written
+
+
+def _sweep(session, ids, readout, scratch):
+    model, cache = session.model, session.cache
+    length, chunk = len(ids), session.tile
+    chunks = [None] * ((length+chunk-1)//chunk)
     index = 0
     for number, layer in enumerate(model.layers):
         recurrent = number in session.recurrent
@@ -30,10 +42,23 @@ def layer_prefill(session, ids, *, readout=True):
             state = KVCache()
             # Allocate once, without repeated growth or rounding up the tail.
             state.step = length
-        for j, hidden in enumerate(chunks):
+        for j in range(len(chunks)):
+            if number == 0:
+                hidden = model.model.embed_tokens(mx.array([ids[j*chunk:(j+1)*chunk]]))
+            else:
+                hidden = scratch.get(j) if scratch else chunks[j]
             mask = None if recurrent or hidden.shape[1] == 1 else "causal"
-            chunks[j] = layer(hidden, mask=mask, cache=state)
-            mx.eval(chunks[j])
+            result = layer(hidden, mask=mask, cache=state)
+            mx.eval(result)
+            del hidden
+            if number == len(model.layers)-1:
+                if j == len(chunks)-1:
+                    chunks[j] = result
+            elif scratch:
+                scratch.put(j, result)
+            else:
+                chunks[j] = result
+            del result
         if not recurrent:
             _spill(cache, index, state)
             index += 1

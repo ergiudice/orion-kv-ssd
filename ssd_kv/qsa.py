@@ -103,16 +103,30 @@ class SparseLayer:
             return project(key,x) if project else x @ self.w(key).T
 
         pos = self.cache.positions[self.layer]
-        state_k, state_v = [], []
+        def kv(x, offset):
+            k = (x @ self.w("attn_k").T).reshape(-1, 2, 256)
+            k = rope(norm(k, self.w("attn_k_norm")), offset)
+            v = (x @ self.w("attn_v").T).reshape(-1, 2, 256)
+            return k, v
+
+        if not decode:
+            # Build the layer once. Each tile sees only its causal prefix.
+            parts = []
+            offset = 0
+            for x in tiles:
+                parts.append(kv(x, offset))
+                mx.eval(*parts[-1])
+                offset += len(x)
+            all_k, all_v = (mx.concatenate(seq) for seq in zip(*parts))
+            mx.eval(all_k, all_v)
+            del parts
         out = []
         for x in tiles:
             query = self.index(x, pos)
             q, gate = mx.split(linear("attn_q",x).reshape(-1, 16, 512), 2, axis=-1)
             q = rope(norm(q, self.w("attn_q_norm")), pos)
-            k = (x @ self.w("attn_k").T).reshape(-1, 2, 256)
-            k = rope(norm(k, self.w("attn_k_norm")), pos)
-            v = (x @ self.w("attn_v").T).reshape(-1, 2, 256)
             if decode:
+                k, v = kv(x, pos)
                 ids = (top_tokens(query, self.bank, pos) if query is not None else
                        mx.arange(pos+1)[None])
                 mirror = self.cache.store.mirror
@@ -126,9 +140,9 @@ class SparseLayer:
                     keys, values, ids = compact(self.cache, self.pipeline, self.layer, k, v, ids)
                     h = attend(q, keys, values, ids)
             else:
-                state_k.append(k)
-                state_v.append(v)
-                keys, values = (mx.concatenate(seq) for seq in (state_k, state_v))
+                end = pos + len(x)
+                keys, values = all_k[:end], all_v[:end]
+                k, v = keys[pos:end], values[pos:end]
                 if query is None:
                     h = mx.fast.scaled_dot_product_attention(
                         q.swapaxes(0, 1)[None], keys.swapaxes(0, 1)[None],
@@ -147,8 +161,9 @@ class SparseLayer:
                 continue
             mx.eval(y, k, v)
             page = self.cache.page
+            host_k, host_v = np.asarray(k), np.asarray(v)
             for j in range(0, len(x), page):
-                self.cache.append(self.layer, np.asarray(k[j:j+page].swapaxes(0, 1)),
-                                  np.asarray(v[j:j+page].swapaxes(0, 1)))
+                self.cache.append(self.layer, host_k[j:j+page].swapaxes(0, 1),
+                                  host_v[j:j+page].swapaxes(0, 1))
             pos += len(x)
         return out

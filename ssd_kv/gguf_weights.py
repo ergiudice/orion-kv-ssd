@@ -1,5 +1,6 @@
 """Read selected expert matrices and embedding rows without loading a GGUF."""
-from collections import Counter
+from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 
@@ -19,6 +20,7 @@ class Weights:
                         (tuple(map(int, t.shape[::-1])), t.tensor_type, int(t.data_offset),
                          int(t.n_bytes)) for t in reader.tensors}
         self.file = Path(path).open("rb", buffering=0)
+        self.readers = ThreadPoolExecutor(max_workers=4)
         self.bytes = Counter()
         self.calls = Counter()
         self.pack_dense = False
@@ -28,6 +30,7 @@ class Weights:
         self.resident_bytes = 0
 
     def close(self):
+        self.readers.shutdown(wait=True, cancel_futures=True)
         self.resident.clear()
         self.pending.clear()
         self.compressed.clear()
@@ -41,6 +44,28 @@ class Weights:
         self.bytes[category] += size
         self.calls[category] += 1
         return data
+
+    def _expert_runs(self, key, runs, offset, stride):
+        # Bound outstanding I/O to four chunks. Workers never touch MLX.
+        chunk = max(1, (4 << 20) // stride)
+        queue = deque()
+        def receive():
+            start, n, job = queue.popleft()
+            buf = job.result()
+            if len(buf) != n * stride:
+                raise OSError(f"GGUF troncato in {key}")
+            self.bytes["experts"] += len(buf)
+            self.calls["experts"] += 1
+            return start, n, buf
+        for start, count in runs:
+            for i in range(start, start+count, chunk):
+                n = min(chunk, start+count-i)
+                job = self.readers.submit(os.pread, self.file.fileno(), n*stride, offset+i*stride)
+                queue.append((i, n, job))
+                if len(queue) == 4:
+                    yield receive()
+        while queue:
+            yield receive()
 
     def _matrix(self, key, rows=None, category="dense", retain=None):
         shape, kind, offset, length = self.tensors[key]
@@ -64,8 +89,12 @@ class Weights:
         if kind.name in ("Q4_K", "Q6_K") and mx.metal.is_available():
             from .gguf_metal import expand
             packed = []
-            for r,n in runs:
-                buf = self._read(key, offset+r*stride, n*stride, category)
+            if category == "experts" and len(rows) > 8:
+                buffers = self._expert_runs(key, runs, offset, stride)
+            else:
+                buffers = ((r, n, self._read(key, offset+r*stride, n*stride, category))
+                           for r, n in runs)
+            for r, n, buf in buffers:
                 packed.append(mx.array(np.frombuffer(buf,np.uint8)))
                 if retain:
                     for e in range(r,r+n):

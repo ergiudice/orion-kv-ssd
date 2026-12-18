@@ -4,6 +4,14 @@
 
 Prototipo locale per Mac Apple Silicon. Durante l’elaborazione del prompt e la generazione, il modello rilegge le pagine KV precedenti da un file temporaneo. Il percorso exact consulta tutto il prefisso. Nel percorso standard i pesi rimangono nel modello MLX caricato. Il percorso [Qwen4 35B A3B](docs/qwen4.md) legge gli esperti selezionati e le righe di embedding dal GGUF locale.
 
+## Più domande sullo stesso documento
+
+```sh
+.venv/bin/python -m ssd_kv.document README.it.md --model smol
+```
+
+Passa un file di testo UTF-8 e digita una domanda per riga. Scrivi `esci` per terminare. Modelli disponibili `smol`, `llama8`, `defiant` e `qwen4`. Ogni domanda riparte dallo stesso documento, senza le risposte precedenti. Il riuso dura solo nella sessione corrente. Qwen4 usa completamento testuale e budget predefinito di 8 GiB. La CLI standard accetta anche `--spill-hidden` per usare un file temporaneo quando la memoria di lavoro è insufficiente per tutte le attivazioni. [Costi, limiti e prove](docs/prefill.md).
+
 ## Avvio sul Mac già configurato
 
 Per Qwen4 apri [Avvia Qwen4.command](Avvia%20Qwen4.command). Puoi completare un testo o eseguire il test sintetico da 65.536 token con il GGUF Q4_K_M già presente nella cache di Hugging Face. Scegli un budget del processo di 8, 12 o 16 GiB per usare la cache adattiva degli esperti e il calcolo Metal sui pesi compressi. Il valore 0 ripristina la baseline.
