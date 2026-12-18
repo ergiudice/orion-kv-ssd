@@ -28,7 +28,7 @@ def benchmark_args(args):
     # Allow only experiment settings. Paths and future CLI flags stay local.
     keys = ("ram_mib", "disk_mib", "page", "prefetch", "cached",
             "context", "contexts", "decode", "repeat", "workspace_mib", "ssd_bits",
-            "reuse_mib", "lookahead")
+            "reuse_mib", "lookahead", "fine", "scratch_mib")
     return {key: vars(args)[key] for key in keys if key in vars(args)}
 
 

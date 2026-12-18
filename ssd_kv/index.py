@@ -6,7 +6,8 @@ import numpy as np
 
 
 class PageIndex:
-    def __init__(self, layers, capacity, heads, dim):
+    def __init__(self, layers, capacity, heads, dim, fine=False):
+        self.fine = fine
         self.bounds = np.empty((layers, capacity, 2, heads, dim), np.float16)
         self.count = [0] * layers
         self.decisions = Counter()
@@ -76,7 +77,13 @@ class PageIndex:
         ranking = votes.mean(axis=(1, 2))
         order = np.argsort(ranking, kind="stable")[::-1]
         if fraction is None:
-            limit, pct = self.adaptive_limit(ranking[order], n)
+            if self.fine:
+                # Smallest prefix reaching the vote threshold, plus page zero.
+                votes_needed = np.searchsorted(np.cumsum(ranking[order]), .65) + 1
+                limit = min(n, max(2, int(votes_needed) + 1))
+                pct = math.ceil(limit * 100 / n)
+            else:
+                limit, pct = self.adaptive_limit(ranking[order], n)
             self.decisions[pct] += 1
             if limit == n:
                 return range(n)

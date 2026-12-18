@@ -7,7 +7,7 @@ import time
 
 import mlx.core as mx
 
-from .__main__ import arguments, options
+from .__main__ import arguments, options, precision
 from .adapter import Session
 from .long_context import synthetic_prompt
 from .model import load_local, logits
@@ -42,7 +42,7 @@ def run_trial(model, tok, args, prefix, question, bits):
             profile = f"fast-{bits}" if bits else "stream-16"
             config = options(args)
             if not bits:
-                config.update(reuse_bytes=0, lookahead=False)
+                config.update(reuse_bytes=0, lookahead=False, fine=False, scratch_bytes=0)
             config.update(workspace_bytes=args.workspace_mib * 2**20 if bits else 0,
                           ssd_bits=bits or 16, context_limit=limit)
             start = time.perf_counter()
@@ -89,9 +89,11 @@ def main():
     parser.add_argument("--workspace-mib", type=int, default=256)
     parser.add_argument("--reuse-mib", type=int, default=0)
     parser.add_argument("--lookahead", action="store_true")
+    parser.add_argument("--fine", action="store_true")
+    parser.add_argument("--scratch-mib", type=int, default=0)
     parser.add_argument("--native", action="store_true",
                         help="aggiungi MLX-LM con cache KV interamente in RAM")
-    parser.add_argument("--profiles", type=int, nargs="+", choices=(0, 4, 8, 16),
+    parser.add_argument("--profiles", type=precision, nargs="+", choices=(0, 4, 8, 16, "mixed"),
                         default=[0, 16, 8, 4], help="0 = percorso per pagine FP16")
     parser.set_defaults(prefetch=True)
     args = parser.parse_args()

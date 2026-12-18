@@ -6,7 +6,7 @@
 
 Orion KV-SSD keeps recent keys and values in a fixed-size ring and streams older pages from a temporary file during both prompt processing and token generation. The goal is to measure how much context a local model can use under a constrained KV memory budget, and what that costs in latency and accuracy.
 
-This is a research prototype for single-request, text-only inference. The current experiments impose a small KV budget on models that also fit in unified memory with a resident cache. Testing beyond physical memory capacity is still ahead.
+This is a research prototype for single-request, text-only inference. The standard path keeps the model weights resident. An experimental [Qwen4 35B A3B path](docs/qwen4.md) streams routed experts and individual embedding rows directly from a local Q4_K_M GGUF, with a paged KV cache and native four-token group selection. Use `--memory-gib 8`, `12` or `16` to enable adaptive expert caching, predictive reads and Metal matvecs on packed weights. These are process memory targets. The CLI defaults to the baseline (`0`).
 
 ## Run a small model
 

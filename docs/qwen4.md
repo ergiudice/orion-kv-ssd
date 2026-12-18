@@ -1,0 +1,56 @@
+# Qwen4 35B A3B su Apple Silicon
+
+Il motore sperimentale di Orion usa MLX e legge un GGUF locale Q4_K_M dell’architettura `qwen4exp`. Esegue un solo flusso di testo. Richiede il tokenizer locale compatibile e le dipendenze in `requirements.lock`. I pesi originali restano in sola lettura. Non si caricano il proiettore visivo o il modello MTP.
+
+## Esecuzione
+
+Apri [Avvia Qwen4.command](../Avvia%20Qwen4.command) per scegliere tra il completamento di testo e la verifica sintetica a 64K. L’avvio cerca un solo `Qwen4-35B-A3B-Q4_K_M.gguf` nella cache di Hugging Face. Rispetta `HF_HOME` e `HF_HUB_CACHE`. Se il file si trova altrove, passa `--gguf` al comando. L’inferenza non scarica file.
+
+```sh
+.venv/bin/python -m ssd_kv.qwen4_run --benchmark 65536 --tokens 33 --memory-gib 12
+printf '%s' 'The capital of Italy is' | .venv/bin/python -m ssd_kv.qwen4_run --tokens 8 --memory-gib 8
+```
+
+Il testo su stdin è un prefisso da completare. Il comando usa di default `.models/qwen-tokenizer/tokenizer.json`. Puoi indicare un file alternativo con `--tokenizer`. Il vocabolario deve corrispondere al GGUF. L’implementazione non applica un template chat. Il testo generato va su stdout, l’avanzamento e le metriche JSON su stderr.
+
+La prova sintetica include la domanda nei 65.536 token. Inserisce il dato atteso «orange» al 46% della sequenza. I distrattori si ripetono e richiedono poche righe distinte della tabella degli n-grammi. Testi più vari possono avere costi diversi. Il primo token verifica il recupero del colore. Gli altri token misurano la generazione greedy fino a EOS o al limite richiesto. Una risposta corretta su un esempio non garantisce fedeltà su documenti reali.
+
+## Profili di memoria
+
+Il lanciatore propone 12 GiB e accetta 8, 12, 16 o 0. La CLI mantiene la baseline come impostazione predefinita. Con `--memory-gib 0` gli esperti selezionati vengono riletti e dequantizzati a ogni passo. Per confrontare i profili, ripeti lo stesso comando in processi separati cambiando solo il budget.
+
+Con un budget positivo si attivano quattro ottimizzazioni.
+
+1. Durante il prefill si conservano i pesi compressi degli esperti più frequenti. La cache si aggiorna durante la generazione in base a frequenza e recenza, con dimezzamento dei contatori ogni otto passi.
+2. Il prefetch cerca corrispondenze tra il suffisso già generato e gli ultimi 1.024 token del prefisso. Filtra le corrispondenze richiedendo almeno cinque esperti su otto in comune nello strato attuale. Anticipa fino a tre esperti dello strato successivo, con almeno il 75% di voti tra le corrispondenze rimaste. Ogni 24 previsioni circa, se il tasso di successo è inferiore al 50%, sospende le letture anticipate fino a otto passi. Fino a quattro thread leggono in parallelo le matrici mancanti. Il router sceglie sempre tutti e otto gli esperti. Una previsione errata comporta solo letture aggiuntive. `--no-expert-prefetch` disabilita la previsione e conserva le letture parallele su richiesta.
+3. Durante la generazione Metal moltiplica direttamente i blocchi Q4_K e Q6_K per i vettori di ingresso degli esperti e delle proiezioni dense più grandi. I valori vengono dequantizzati nei registri con accumulo FP32. L’ordine delle somme può cambiare l’output greedy. Per KV mista e pagine da 32 token, se l’intera copia compressa entra in 384 MiB, Metal legge le posizioni scelte in memoria. Il file KV viene comunque scritto. Senza questa copia si usa il recupero a pagine.
+4. La capacità della cache viene ricalcolata per strato durante il prefill e per token durante la generazione. Si usa l’impronta fisica del processo, con riserve per le attivazioni, il lavoro transitorio e il sistema. Il budget è un obiettivo adattivo. Non limita macOS, gli altri processi o la cache del filesystem. Gli stati obbligatori e i picchi transitori possono superarlo.
+
+`expert_cache` espone i byte in cache, il picco, la capacità finale, le richieste e i successi. `predicted`, `useful`, `ready`, `pauses` e `wasted_bytes` descrivono le letture anticipate. I contatori assenti valgono zero. `kv_mirror_bytes` misura la copia compressa e `kv_mirror_calls` conta gli accessi. `steps_s` esclude il primo token, già incluso in `first_s`. Un confronto corretto include anche la latenza del primo token, il picco fisico e la verifica della risposta.
+
+## Cosa passa tra SSD e memoria unificata
+
+- Il router seleziona otto esperti su 256 per token in ciascuno dei 40 strati. Durante il prefill si leggono una volta per strato gli esperti distinti richiesti. Il prefill usa matrici FP16 temporanee. In generazione la baseline rilegge le sole matrici selezionate. Il profilo adattivo riutilizza le matrici compresse e può leggere in anticipo alcuni esperti.
+- Le tabelle di embedding restano sul disco. Per ciascun blocco si leggono le sole righe distinte indicate dai token o dagli hash di bigrammi e trigrammi. I pesi densi già usati, l’uscita, gli stati ricorrenti e l’indice QSA rimangono in memoria.
+- I dieci strati con attenzione sparsa usano l’indice appreso del modello. Per ogni query si scelgono fino a 512 gruppi completi di quattro token, più la coda parziale. Solo le pagine necessarie vengono recuperate e gli indici sono rimappati prima dell’attenzione. Le pagine recenti e quelle riutilizzate possono evitare una lettura. Lo stesso file temporaneo non viene condiviso fra richieste.
+- Durante il prefill si conservano le attivazioni del prefisso e la KV dello strato corrente. Il formato della KV su disco influisce sulla generazione successiva. Il primo token viene calcolato prima di dover rileggere le pagine compresse. Il profilo usa pagine da 32 token, 8 MiB per anello e trasferimenti, fino a 32 MiB di riuso e 2 GiB di limite su file.
+
+## Budget e precisione
+
+`--scratch-mib 512` guida la dimensione dei blocchi del prefill. La stima tiene conto della memoria disponibile, della larghezza del modello e dei quattro flussi residui. La dimensione effettiva compare nel campo `tile`. Questa stima non pone un tetto all’intero processo. I pesi, le attivazioni trattenute, il file mappato, il comportamento dell’allocatore e gli stati ricorrenti richiedono spazio separato.
+
+`--ssd-bits mixed` comprime le chiavi a 4 bit e i valori a 2 bit. Per ogni pagina ricodifica a 8 bit il sedicesimo dei gruppi di valori da 64 componenti con l’errore quadratico maggiore, almeno un gruppo. I record includono scale, bias, posizioni, CRC e allineamento a 4 KiB. Per cambiare la precisione della KV sono disponibili anche 4, 8 e 16. Il GGUF resta invariato. La quantizzazione mista è approssimata.
+
+I campi `prefill_weight_bytes` e `decode_weight_bytes` separano gli esperti, le matrici dense e le tabelle di embedding. `kv_writes` indica la dimensione del file KV temporaneo alla fine della risposta. `kv_decode_reads` conta i byte richiesti durante la generazione. Le letture logiche dal GGUF possono essere soddisfatte dalla cache del filesystem. Le metriche MLX non comprendono tutti i buffer di processo.
+
+## Altri modelli
+
+Per i modelli densi del percorso standard le nuove opzioni sono facoltative.
+
+```sh
+.venv/bin/python -m ssd_kv.speed --model .models/smol --page 64 --ram-mib 4 \
+  --workspace-mib 32 --scratch-mib 8 --reuse-mib 6 --lookahead --fine \
+  --context 2112 --profiles 0 8 mixed --repeat 1 --generate 8
+```
+
+`--fine` con selezione adattiva mantiene la pagina zero e sceglie il numero minimo di altre pagine necessario a coprire il 65% dei voti. La quantità varia a passi di una pagina. I voti servono a ordinare i candidati, senza garantire una frazione dell’attenzione reale. La modalità standard mantiene le quote 25/50/100%. Il percorso Qwen4 usa sempre il proprio indice QSA.

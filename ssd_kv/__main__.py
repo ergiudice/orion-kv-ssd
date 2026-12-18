@@ -22,19 +22,28 @@ def arguments():
     return p
 
 
+def precision(value):
+    return value if value == "mixed" else int(value)
+
+
 def speed_options(parser):
+    parser.add_argument("--fine", action="store_true", help="quota adattiva a singola pagina")
+    parser.add_argument("--scratch-mib", type=int, default=0,
+                        help="budget stimato dei temporanei MLX durante il prefill")
     parser.add_argument("--reuse-mib", type=int, default=0,
                         help="parte dello spazio temporaneo per le pagine frequenti, massimo 50%%")
     parser.add_argument("--lookahead", action="store_true",
                         help="anticipa la lettura del prossimo strato, implica --prefetch")
     parser.add_argument("--workspace-mib", type=int, default=0,
                         help="spazio extra per prefill per strato e attenzione fusa")
-    parser.add_argument("--ssd-bits", type=int, choices=(4, 8, 16), default=16,
-                        help="precisione delle sole pagine su file (4 e 8 sono approssimazioni)")
+    parser.add_argument("--ssd-bits", type=precision, choices=(4, 8, 16, "mixed"), default=16,
+                        help="precisione KV su file, mixed = K4 e V2/V8")
 
 
 def options(args):
-    return dict(page_tokens=args.page, ram_bytes=args.ram_mib*2**20,
+    return dict(fine=getattr(args, "fine", False),
+                scratch_bytes=getattr(args, "scratch_mib", 0)*2**20,
+                page_tokens=args.page, ram_bytes=args.ram_mib*2**20,
                 disk_bytes=args.disk_mib*2**20, directory=args.directory,
                 prefetch=args.prefetch, nocache=not args.cached,
                 workspace_bytes=getattr(args, "workspace_mib", 0)*2**20,
@@ -134,7 +143,7 @@ def generate(model, tok, args, prompt):
                               ttft_ms=round((first-started)*1000, 2),
                               decode_steps=i, decode_steps_s=round(i/elapsed, 3) if i and elapsed else None,
                               layer_first=s.layer_first, layer_first_tokens=s.layer_first_tokens,
-                              workspace_mib=args.workspace_mib,
+                              workspace_mib=args.workspace_mib, prefill_tile=s.tile,
                               ssd_bits=store.bits, fused_calls=s.fused_calls, stream_calls=s.stream_calls,
                               index_bytes=s.cache.index_bytes,
                               hot_bytes=s.cache.hot.nbytes, staging_budget=s.cache.reserve,

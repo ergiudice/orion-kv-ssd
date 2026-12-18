@@ -19,13 +19,14 @@ class PageStore:
         self.shape = (2, heads, tokens, dim)
         self.page_bytes = 4 * heads * tokens * dim
         self.prefix_pages = 0
+        self.mirror = None
         self.bits = ssd_bits
         self.codec = None
         if ssd_bits != 16:
-            from .codec import ColdCodec
-            self.codec = ColdCodec(self.shape, ssd_bits)
+            from .codec import ColdCodec, MixedCodec
+            self.codec = MixedCodec(self.shape) if ssd_bits == "mixed" else ColdCodec(self.shape, ssd_bits)
         self.payload_bytes = self.codec.size if self.codec else self.page_bytes
-        self.magic = {16: b"SKV1", 8: b"SKV8", 4: b"SKV4"}[ssd_bits]
+        self.magic = {16: b"SKV1", 8: b"SKV8", 4: b"SKV4", "mixed": b"SKVM"}[ssd_bits]
         self.record_bytes = (self.header.size + self.payload_bytes + 4095) // 4096 * 4096
         self.limit = disk_bytes
         self.written = self.read_bytes = self.read_calls = 0
@@ -66,6 +67,8 @@ class PageStore:
             offset += count
             data = data[count:]
         self.written = offset
+        if self.mirror is not None:
+            self.mirror.append(layer, page, payload)
 
     def spans(self, pages, merge):
         # Only the initial layer-major region can be coalesced. Never fetch
@@ -115,6 +118,9 @@ class PageStore:
         return np.asarray(self.unpack(self.read_span(layer, page, 1)[0]))
 
     def close(self):
+        if self.mirror is not None:
+            self.mirror.close()
+            self.mirror = None
         self.file.close()
 
     def __enter__(self):

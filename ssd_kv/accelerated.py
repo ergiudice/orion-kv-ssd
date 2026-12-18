@@ -15,7 +15,10 @@ def layer_prefill(session, ids, *, readout=True):
     model, cache = session.model, session.cache
     length = len(ids)
     cache.store.prefix_pages = cache.cold_count(length)
-    chunk = 1024
+    if session.scratch:
+        from .budget import prefill_tile
+        session.tile = prefill_tile(session.scratch, model.args.hidden_size)
+    chunk = session.tile
     chunks = [model.model.embed_tokens(mx.array([ids[i:i+chunk]]))
               for i in range(0, length, chunk)]
     index = 0

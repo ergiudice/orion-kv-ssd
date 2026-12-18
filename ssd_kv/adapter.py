@@ -12,7 +12,7 @@ from .pipeline import DecodePipeline
 
 class Session:
     def __init__(self, model, context_limit=None, workspace_bytes=0,
-                 reuse_bytes=0, lookahead=False, **options):
+                 reuse_bytes=0, lookahead=False, scratch_bytes=0, **options):
         validate(model)
         if workspace_bytes < 0:
             raise ValueError("Spazio temporaneo negativo")
@@ -20,6 +20,10 @@ class Session:
             raise ValueError("Il riuso non può superare metà dello spazio temporaneo")
         if lookahead:
             options["prefetch"] = True
+        if scratch_bytes < 0:
+            raise ValueError("Budget temporanei negativo")
+        self.scratch = scratch_bytes
+        self.tile = 1024
         self.workspace = workspace_bytes
         self.layer_first_tokens = 0
         self.fused_calls = self.stream_calls = 0

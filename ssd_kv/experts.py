@@ -1,0 +1,241 @@
+"""Session-local packed MoE cache. The router always has the final say."""
+from collections import Counter, OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+import ctypes
+import os
+import sys
+
+import mlx.core as mx
+import numpy as np
+import psutil
+
+from .qmv import qmv
+
+MiB = 1 << 20
+GiB = 1 << 30
+
+
+def footprint():
+    # RSS misses some unified Metal allocations. Darwin rusage_info_v4
+    # contains ri_phys_footprint after the UUID and seven uint64 fields.
+    if sys.platform == 'darwin':
+        data = (ctypes.c_uint64*40)()
+        if ctypes.CDLL(None).proc_pid_rusage(os.getpid(), 4, ctypes.byref(data)) == 0:
+            return data[9]
+    return max(psutil.Process().memory_info().rss, mx.get_active_memory())
+
+
+class ExpertCache:
+    def __init__(self, weights, memory_gib, *, predictive=True):
+        if not 8 <= memory_gib <= 64:
+            raise ValueError("Il budget Qwen4 deve essere fra 8 e 64 GiB")
+        self.target = int(memory_gib*GiB)
+        self.weights = weights
+        self.layers = 40
+        self.layout = []
+        self.sizes = []
+        for i in range(self.layers):
+            layer = []
+            for part in ('gate','up','down'):
+                key = f'blk.{i}.ffn_{part}_exps'
+                shape, kind, offset, length = weights.tensors[key]
+                dims = (2048,512) if part=='down' else (512,2048)
+                if (shape != (256,*dims) or kind.name not in ('Q4_K','Q6_K')
+                        or length != 256*4096*(144 if kind.name=='Q4_K' else 210)):
+                    raise ValueError(f"Formato esperti non supportato per {key}")
+                layer.append((key, kind.name, offset, length//256))
+            self.layout.append(layer)
+            self.sizes.append(sum(v[-1] for v in layer))
+        self.rows = [OrderedDict() for _ in self.layout]
+        self.history = [None]*self.layers
+        self.frequencies = [Counter() for _ in self.layout]
+        self.capacity = [0]*self.layers
+        self.held = self.peak = 0
+        self.stats = Counter()
+        self.pending = {}
+        self.pool = ThreadPoolExecutor(max_workers=4)
+        self.predictive = predictive
+        self.matches = None
+        self.step = 0
+        self.resume_at = 0
+        self.trials = self.successes = 0
+        self.resize(prefill=True)
+
+    def resize(self, prefill=False):
+        # The prefill reserve includes the future dense tensors, activations,
+        # packed KV shadow and the peak scratch space of a single layer.
+        used = footprint()
+        reserve = max(6750*MiB, used-self.held+672*MiB) if prefill else used-self.held+480*MiB
+        space = max(0, self.target-reserve)
+        free = psutil.virtual_memory().available
+        # Reclaimable file data may fluctuate. Keep headroom for the OS.
+        space = min(space, max(0, self.held + free - 1536*MiB))
+        for i,size in enumerate(self.sizes):
+            cap = min(256, space//self.layers//size)
+            self.capacity[i] = cap
+            while len(self.rows[i]) > cap:
+                self.rows[i].popitem(last=False)
+                self.held -= size
+                self.stats['evictions'] += 1
+
+    def observe(self, layer, route):
+        """Learn hot experts and adjacent-layer transitions from the prompt only."""
+        self.history[layer] = route[-1024:].astype(np.uint8, copy=True)
+        counts = np.bincount(route.ravel(), minlength=256)
+        selected = np.argsort(-counts, kind='stable')[:self.capacity[layer]]
+        self.frequencies[layer].update({int(i): min(4,int(counts[i])) for i in selected if counts[i]})
+        return set(self.frequencies[layer])
+
+    def insert(self, layer, expert, parts):
+        bank = self.rows[layer]
+        if not self.capacity[layer]:
+            return
+        if expert in bank:
+            bank.move_to_end(expert)
+            return
+        if len(bank) >= self.capacity[layer]:
+            # Prefer frequent experts among the least recently used.
+            counts = self.frequencies[layer]
+            victim = min(list(bank)[:8], key=counts.__getitem__)
+            del bank[victim]
+            self.held -= self.sizes[layer]
+            self.stats['evictions'] += 1
+        bank[expert] = tuple(mx.array(np.frombuffer(x, np.uint8)) for x in parts)
+        self.held += self.sizes[layer]
+        self.peak = max(self.peak, self.held)
+        return bank[expert]
+
+    def _read_part(self, spec, expert):
+        # Workers never touch MLX or mutate model state.
+        key, _, start, stride = spec
+        part = os.pread(self.weights.file.fileno(), stride, start+expert*stride)
+        if len(part) != stride:
+            raise OSError(f"Esperto troncato in {key}")
+        return part
+
+    def _read(self, i, expert):
+        return [self._read_part(spec, expert) for spec in self.layout[i]]
+
+    def _predict(self, layer, ids):
+        if not self.predictive or layer+1 == self.layers or self.step < self.resume_at:
+            return
+        following = self.history[layer+1]
+        if self.matches is None or following is None:
+            return
+        # The same token may be routed very differently in a new context.
+        # Require a majority overlap in this layer before fetching the next.
+        mask = np.zeros(256, dtype=bool)
+        mask[list(ids)] = True
+        matches = self.matches
+        overlap = mask[self.history[layer][matches]].sum(axis=1)
+        matches = matches[overlap >= 5]
+        if not len(matches):
+            return
+        cohort = following[matches]
+        votes = np.bincount(cohort.ravel(), minlength=256)
+        for expert in np.argsort(-votes):
+            if votes[expert]*4 < 3*len(cohort) or len(self.pending) >= 3:
+                break
+            if expert not in self.rows[layer+1]:
+                key = (layer+1,int(expert))
+                self.pending[key] = self.pool.submit(self._read, *key)
+                self.stats['predicted'] += 1
+
+    def begin(self, tokens):
+        # Match only already seen prefix positions. Never use future tokens.
+        self.matches = None
+        if self.predictive and self.history[0] is not None:
+            n = len(self.history[0])
+            end = len(tokens) - self.step - 1
+            prev = np.asarray(tokens[end-n:end])
+            matches = np.flatnonzero(prev == tokens[-1])
+            for j in range(1, min(len(tokens), 8)):
+                valid = matches[matches>=j]
+                more = valid[prev[valid-j] == tokens[-1-j]]
+                if not more.size:
+                    break
+                matches = more
+            if matches.size:
+                self.matches = matches
+        self.step += 1
+        self.resize()
+        if self.step%8 == 0:
+            for i,c in enumerate(self.frequencies):
+                self.frequencies[i] = Counter({k:v//2 for k,v in c.items() if v>1})
+
+    def active(self, i, ids):
+        """Return packed weights in router order, including all cache misses."""
+        ids = tuple(map(int,ids))
+        if len(ids)!=8 or min(ids)<0 or max(ids)>=256 or len(set(ids))!=8:
+            raise ValueError("Selezione degli esperti non valida")
+        bank = self.rows[i]
+        self.stats['requests'] += len(ids)
+        self.frequencies[i].update(ids)
+        ready = {}
+        for e in ids:
+            if e in bank:
+                self.stats['hits'] += 1
+                bank.move_to_end(e)
+                ready[e] = bank[e]
+        misses = [e for e in ids if e not in ready and (i,e) not in self.pending]
+        # Gate, up and down live far apart in the file. Overlap those reads
+        # even when only one expert is missing, with four workers at most.
+        batch = {e: [self.pool.submit(self._read_part, spec, e)
+                     for spec in self.layout[i]] for e in misses}
+        for (layer,e),future in self.pending.items():
+            if layer != i:
+                raise RuntimeError("Prefetch fuori sequenza")
+            complete = future.done()
+            parts = future.result()
+            self._account(i)
+            self.trials += 1
+            if e in ids:
+                self.successes += 1
+                self.stats['useful'] += 1
+                self.stats['ready'] += int(complete)
+                ready[e] = self._admit(i,e,parts)
+            else:
+                self.stats['wasted_bytes'] += self.sizes[i]
+        self.pending.clear()
+        if self.trials >= 24:
+            if self.successes * 2 < self.trials:
+                self.resume_at = self.step + 8
+                self.stats['pauses'] += 1
+            self.trials = self.successes = 0
+        self._predict(i, ids)
+        for e in misses:
+            parts = [job.result() for job in batch[e]]
+            ready[e] = self._admit(i,e,parts)
+            self._account(i)
+        return tuple(zip(*(ready[e] for e in ids)))
+
+    def _admit(self, i, e, parts):
+        if self.capacity[i]:
+            return self.insert(i,e,parts)
+        return tuple(mx.array(np.frombuffer(p,np.uint8)) for p in parts)
+
+    def _account(self,i):
+        self.weights.bytes['experts'] += self.sizes[i]
+        self.weights.calls['experts'] += 3
+
+    def compute(self, i, x, choices):
+        ids, prob = choices
+        g,u,d = self.active(i,np.asarray(ids)[0])
+        kg,ku,kd = [entry[1] for entry in self.layout[i]]
+        gate = qmv(x,g,kg,512,2048)
+        up = qmv(x,u,ku,512,2048)
+        activation = gate*mx.sigmoid(gate)*up
+        y = qmv(activation,d,kd,2048,512)
+        return mx.sum(y*prob.reshape(-1,1), axis=0, keepdims=True)
+
+    def metrics(self):
+        return dict(self.stats, target=self.target, cached_bytes=self.held, peak_cached=self.peak,
+                    capacity_bytes=sum(c*s for c,s in zip(self.capacity,self.sizes)))
+
+    def close(self):
+        if self.pool:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+        self.pending.clear()
+        self.rows.clear()
+        self.history.clear()
+        self.held = 0

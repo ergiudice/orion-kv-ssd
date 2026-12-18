@@ -41,3 +41,54 @@ class ColdCodec:
             _, h, p, d = self.shape
             x = mx.stack([x[0].reshape(h, d, p).swapaxes(-2, -1), x[1]])
         return x
+
+
+class MixedCodec:
+    """Fixed record. K4, V2, with the highest-error value groups kept in V8."""
+
+    def __init__(self, shape):
+        _, heads, page, dim = shape
+        if dim % 64:
+            raise ValueError("Il formato misto richiede gruppi da 64")
+        self.shape = shape
+        self.groups = heads * page * dim // 64
+        self.promote = max(1, self.groups // 16)
+        # One FP16 scale and bias per group plus the promoted row IDs.
+        self.size = (36 + 20) * self.groups + (68 + 4) * self.promote
+
+    @staticmethod
+    def _pack(x, bits):
+        return mx.quantize(x, group_size=64, bits=bits)
+
+    def encode(self, page):
+        k, v = (mx.array(x.reshape(self.groups, 64)) for x in page)
+        keys = self._pack(k, 4)
+        values = self._pack(v, 2)
+        decoded = mx.dequantize(*values, group_size=64, bits=2)
+        error = mx.sum(mx.square(v.astype(mx.float32) - decoded), axis=-1)
+        idx = mx.argpartition(-error, self.promote - 1)[:self.promote]
+        parts = (*keys, *values, idx, *self._pack(v[idx], 8))
+        mx.eval(*parts)
+        return b"".join(np.asarray(x).tobytes() for x in parts)
+
+    def decode(self, data):
+        pos = 0
+
+        def take(n, dtype):
+            nonlocal pos
+            result = np.frombuffer(data, dtype, n, offset=pos)
+            pos += result.nbytes
+            return result
+
+        def groups(n, bits):
+            w = mx.array(take(n*bits*2, np.uint32).reshape(n, -1))
+            s, b = [mx.array(take(n, np.float16).reshape(n, 1)) for _ in range(2)]
+            return mx.dequantize(w, s, b, group_size=64, bits=bits)
+
+        k = groups(self.groups, 4)
+        v = groups(self.groups, 2)
+        indices = take(self.promote, np.uint32)
+        if int(indices.max()) >= self.groups:
+            raise ValueError("Indice fuori pagina")
+        v[mx.array(indices)] = groups(self.promote, 8)
+        return mx.stack([k, v]).reshape(self.shape)

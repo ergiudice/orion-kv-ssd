@@ -2,9 +2,11 @@
 
 [English](README.md) · [Installazione su un altro Mac](#installazione-su-un-altro-mac)
 
-Prototipo locale per Mac Apple Silicon. Durante l’elaborazione del prompt e la generazione, il modello rilegge le pagine KV precedenti da un file temporaneo. Il percorso exact consulta tutto il prefisso. I pesi rimangono nel modello MLX caricato, senza addestramento o trasferimenti espliciti su file.
+Prototipo locale per Mac Apple Silicon. Durante l’elaborazione del prompt e la generazione, il modello rilegge le pagine KV precedenti da un file temporaneo. Il percorso exact consulta tutto il prefisso. Nel percorso standard i pesi rimangono nel modello MLX caricato. Il percorso [Qwen4 35B A3B](docs/qwen4.md) legge gli esperti selezionati e le righe di embedding dal GGUF locale.
 
 ## Avvio sul Mac già configurato
+
+Per Qwen4 apri [Avvia Qwen4.command](Avvia%20Qwen4.command). Puoi completare un testo o eseguire il test sintetico da 65.536 token con il GGUF Q4_K_M già presente nella cache di Hugging Face. Scegli un budget del processo di 8, 12 o 16 GiB per usare la cache adattiva degli esperti e il calcolo Metal sui pesi compressi. Il valore 0 ripristina la baseline.
 
 Apri [Avvia veloce.command](Avvia%20veloce.command) per caricare il modello una volta e visualizzare la risposta durante la generazione. Ogni riga apre una sessione indipendente. Digita `esci` per liberare i pesi. Inizia con 16 bit. Se le letture su SSD sono il collo di bottiglia, prova 8 bit. La selezione adattiva e la compressione possono cambiare la risposta.
 

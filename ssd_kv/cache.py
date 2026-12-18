@@ -9,7 +9,8 @@ from .store import PageStore
 
 class PagedKV:
     def __init__(self, layers, heads, dim, page_tokens, ram_bytes, disk_bytes,
-                 context, directory=None, nocache=True, prefetch=False, fraction=1.0, ssd_bits=16):
+                 context, directory=None, nocache=True, prefetch=False, fraction=1.0, ssd_bits=16,
+                 fine=False):
         if fraction is not None and not 0 < fraction <= 1:
             raise ValueError('Frazione richiesta fuori da (0, 1]')
         self.fraction = fraction
@@ -32,7 +33,7 @@ class PagedKV:
             self.slots = min((ram_bytes - self.reserve - self.index_bytes) // row, pages)
             if self.slots < 1:
                 raise BufferError(f"Budget KV minimo {row + self.reserve + self.index_bytes} byte")
-            self.index = PageIndex(layers, capacity, heads, dim) if fraction != 1 else None
+            self.index = PageIndex(layers, capacity, heads, dim, fine=fine) if fraction != 1 else None
             self.hot = np.empty((layers, self.slots, *self.store.shape), dtype=np.float16)
             self.pool = ThreadPoolExecutor(max_workers=1) if prefetch else None
         except Exception:

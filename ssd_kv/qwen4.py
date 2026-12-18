@@ -1,0 +1,298 @@
+"""Experimental, batch-one Qwen4-35B-A3B text inference from local GGUF."""
+from functools import partial
+
+import mlx.core as mx
+import mlx.nn as nn
+from mlx_lm.models.gated_delta import gated_delta_update, normalize_qk
+import numpy as np
+
+from .budget import prefill_tile
+from .cache import PagedKV
+from .gguf_weights import Weights
+from .experts import ExpertCache
+from .pipeline import DecodePipeline
+from .qsa import SparseLayer, norm
+
+MiB = 1 << 20
+
+
+def ngrams(tokens, meta):
+    """Hash bigrams and trigrams independently, stopping at document boundaries."""
+    eos = meta['ple.eos_token_id']
+    ids = np.asarray(tokens, np.int64)
+    prev = np.r_[eos, ids[:-1]]
+    older = np.where(prev == eos, eos, np.r_[eos, prev[:-1]])
+    a, b, c = meta['ple.layer_multipliers']
+    pairs = (ids*a) ^ (prev*b)
+    hashes = np.repeat(np.stack([pairs, pairs ^ (older*c)], axis=1), 8, axis=1)
+    return hashes % meta['ple.head_vocab_sizes'] + meta['ple.head_offsets']
+
+
+def mix(x, w, branch):
+    normalized = norm(x, w(branch+"_norm").reshape(4, 2048)).reshape(-1, 8192)
+    last = branch == 'output_hc'
+    proj = normalized @ w(branch+("_down" if last else "_down_inject")).T
+    gate = mx.sigmoid(nn.silu(proj[:, :256] * .25) @ w(branch+"_up").T)
+    merged = (gate * normalized).reshape(-1, 4, 2048).mean(1)
+    if last:
+        return merged
+    return merged, 2 * mx.sigmoid(proj[:, 256:] * .25)[..., None]
+
+
+def conv(x, kernel, history=None, dilation=1):
+    keep = 3*dilation
+    if history is None:
+        history = mx.zeros((keep, x.shape[-1]), dtype=x.dtype)
+    joined = mx.concatenate([history, x])
+    result = sum(joined[j*dilation:j*dilation+len(x)] * kernel[:, j].astype(x.dtype)
+                 for j in range(4))
+    return nn.silu(result), mx.contiguous(joined[-keep:])
+
+
+def delta(x, w, prev, *, project=None):
+    z = project('attn_qkv_gate', x) if project else x @ w('attn_qkv_gate').T
+    qkv, gate = mx.split(z, [8192], axis=-1)
+    qkv, tail = conv(qkv, w('ssm_conv1d'), prev[0])
+    q, k, v = mx.split(qkv, [2048, 4096], axis=-1)
+    q, k = normalize_qk(q.reshape(1, -1, 16, 128), k.reshape(1, -1, 16, 128),
+                        inv_scale=128**-.5, eps=1e-6)
+    # GGUF tiles the 16 key heads twice instead of interleaving value heads.
+    q, k = (mx.tile(y, (1, 1, 2, 1)) for y in (q, k))
+    b, a = mx.split((x @ w("ssm_beta_alpha").T)[None], 2, axis=-1)
+    y, state = gated_delta_update(q, k, v.reshape(1, -1, 32, 128), a, b,
+                                  mx.log(-w('ssm_a')), w('ssm_dt.bias'), prev[1])
+    y = norm(y, w('ssm_norm')).reshape(-1, 4096)
+    y = y * mx.sigmoid(gate)
+    out = project('ssm_out', y) if project else y @ w('ssm_out').T
+    if not project:
+        mx.eval(out, state, tail)
+    return out, (tail, state)
+
+
+def route(x, w):
+    logits = x.astype(mx.float32) @ w('ffn_gate_inp').T
+    ids = mx.argpartition(-logits, 7, axis=1)[:, :8]
+    prob = mx.softmax(mx.take_along_axis(logits, ids, axis=1), axis=1)
+    mx.eval(ids, prob)
+    return ids, prob
+
+
+def feed_forward(x, w, choices, experts):
+    ids, prob = choices
+    mapping, (gate, up, down) = experts
+    ids = mapping[ids].reshape(-1)
+    order = mx.argsort(ids)
+    idx = ids[order]
+    rows = x[order//8, None, :]
+
+    def project(a, weight):
+        return mx.gather_mm(a, weight.swapaxes(-1, -2), rhs_indices=idx, sorted_indices=True)
+
+    routed = project(nn.silu(project(rows, gate)) * project(rows, up), down)
+    routed = routed[mx.argsort(order)].reshape(-1, 8, 2048)
+    routed = mx.sum(routed * prob[:, :, None], axis=1)
+    return finish_ffn(x, w, routed)
+
+
+def finish_ffn(x, w, routed):
+    shared = nn.silu(x @ w('ffn_gate_shexp').T) * (x @ w('ffn_up_shexp').T)
+    shared = shared @ w('ffn_down_shexp').T
+    weight = mx.sigmoid(x @ w('ffn_gate_inp_shexp').astype(x.dtype))
+    return (routed + shared * weight[:, None]).astype(x.dtype)
+
+
+class Qwen4:
+    def __init__(self, path, context, *, page=32, bits="mixed", scratch=512,
+                 reuse=32, ram=8, disk=2048, progress=None, memory_gib=0, predictive=True):
+        self.weights = Weights(path)
+        self.cache = None
+        self.progress = progress
+        self.bank = None
+        try:
+            self._setup(context, page, bits, scratch, reuse, ram, disk)
+            if memory_gib:
+                if (page == 32 and bits == "mixed" and self.cache.cold_count(context)
+                        and self.cache.cold_count(context)*10*15488 <= 384*MiB):
+                    from .qsa_mirror import MixedMirror
+                    self.cache.store.mirror = MixedMirror(self.cache)
+                self.weights.pack_dense = True
+                self.bank = ExpertCache(self.weights, memory_gib, predictive=predictive)
+        except BaseException:
+            self.close()
+            raise
+
+    def _setup(self, context, page, bits, scratch, reuse, ram, disk):
+        self.meta = {k.removeprefix('qwen4exp.'): v for k, v in self.weights.meta.items()}
+        expected = {'general.architecture': 'qwen4exp', 'general.file_type': 15,
+                    'block_count': 40, 'expert_feed_forward_length': 512,
+                    'expert_shared_feed_forward_length': 512, 'ssm.conv_kernel': 4,
+                    'ssm.group_count': 16, 'ssm.inner_size': 4096,
+                    'attention.indexer.head_count': 4, 'attention.indexer.key_length': 128,
+                    'rope.freq_base': 10000000., 'ple.heads_per_ngram': 8,
+                    'embedding_length': 2048, 'expert_count': 256, 'expert_used_count': 8,
+                    'attention.head_count': 16, 'attention.head_count_kv': 2,
+                    'attention.key_length': 256, 'attention.value_length': 256,
+                    'full_attention_interval': 4, 'attention.indexer.top_k': 2048,
+                    'hyper_connection.count': 4, 'hyper_connection.low_rank': 256,
+                    'ple.layers': [1], 'ple.ngram_size': 3, 'rope.dimension_count': 64}
+        if (any(self.meta.get(k) != v for k, v in expected.items()) or
+                self.meta.get('attention.recurrent_layers') != [True, True, True, False]*10 or
+                self.meta.get('attention.compress_ratios') != [0, 0, 0, 4]*10):
+            raise ValueError("Richiesto Qwen4-35B-A3B GGUF Q4_K_M con QSA 4:1")
+        if not 0 < context <= self.meta['context_length'] or min(scratch, page) < 1 or reuse < 0:
+            raise ValueError("Contesto o budget non valido")
+        self.scratch = scratch*MiB
+        cache = PagedKV(10, 2, 256, page, ram*MiB, disk*MiB, context,
+                             prefetch=True, ssd_bits=bits)
+        try:
+            self.pipeline = DecodePipeline(cache, reuse*MiB, False)
+        except BaseException:
+            cache.close()
+            raise
+        self.tokens = []
+        self.ple_state = None
+        self.states = {}
+        self.sparse = {}
+        self.cache = cache
+        self.sparse = {i: SparseLayer(i, partial(self.layer_weight, i), self.cache, self.pipeline)
+                       for i in range(3, 40, 4)}
+        self.expert_counts = []
+
+    def layer_weight(self, layer, key):
+        return self.weights.dense(f"blk.{layer}.{key}")
+
+    def ple(self, x, ids, w):
+        emb = self.weights.embedding('per_layer_token_embd', ids).reshape(-1, 2048)
+        key = (emb @ w('ple_key').T).reshape(-1, 4, 2048)
+        key = norm(key, w('ple_norm_key').reshape(4, -1))
+        q = norm(x, w('ple_norm_query').reshape(4, -1))
+        s = mx.sum(key.astype(mx.float32)*q, axis=-1, keepdims=True) * 2048**-.5
+        gate = mx.sigmoid(mx.sign(s)*mx.sqrt(mx.maximum(mx.abs(s), 1e-6)))
+        v = (gate * (emb @ w('ple_value').T)[:, None]).astype(x.dtype)
+        inputs = norm(v, w('ple_norm_conv').reshape(4, -1)).reshape(-1, 8192)
+        y, self.ple_state = conv(inputs, w('ple_conv1d'), self.ple_state, dilation=3)
+        return x + (v + y.reshape(x.shape))
+
+    def expert_stats(self):
+        return self.bank.metrics() if self.bank else {}
+
+    def decode_layer(self, i, x, hashes):
+        w = partial(self.layer_weight, i)
+        if i == 1:
+            x = self.ple(x, hashes, w)
+        h, inject = mix(x, w, 'hc_attn')
+        def project(key, values):
+            return self.weights.matvec(f'blk.{i}.{key}', values)
+        if i in self.sparse:
+            y = self.sparse[i]([h], True, project=project)[0]
+        else:
+            y, self.states[i] = delta(h, w, self.states[i], project=project)
+        x = x + y[:,None,:]*inject
+        h, inject = mix(x,w,'hc_ffn')
+        choices = route(h,w)
+        if i in self.sparse:
+            self.sparse[i].commit()
+        routed = self.bank.compute(i,h,choices)
+        self.expert_counts.append(8)
+        return x + inject*finish_ffn(h,w,routed)[:,None,:]
+
+    def layer(self, i, tiles, hashes, decode):
+        w = partial(self.layer_weight, i)
+        if i == 1:
+            for j, x in enumerate(tiles):
+                tiles[j] = self.ple(x, hashes[j], w)
+                mx.eval(tiles[j], self.ple_state)
+        mixed = [mix(x, w, 'hc_attn') for x in tiles]
+        if i in self.sparse:
+            outputs = self.sparse[i]([m[0] for m in mixed], decode)
+        else:
+            outputs = []
+            for x, _ in mixed:
+                y, self.states[i] = delta(x, w, self.states.get(i, (None, None)))
+                outputs.append(y)
+        routed = []
+        for j, (y, (_, scale)) in enumerate(zip(outputs, mixed)):
+            tiles[j] = tiles[j] + y[:, None, :] * scale
+            x, inject = mix(tiles[j], w, 'hc_ffn')
+            choices = route(x, w)
+            mx.eval(tiles[j], x, inject)
+            routed.append((x, inject, choices))
+        del mixed, outputs
+        choices_all = np.concatenate([np.asarray(r[2][0]) for r in routed])
+        ids = np.unique(choices_all)
+        retain = None
+        if self.bank:
+            self.bank.resize(prefill=True)
+            selected = self.bank.observe(i,choices_all)
+            retain = {e:[] for e in selected}
+        self.expert_counts.append(len(ids))
+        experts = self.weights.experts(i, ids, retain)
+        for j, (x, inject, choices) in enumerate(routed):
+            y = feed_forward(x, w, choices, experts)
+            tiles[j] = tiles[j] + inject * y[:, None, :]
+            mx.eval(tiles[j])
+        if retain:
+            del experts
+            for e in sorted(retain,key=self.bank.frequencies[i].get):
+                if len(retain[e]) == 3:
+                    self.bank.insert(i,e,retain.pop(e))
+
+    def forward(self, tokens):
+        if not self.cache:
+            raise RuntimeError("Sessione chiusa")
+        decode = bool(self.tokens)
+        if not tokens or (decode and len(tokens) != 1) or min(tokens) < 0 or max(tokens) >= 248320:
+            raise ValueError("Richiesto un prefisso iniziale o un token successivo")
+        self.cache.check_step(len(tokens), initial=not decode)
+        try:
+            if not decode:
+                self.cache.store.prefix_pages = self.cache.cold_count(len(tokens))
+                self.tile = prefill_tile(self.scratch, 2048, streams=4)
+            self.tokens.extend(tokens)
+            gram = ngrams(self.tokens[-len(tokens)-2:], self.meta)[-len(tokens):]
+            tiles, hashes = [], []
+            for start in range(0, len(tokens), self.tile):
+                ids = np.asarray(tokens[start:start+self.tile])
+                x = self.weights.embedding('token_embd', ids)
+                tiles.append(mx.tile(x[:, None], (1, 4, 1)))
+                hashes.append(gram[start:start+self.tile])
+                mx.eval(tiles[-1])
+            if decode and self.bank:
+                self.bank.begin(self.tokens)
+            for i in range(40):
+                if decode and self.bank:
+                    tiles[0] = self.decode_layer(i,tiles[0],hashes[0])
+                else:
+                    self.layer(i, tiles, hashes, decode)
+                if self.bank and not decode:
+                    self.weights.finish_dense()
+                if self.progress and not decode:
+                    self.progress(i, self)
+            h = mix(tiles[-1][-1:], self.weights.dense, 'output_hc')
+            y = self.weights.matvec('output',h)[0].astype(mx.float32)
+            if not mx.all(mx.isfinite(y)).item():
+                raise FloatingPointError("Logits non finiti")
+            if self.bank and not decode:
+                self.weights.finish_dense()
+            return y
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self.bank:
+            self.bank.close()
+        if self.cache is not None:
+            self.pipeline.close()
+            self.cache.close()
+            self.cache = None
+            self.sparse.clear()
+            self.states.clear()
+            self.ple_state = None
+        self.weights.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
