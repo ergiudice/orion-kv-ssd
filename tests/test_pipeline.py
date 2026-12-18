@@ -193,3 +193,21 @@ def test_speed_native_uses_resident_model_cache():
     assert row["pipeline"] == {} and row["slots"] is None
     with pytest.raises(ValueError):
         run_trial(model, Tokens(), args, prefix*4, question, None)
+
+
+def test_exact_lookahead_prefetches_whole_layer_without_changing_logits():
+    model = small()
+    opts = dict(OPTS, fraction=1.0)
+    with Session(model, **opts) as ref, Session(model, **opts, lookahead=True) as out:
+        ids = list(range(32))*8 + [1]*30
+        for s in (out, ref):
+            s.prefill(ids)
+        for token in range(6):
+            np.testing.assert_array_equal(np.asarray(ref.step([token], decode=True)),
+                                          np.asarray(out.step([token], decode=True)))
+            assert out.pipeline.pending is None
+        stats = out.pipeline_stats()
+        # More than one page per layer arrives ahead, and nothing is wasted.
+        assert stats["useful"] > 6 * len(out.cache.positions)
+        assert stats["wasted_bytes"] == 0
+        assert out.cache.store.read_bytes == ref.cache.store.read_bytes

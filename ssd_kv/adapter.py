@@ -39,7 +39,9 @@ class Session:
             context = context_limit
         self.cache = PagedKV(len(layers), model.args.num_key_value_heads, a.head_dim,
                              context=context, **options)
-        self.pipeline = (DecodePipeline(self.cache, reuse_bytes, lookahead)
+        # A quarter of the free workspace holds the next layer's prefetched pages.
+        ahead = (workspace_bytes - reuse_bytes) // 4 if lookahead else 0
+        self.pipeline = (DecodePipeline(self.cache, reuse_bytes, lookahead, ahead)
                          if reuse_bytes or lookahead else None)
         self.closed = False
 
@@ -122,7 +124,8 @@ class Session:
                 # Allow space for imports, decompression and concatenation.
                 needed = 3 * tokens * (self.cache.store.page_bytes // self.cache.page)
                 # The retained pages share the workspace with fused attention.
-                available = self.workspace - (self.pipeline.budget if self.pipeline else 0)
+                available = self.workspace - (self.pipeline.budget + self.pipeline.lookahead_bytes
+                                              if self.pipeline else 0)
                 fast = needed <= available
                 pages = (pipeline.blocks(i, selected, fast) if pipeline else
                          self.cache.blocks(i, pages=selected, lazy=fast))

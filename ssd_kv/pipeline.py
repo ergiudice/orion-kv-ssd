@@ -8,13 +8,17 @@ import numpy as np
 class DecodePipeline:
     """All policy and MLX work runs on the caller. The worker only reads bytes."""
 
-    def __init__(self, cache, reuse_bytes, lookahead):
+    def __init__(self, cache, reuse_bytes, lookahead, lookahead_bytes=0):
         self.cache = cache
         self.store = cache.store
         self.pool = cache.pool if lookahead else None
         self.slots = min(reuse_bytes // (self.store.page_bytes * self.store.layers),
                          cache.cold_count(cache.context))
         self.budget = self.slots * self.store.page_bytes * self.store.layers
+        # Exact decode: read the next layer's pages while this layer computes
+        # (layer-wise pipelining as in InfiniGen / HiSparse). Bounded in bytes.
+        self.ahead = max(1, lookahead_bytes // self.store.record_bytes) if lookahead else 0
+        self.lookahead_bytes = self.ahead * self.store.record_bytes if lookahead_bytes else 0
         self.pending = None
         self.requests = self.hits = self.prefetched = self.useful = self.ready = 0
         self.reset_history()
@@ -46,29 +50,43 @@ class DecodePipeline:
         else:
             # Only speculate after two consecutive selections by this layer.
             page = next((p for p in self.stable[layer] if p not in resident and p < cold), None)
-        if page is not None:
-            if self.pending is not None:
-                raise RuntimeError("Prefetch precedente ancora attivo")
-            self.pending = (layer, page, self.pool.submit(self.store.read_span, layer, page, 1))
-            self.prefetched += 1
+        if page is None:
+            return
+        if self.pending is not None:
+            raise RuntimeError("Prefetch precedente ancora attivo")
+        if self.cache.fraction == 1 and self.lookahead_bytes:
+            # Every page will be needed: fetch as many as the budget allows,
+            # as coalesced spans running concurrently with this layer's compute.
+            pages = [p for p in range(page, cold) if p not in resident][:self.ahead]
+            spans = list(self.store.spans(pages, merge=True))
+        else:
+            spans = [(page, 1)]
+        self.pending = (layer, [(start, self.pool.submit(self.store.read_span, layer, start, count))
+                                for start, count in spans])
+        self.prefetched += sum(count for _, count in spans)
 
     def _receive(self, layer, selected):
         if self.pending is None:
             return {}
-        target, page, future = self.pending
+        target, futures = self.pending
         self.pending = None
         if layer != target:
             raise RuntimeError("Prefetch fuori sequenza")
-        ready = future.done()
+        predicted, missed = {}, False
         # Always join, including wrong predictions. Surface integrity errors and
         # account for all I/O before taking counters or starting another span.
-        payload = future.result()[0]
-        if page not in selected:
+        for start, future in futures:
+            ready = future.done()
+            for i, payload in enumerate(future.result()):
+                if start + i not in selected:
+                    missed = True
+                    continue
+                self.useful += 1
+                self.ready += int(ready)
+                predicted[start + i] = self.store.unpack(payload)
+        if missed:
             self.cooldown[layer] = 4
-            return {}
-        self.useful += 1
-        self.ready += int(ready)
-        return {page: self.store.unpack(payload)}
+        return predicted
 
     def _rank(self, layer, selected):
         counts = self.counts[layer]
@@ -132,6 +150,7 @@ class DecodePipeline:
 
     def close(self):
         if self.pending is not None:
-            self.pending[2].cancel()
+            for _, future in self.pending[1]:
+                future.cancel()
             self.pending = None
         self.resident.clear()

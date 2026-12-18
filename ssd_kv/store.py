@@ -3,6 +3,7 @@ import fcntl
 import os
 import struct
 import tempfile
+import threading
 import zlib
 
 import numpy as np
@@ -30,6 +31,11 @@ class PageStore:
         self.record_bytes = (self.header.size + self.payload_bytes + 4095) // 4096 * 4096
         self.limit = disk_bytes
         self.written = self.read_bytes = self.read_calls = 0
+        # Reads may run on several worker threads at once.
+        self.counters = threading.Lock()
+        # Large sequential spans read at ~4 GB/s on an M4. Splitting them into
+        # 1 MiB pieces halved throughput (scripts/decode_io_bench.py).
+        self.merge_bytes = 8 << 20
         self.file = tempfile.TemporaryFile(dir=directory, buffering=0)
         self.nocache = False
         try:
@@ -73,7 +79,7 @@ class PageStore:
     def spans(self, pages, merge):
         # Only the initial layer-major region can be coalesced. Never fetch
         # gaps in a sparse selection or records belonging to another layer.
-        limit = max(1, (8 << 20) // self.record_bytes) if merge else 1
+        limit = max(1, self.merge_bytes // self.record_bytes) if merge else 1
         start = count = 0
         for p in pages:
             if count and (p != start+count or p >= self.prefix_pages or count >= limit):
@@ -93,8 +99,9 @@ class PageStore:
         if offset + length > self.written:
             raise IndexError("Pagina non ancora archiviata")
         data = memoryview(os.pread(self.file.fileno(), length, offset))
-        self.read_calls += 1
-        self.read_bytes += len(data)
+        with self.counters:
+            self.read_calls += 1
+            self.read_bytes += len(data)
         if len(data) != length:
             raise OSError("Pagina troncata")
         return [self._verify(data, i*self.record_bytes, layer, page+i) for i in range(count)]

@@ -28,4 +28,6 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 <!-- Aggiungi in cima: data, agente, cosa è cambiato, cosa resta. -->
 
+- **2026-12-18 · Claude Code** — `--lookahead` in modalità exact ora legge l'**intero strato successivo** (span accorpati, budget = ¼ del workspace libero) mentre lo strato corrente calcola. SmolLM2, 8.000 token: fused 10,6 → **18,8 tok/s**, logits identici, banda effettiva 3,6 GB/s (tetto del disco). Benchmark: `PYTHONPATH=. .venv/bin/python scripts/decode_io_bench.py`. Misurato e scartato: span da 1 MiB in parallelo (peggio, 1,8 vs 4,3 GB/s sequenziale) e finestra di 4 letture nel percorso stream (nessun guadagno). **Resta:** il percorso stream (workspace 0) è limitato dal calcolo, non dall'I/O (~475 ms/passo in `mx.eval` per pagina in `attention.exact`): accumulare più pagine per eval. Per la selezione sparsa, predire le pagine dello strato i+1 dall'input dello strato i (InfiniGen).
+
 - **2026-12-18 · Claude Code** — creati `AGENTS.md`/`CLAUDE.md` per lavorare da entrambi gli strumenti. Al momento ci sono 24 file modificati non committati (lavoro di Codex dopo `ab6dcc2`: cache, codec, index, adapter, accelerated, speed, benchmark, README, test). Da verificare con i test e committare come punto di partenza comune.
