@@ -16,6 +16,10 @@ This is a research prototype for single-request, text-only inference. The standa
 
 Pass a UTF-8 text file and enter one question per line. Type `esci` to stop. Choose `smol`, `llama8`, `defiant` or `qwen4`. Each question starts from the same document without previous answers. Reuse requires an extra copy of the active ring and model state. Opt in with `--persist` to reuse the prefix across restarts. This stores sensitive model state unencrypted under `~/Library/Caches/Orion/prefixes`. Use `--cache-dir` to choose a private location or `--refresh` to rebuild. [Storage details and 64K results](docs/persistenza.md). Qwen4 uses raw completion and an 8 GiB target by default. The other models use a chat template and allow temporary activation storage when one KV layer fits but the whole prompt does not. This trades extra file writes for fewer KV reads. The standard CLI opts in with `--spill-hidden`. [Costs, limits and measurements in Italian](docs/prefill.md).
 
+## In-memory speculative proposals
+
+The standard CLI accepts `--ram-draft` as an experimental generation mode. Full verification builds a compact representation of the on-disk KV. The next draft uses that representation and the recent ring without reading the KV file. The retained summary replaces the selective index within `--ram-mib`. If even one group cannot fit, Orion falls back to exact decoding. Verification still reads the full history and can reject proposals. This mode does not apply to the separate Qwen4 engine. [Design and limits in Italian](docs/bozza-ram.md).
+
 ## Run a small model
 
 Use an Apple Silicon Mac with Metal, Python 3.11 and [uv](https://docs.astral.sh/uv/). Run these commands from the repository root. The download script fetches [SmolLM2 135M Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) and checks its SHA-256 digests. Model weights are excluded from this repository.

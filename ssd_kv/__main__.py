@@ -61,6 +61,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--speculative", action="store_true",
                       help="spec-10-8 sperimentale, bozza al 10%% e verifica su tutte le pagine")
+    mode.add_argument("--ram-draft", action="store_true",
+                      help="bozza dalla sintesi della KV fredda nel budget --ram-mib")
     mode.add_argument("--adaptive", action="store_true", help="scegli 25/50/100%% per strato e token")
     mode.add_argument("--fraction", type=float, default=1.0,
                         help="frazione delle pagine su file in decode, 1 = exact")
@@ -73,8 +75,8 @@ def main():
         parser.error("Numero di token o spazio temporaneo non valido")
     if not 0 < args.fraction <= 1 or args.page <= 0:
         parser.error("Servono frazione in (0, 1] e pagina positiva")
-    if args.speculative and args.page <= 8:
-        parser.error("spec-10-8 richiede pagine di almeno 9 token")
+    if (args.speculative or args.ram_draft) and args.page <= 8:
+        parser.error("La speculazione richiede pagine di almeno 9 token")
     if not args.interactive:
         prompt = sys.stdin.read()
         if not prompt.strip():
@@ -124,15 +126,17 @@ def generate(model, tok, args, prompt):
     stream = tok.detokenizer if args.stream else None
     started = time.perf_counter()
     fraction = None if args.adaptive or args.speculative else args.fraction
-    with Session(model, **options(args), fraction=fraction,
+    with Session(model, **options(args), fraction=fraction, ram_draft=args.ram_draft,
                  context_limit=len(ids)+args.tokens, spill_hidden=args.spill_hidden) as s:
         store = s.cache.store
+        spec = None
+        if args.speculative or args.ram_draft:
+            from .speculative import Speculator
+            profile = "ram-8" if args.ram_draft else "spec-10-8"
+            spec = Speculator(s, draft=None if args.ram_draft else .10, width=8)
         y = s.prefill(ids)
         prefill = store.read_bytes
-        spec = None
-        if args.speculative:
-            from .speculative import Speculator
-            spec = Speculator(s, draft=.10, width=8)
+        if spec is not None:
             tokens = spec.iter_tokens(y, args.tokens, tok.eos_token_ids)
         else:
             tokens = _greedy(s, y, args.tokens, tok.eos_token_ids)
@@ -162,7 +166,7 @@ def generate(model, tok, args, prompt):
         saving = round(100*(1-actual/full_read), 2) if full_read else None
         print(json.dumps(dict(prompt_tokens=len(ids), output_tokens=len(generated),
                               fraction="adaptive" if args.adaptive else args.fraction,
-                              speculative=(dict(profile="spec-10-8", margin=spec.margin, ulps=spec.ulps, **spec.stats)
+                              speculative=(dict(profile=profile, margin=spec.margin, ulps=spec.ulps, **spec.stats)
                                            if spec else None),
                               decisions=dict(s.cache.index.decisions) if args.adaptive else {},
                               ttft_ms=round((first-started)*1000, 2),
@@ -171,7 +175,7 @@ def generate(model, tok, args, prompt):
                               layer_first=s.layer_first, layer_first_tokens=s.layer_first_tokens,
                               workspace_mib=args.workspace_mib, prefill_tile=s.tile,
                               ssd_bits=store.bits, fused_calls=s.fused_calls, stream_calls=s.stream_calls,
-                              index_bytes=s.cache.index_bytes,
+                              index_bytes=s.cache.index_bytes, draft_budget=s.cache.draft_budget,
                               hot_bytes=s.cache.hot.nbytes, staging_budget=s.cache.reserve,
                               hidden_read_bytes=s.hidden_reads, hidden_write_bytes=s.hidden_writes,
                               prefill_read_bytes=prefill, decode_read_bytes=actual,

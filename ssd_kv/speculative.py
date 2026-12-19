@@ -1,4 +1,4 @@
-"""Self-speculative greedy generation with a selective draft and full verification.
+"""Self-speculative greedy generation with selective or in-memory drafts.
 
 Drafts never evict a page. Only the verified prefix enters subsequent steps.
 Multi-token MLX kernels can round differently from single-token decoding.
@@ -15,7 +15,13 @@ class Speculator:
     def __init__(self, session, draft=None, width=4, adaptive=True, margin=0.02, history=64,
                  ulps=1.5):
         cache = session.cache
-        if cache.index is None:
+        self.memory = None
+        if getattr(cache, "ram_draft", False):
+            if draft is not None:
+                raise ValueError("Usare la bozza RAM oppure una quota di pagine")
+            from .ram_draft import DraftMemory
+            self.memory = DraftMemory(cache, session.model.args.num_attention_heads)
+        elif cache.index is None:
             raise ValueError("La bozza selettiva richiede una sessione con indice (fraction != 1)")
         if not 1 <= width < cache.page:
             raise ValueError("Ampiezza della bozza non valida")
@@ -43,7 +49,7 @@ class Speculator:
         # step, per verification pass and per plain exact step.
         self.rate, self.t_draft, self.t_verify, self.t_plain = 0.8, None, None, None
         self.probe = 0
-        self.stats = dict(cycles=0, drafted=0, accepted=0, plain=0,
+        self.stats = dict(draft_read_bytes=0, ram_bytes=0, refreshes=0, cycles=0, drafted=0, accepted=0, plain=0,
                           draft_s=0.0, verify_s=0.0, replay=0, guarded=0, guard_prefix_steps=0,
                           guard_s=0.0, guard_margins=[])
 
@@ -92,26 +98,49 @@ class Speculator:
         finally:
             cache.fraction = old
 
-    def _plain(self, token):
+    def _refresh(self, ids, **kw):
+        if self.memory is None:
+            return self._exact(ids, **kw)
+        scores = self._exact(ids, capture=self.memory, **kw)
+        self.stats["refreshes"] += 1
+        self.stats["ram_bytes"] = max(self.stats["ram_bytes"], self.memory.nbytes)
+        return scores
+
+    def _plain(self, token, *, seed=False):
         self.stats["plain"] += 1
         tick = time.perf_counter()
-        choice = mx.argmax(self._exact([token], decode=True)).item()
-        self.t_plain = self._ema(self.t_plain, time.perf_counter()-tick)
+        step = self._refresh if seed else self._exact
+        choice = mx.argmax(step([token], decode=True)).item()
+        # Building the first summary is not the cost of a normal serial step.
+        if not seed:
+            self.t_plain = self._ema(self.t_plain, time.perf_counter()-tick)
         return choice
 
     def _draft(self, token, width, stops):
         cache = self.s.cache
-        old, cache.fraction = cache.fraction, self.draft
+        old = cache.fraction
+        kwargs = {}
+        if self.memory is None:
+            cache.fraction = self.draft
+        else:
+            kwargs["draft_memory"] = self.memory
+        store = getattr(cache, "store", None)
+        before = store.read_bytes if store else 0
         drafts = []
         try:
             for _ in range(width):
-                token = mx.argmax(self.s.step([token], decode=True)).item()
+                token = mx.argmax(self.s.step([token], decode=True, **kwargs)).item()
                 if token in stops:
                     # EOS may be wrong. Leave it for the verifier to predict.
                     break
                 drafts.append(token)
         finally:
             cache.fraction = old
+        if store:
+            delta = store.read_bytes - before
+            self.stats["draft_read_bytes"] += delta
+            if self.memory is not None and delta:
+                raise RuntimeError("Lettura KV inattesa durante la bozza RAM")
         return drafts
 
     def _close_call(self, scores):
@@ -135,7 +164,7 @@ class Speculator:
 
     def _verify(self, pos, states, token, drafts, anchor, history):
         inputs = [token, *drafts]
-        scores = self._exact(inputs, readout="all", pipelined=True, native_logits=True)
+        scores = self._refresh(inputs, readout="all", pipelined=True, native_logits=True)
         choices = mx.argmax(scores, axis=-1).tolist()
         accepted = 0
         while accepted < len(drafts) and choices[accepted] == drafts[accepted]:
@@ -174,6 +203,8 @@ class Speculator:
         """Yield only verified tokens. Keep the final emitted token pending at limit."""
         cache, st = self.s.cache, self.stats
         token = mx.argmax(logits).item()
+        if self.memory is not None:
+            self.memory.clear()
         remaining = limit
         anchor, history = None, []
         while remaining > 0 and token not in stops:
@@ -185,15 +216,21 @@ class Speculator:
             # Reserve one prediction for the verifier and stay in the partial
             # page. The next step at a page boundary must own the eviction.
             room = min(self.width, cache.page-pos % cache.page-1, remaining-1)
+            if self.memory is not None and not self.memory.max_groups:
+                room = 0  # Insufficient space for even one group. Stay exact.
             width = (self._choose(room) if room and pos % cache.page
                      and cache.cold_count(pos) else 0)
             # Never rewind through an eviction or keep an unbounded replay log.
             if pos % cache.page == 0 or len(history) >= self.history:
                 anchor, history = None, []
-            if not width:
+            # A fresh prompt or a page eviction changes the cold set. Use one
+            # ordinary committed step to build it, never a draft-side read.
+            seed = bool(width and self.memory is not None
+                        and not self.memory.ready(cache.cold_count(pos)))
+            if not width or seed:
                 if anchor is not None:
                     history.append(token)
-                token = self._plain(token)
+                token = self._plain(token, seed=seed)
                 continue
             states = self._states()
             if anchor is None:

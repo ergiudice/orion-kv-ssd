@@ -20,6 +20,8 @@ Apri [Avvia veloce.command](Avvia%20veloce.command) per caricare il modello una 
 
 La CLI standard offre anche `--speculative` (spec-10-8, sperimentale). Propone fino a otto token con il 10% delle pagine su file e verifica le proposte con tutte le pagine. Funziona con `--stream` e `--interactive`. Usalo senza `--fraction` e senza `--adaptive`. Il percorso predefinito resta exact. Nei quasi pareggi gli arrotondamenti possono cambiare il testo e la verifica aggiuntiva può rallentare la risposta. [Istruzioni e verifica su Defiant](docs/selezione.md#decodifica-speculativa-con-verifica-completa).
 
+Con `--ram-draft` il verificatore costruisce una sintesi della KV su SSD entro il budget `--ram-mib`. Le proposte usano solo la sintesi e le pagine recenti. La verifica completa decide quali token emettere. Se la sintesi minima non entra, Orion continua in exact. Questa opzione sperimentale si usa da sola nel gruppo delle modalità di generazione e non si applica al percorso Qwen4. [Funzionamento e limiti](docs/bozza-ram.md).
+
 [Guida alla modalità veloce e misure riproducibili](docs/velocita.md)
 
 Per **Defiant Fable 9B** o **Llama 3.1 8B** apri [Avvia selettivo.command](Avvia%20selettivo.command) dal Finder. Scegli il modello e la percentuale di pagine da rileggere durante la generazione. Il valore predefinito 100 usa la modalità esatta. Con `auto` il motore cambia quota per strato e token. La modalità selettiva è approssimata. La versione di Defiant è una copia MLX 8 bit ricavata dal GGUF locale, solo testo. Il modello originale di Ollama rimane invariato.

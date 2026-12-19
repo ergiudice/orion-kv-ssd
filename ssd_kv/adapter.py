@@ -103,13 +103,19 @@ class Session:
             y = self.step(ids[start:start+p], readout=start+p >= last)
         return y
 
-    def step(self, ids, *, decode=False, readout=True, pipelined=False, native_logits=False):
+    def step(self, ids, *, decode=False, readout=True, pipelined=False, native_logits=False,
+             draft_memory=None, capture=None):
         """Use pipelined for multi-token exact passes, native_logits for ULP checks."""
         if self.closed:
             raise RuntimeError("Sessione chiusa")
         n = len(ids)
         if decode and n != 1:
             raise ValueError("Decode accetta un solo token")
+        if draft_memory is not None and (not decode or capture is not None
+                                         or draft_memory.cache is not self.cache):
+            raise ValueError("Bozza RAM valida solo in decode nella sessione di origine")
+        if capture is not None and (self.cache.fraction != 1 or capture.cache is not self.cache):
+            raise ValueError("La bozza RAM richiede una verifica completa nella stessa sessione")
         self.cache.check_step(n)
         pos = self.cache.positions[0]
         if min(ids) < 0 or max(ids) >= self.model.args.vocab_size:
@@ -117,7 +123,7 @@ class Session:
         try:
             if pipelined and (decode or self.cache.fraction != 1):
                 raise ValueError("Pipeline multi-token solo per passaggi exact")
-            pipeline = self.pipeline if decode or pipelined else None
+            pipeline = self.pipeline if (decode or pipelined) and draft_memory is None else None
             if pipeline:
                 pipeline.predict(0)
             hidden = self.model.model.embed_tokens(mx.array([ids]))
@@ -143,28 +149,33 @@ class Session:
                 guess = (self._next_query(number, hidden, pos)
                          if pipeline and decode and self.predictive and self.cache.fraction != 1 else None)
                 mx.eval(q, k, v, *([guess] if guess is not None else []))
-                selected = self.cache.selected(i, query=q if decode else None)
-                if guess is not None and i + 1 < len(self.cache.positions):
-                    # InfiniGen: residual streams change little between layers,
-                    # so the next layer's query on this layer's input predicts
-                    # its pages. Only reads follow the guess, never attention.
-                    pipeline.hint(i + 1, self.cache.selected(i + 1, query=guess, record=False))
-                hot = pos - self.cache.cold_count(pos) * self.cache.page
-                tokens = hot + n + len(selected) * self.cache.page
-                # Allow space for imports, decompression and concatenation.
-                needed = 3 * tokens * (self.cache.store.page_bytes // self.cache.page)
-                # The retained pages share the workspace with fused attention.
-                available = self.workspace - (self.pipeline.budget + self.pipeline.lookahead_bytes
-                                              if self.pipeline else 0)
-                fast = needed <= available
-                pages = (pipeline.blocks(i, selected, fast) if pipeline else
-                         self.cache.blocks(i, pages=selected, lazy=fast))
-                if fast:
-                    out = fused(q, k, v, pages, a.scale)
-                    self.fused_calls += 1
+                if draft_memory is not None:
+                    out = draft_memory.attend(i, q, k, v, a.scale)
                 else:
-                    out = exact(q, k, v, pages, a.scale, self.cache.queued)
-                    self.stream_calls += 1
+                    selected = self.cache.selected(i, query=q if decode else None)
+                    if guess is not None and i + 1 < len(self.cache.positions):
+                        # InfiniGen: residual streams change little between layers,
+                        # so the next layer's query on this layer's input predicts
+                        # its pages. Only reads follow the guess, never attention.
+                        pipeline.hint(i + 1, self.cache.selected(i + 1, query=guess, record=False))
+                    hot = pos - self.cache.cold_count(pos) * self.cache.page
+                    tokens = hot + n + len(selected) * self.cache.page
+                    # Allow space for imports, decompression and concatenation.
+                    needed = 3 * tokens * (self.cache.store.page_bytes // self.cache.page)
+                    # The retained pages share the workspace with fused attention.
+                    available = self.workspace - (self.pipeline.budget + self.pipeline.lookahead_bytes
+                                                  if self.pipeline else 0)
+                    fast = needed <= available
+                    pages = (pipeline.blocks(i, selected, fast) if pipeline else
+                             self.cache.blocks(i, pages=selected, lazy=fast))
+                    if capture is not None:
+                        pages = capture.capture(i, q, a.scale, pages, fused=fast)
+                    if fast:
+                        out = fused(q, k, v, pages, a.scale)
+                        self.fused_calls += 1
+                    else:
+                        out = exact(q, k, v, pages, a.scale, self.cache.queued)
+                        self.stream_calls += 1
                 self.cache.append(i, np.asarray(k), np.asarray(v))
                 i += 1
                 out = out.transpose(1, 0, 2).reshape(1, n, -1)

@@ -1,6 +1,9 @@
 .refs/
 .models/
 .venv/
+# Local model and interpreter links in isolated worktrees
+/.models
+/.venv
 .uv-cache/
 .pytest_cache/
 __pycache__/

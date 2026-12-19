@@ -12,11 +12,14 @@ from .store import PageStore
 class PagedKV:
     def __init__(self, layers, heads, dim, page_tokens, ram_bytes, disk_bytes,
                  context, directory=None, nocache=True, prefetch=False, fraction=1.0, ssd_bits=16,
-                 fine=False, read_depth=4):
+                 fine=False, read_depth=4, ram_draft=False):
         if read_depth < 1:
             raise ValueError("Profondità di lettura non valida")
         if fraction is not None and not 0 < fraction <= 1:
             raise ValueError('Frazione richiesta fuori da (0, 1]')
+        if ram_draft and fraction != 1:
+            raise ValueError("La bozza RAM sostituisce l'indice selettivo")
+        self.ram_draft = ram_draft
         self.fraction = fraction
         if min(context, page_tokens, layers, heads, dim) < 1:
             raise ValueError("Dimensioni non valide")
@@ -31,7 +34,9 @@ class PagedKV:
             row = layers * self.store.page_bytes
             pages = (context+self.page-1)//self.page
             capacity = min(pages-1, disk_bytes//(layers*self.store.record_bytes))
-            self.index_bytes = capacity*layers*heads*dim*4 if fraction != 1 else 0
+            index_size = capacity*layers*heads*dim*4
+            self.index_bytes = index_size if fraction != 1 else 0
+            self.draft_budget = 0
             # Queued records plus the current one, MLX import and incoming FP16
             # chunk. Read window and queued attention pages may only use RAM
             # that no hot slot can use; otherwise they shrink.
@@ -41,8 +46,15 @@ class PagedKV:
                 if self.store.codec:
                     # The encoded page, its FP16 input and GPU quantization outputs.
                     reserve += 2 * self.store.page_bytes
-                return reserve, min((ram_bytes - reserve - self.index_bytes) // row, pages)
-            slots = plan(1, 0)[1]
+                return reserve, min((ram_bytes - reserve - self.index_bytes - self.draft_budget) // row, pages)
+            minimum, slots = plan(1, 0)
+            if ram_draft and slots < pages:
+                # Spend at most the space a selective index would have used.
+                # Preserve a hot row and the minimum staging area even when
+                # that full index would no longer fit at this context length.
+                self.draft_budget = max(0, min(index_size, ram_bytes // 2,
+                                               ram_bytes - minimum - row))
+                slots = plan(1, 0)[1]
             self.queued = 2
             while self.queued and plan(1, self.queued)[1] < slots:
                 self.queued -= 1
