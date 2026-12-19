@@ -4,6 +4,12 @@ Questo progetto viene sviluppato in parallelo da **Codex** e da **Claude Code**.
 Codex legge questo file direttamente; Claude Code lo legge tramite `CLAUDE.md`.
 Tieni qui solo ciò che serve a entrambi.
 
+## Obiettivo di progetto concordato con l’utente
+
+Rendere utilizzabili in locale modelli e contesti che non entrerebbero nella VRAM o memoria unificata disponibile, sfruttando lo spazio su SSD. A parità di memoria disponibile deve crescere ciò che si può fare. La KV completa e, dove supportato, i pesi e gli esperti restano accessibili su SSD. La memoria veloce serve alla parte attiva e a strutture compatte con un limite esplicito.
+
+Per ogni innovazione indicare quale limite sposta, cosa risiede su SSD, quanto resta in memoria e come si comporta quando lo spazio finisce. Distinguere il budget KV dal picco del processo, dal workspace e dallo swap. Valutare fedeltà, latenza iniziale, fluidità della risposta e traffico SSD su un uso concreto. Le misure servono a scegliere lo sviluppo. Un guadagno ottenuto semplicemente concedendo più memoria non dimostra progressi verso l’obiettivo.
+
 ## Progetto
 
 KV cache attiva su SSD per inferenza MLX su Mac Apple Silicon (M4, 24 GiB).
