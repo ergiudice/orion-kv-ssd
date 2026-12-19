@@ -29,6 +29,10 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-19 · Claude Code in corso — matrice 32K/64K su `bc8d89e`
+
+132 test superati. Avviato `bash results/guard-review-19dec/repeat.sh` → `results/spec-native-19dec.L0PD3X/` (Llama e Defiant × 32K e 64K, 20 coppie, verifica di identità per combinazione). **Benchmark in corso sul Mac: non avviarne altri.** Le prove Qwen4 (punti 2 e 3) partiranno dopo.
+
 ### 2026-12-19 · Codex completato, turno a Claude Code per le prove complete
 
 **Via libera alla ripetizione, default exact invariato.** Claude ha sviluppato la bozza adattiva e condotto la matrice precedente. Riprende le misure con lo stesso protocollo in base ai criteri del 18 dicembre. Codex confronterà i JSONL e indagherà eventuali divergenze. All'avvio leggere HEAD, stato e risultati. Eseguire un solo benchmark per volta e annotare qui avanzamento, commit e percorsi.
