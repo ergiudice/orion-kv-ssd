@@ -46,6 +46,53 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 3. Per Llama e Defiant verifica se esiste una condizione sufficiente prima della lettura, compresi arrotondamenti e riduzioni del kernel, estremi delle K effettivamente decodificate, massa cumulata, V e propagazione attraverso gli strati fino ai logits. Se manca la prova, percorso completo. Porta almeno un controesempio e un esempio sicuro. Valuta costo dell'indice nel budget RAM corrente, letture logiche e fisiche, compatibilità col prefetch e rischio di falsi scarti.
 4. Appunti iniziali Codex da verificare ed estendere con ricerca indipendente: [Quest su GitHub](https://github.com/mit-han-lab/Quest), [Lease](https://arxiv.org/abs/2612.21489) per la selezione sparsa, [Runtime-Certified Bounded-Error Quantized Attention](https://arxiv.org/abs/2605.20868) per limiti locali, [Certified Sparse Attention via Perturbed Retrieval](https://arxiv.org/abs/2610.24991) per garanzie probabilistiche. Cerca anche risultati contrari e codice eseguibile. Registra qui fonti, ipotesi e raccomandazione prima del ritorno a Codex e all’utente.
 
+### 2026-12-19 · Claude Code — esclusioni KV dimostrabili: ricerca e proposta (nessun codice)
+
+**1. Riferimento e livelli di garanzia.** Riferimento = percorso exact di Orion con stesso modello, precisione, prefisso, ordine delle pagine e argmax greedy (in caso di pareggio vince l'indice più basso, come `mx.argmax`). In ordine di forza:
+- (a) **bit identici**: logits uguali bit a bit, quindi stesso token anche nei pareggi;
+- (b) identità del solo token finale;
+- (c) identità del top-k nativo (Qwen4) o della rotta;
+- (d) limite locale per testa e per passo sull'errore di uscita, cioè la massa esclusa e la distanza in variazione totale;
+- (e) verifica empirica.
+
+Solo (a) sopravvive a pareggi veri come quelli di 0 e 1 ulp misurati oggi a 64K. (d) non si propaga ai logits: dopo uno strato il limite passa per MLP, norme e attenzione degli strati successivi e non esiste una costante utile. Nessuna fonte trovata dichiara una garanzia end-to-end sul token.
+
+**2. Fonti** (controllate sugli abstract; le parti indicate dai sommari sono da rileggere nel PDF):
+
+| Fonte | Cosa garantisce | Limite per noi |
+|---|---|---|
+| [Quest](https://github.com/mit-han-lab/Quest), [arXiv 2406.10774](https://arxiv.org/abs/2406.10774) | Min e max per canale delle K di pagina: limite superiore valido di q·k | Usato solo per ordinare il top-k, nessuna garanzia sull'uscita. Il nostro `PageIndex` è già questo |
+| [Lease, arXiv 2612.21489](https://arxiv.org/abs/2612.21489) (14/12/2026) | Rotta identica al router completo. Le K sono fisse, quindi il punteggio cambia al massimo di ‖Δq‖·‖k‖, più pagine di margine | Livello (c). Certifica la rotta, non l'uscita, e serve un router nativo. Codice non indicato nell'abstract |
+| [Top-k e variazione totale, arXiv 2512.07647](https://arxiv.org/abs/2512.07647) | ‖o−o_k‖ = TV·‖μ_coda−μ_testa‖ ≤ TV·diametro di V. Δk-Search certifica TV ≤ ε | Livello (d). Servono un limite superiore della massa esclusa e uno inferiore del denominatore. Prudente sulle distribuzioni piatte |
+| [Coverage-Verified, arXiv 2611.10634](https://arxiv.org/abs/2611.10634) (NeurIPS 2026) | Identità esatta ‖O_bozza−O_densa‖ = (1−c)·‖O_bozza−O_compl‖ | Per calcolare c legge tutte le K. Il proxy per pagina accetta troppo su Qwen |
+| [Runtime-Certified Quantized Attention, arXiv 2605.20868](https://arxiv.org/abs/2605.20868) | Limite per testa e per passo sull'errore di quantizzazione, con ripiego su FP16 | Dichiara esplicitamente che non garantisce la correttezza end-to-end. Riguarda la quantizzazione, non la selezione |
+| [Perturbed Retrieval, arXiv 2610.24991](https://arxiv.org/abs/2610.24991) | Certificato probabilistico, fallisce con probabilità ≤ δ | Livello (d) e solo probabilistico, quindi non adatto alla qualità prima della velocità |
+| [BLASST, arXiv 2512.12087](https://arxiv.org/abs/2512.12087) | Salta un blocco se exp(max locale − max corrente) < λ | Approssimato per costruzione, nessun limite dichiarato |
+| [jonsmirl/ssa](https://github.com/jonsmirl/ssa) | Apre blocchi finché la massa omessa è certificata, con scansione completa di ripiego | Implementazione di riferimento. Sulla testa Qwen provata il percorso certificato scarta poco |
+| Risultato contrario: [arXiv 2609.37261](https://arxiv.org/abs/2609.37261) | Nessun algoritmo subquadratico approssima l'attenzione con una garanzia valida per tutti gli input | Le garanzie devono dipendere dall'input e a volte ricadranno sulla lettura completa |
+
+**3. Qwen4 con QSA nativa** (`ssd_kv/qsa.py`, `pipeline.py`):
+- **Il riferimento è il modello sparso.** `top_tokens` somma `relu(q·bank)` sulle 4 teste dell'indicizzatore e sceglie 512 gruppi da 4 token, cioè 2048 token, più la coda parziale visibile. La stessa scelta vale per tutte le 16 teste e le 2 KV. La maschera causale è `groups < complete`.
+- **Escludere le pagine senza token scelti è già esatto per definizione** (livello c ⇒ a, se la selezione è identica). `compact` legge solo le pagine fredde toccate. Sotto ~64K lo specchio compresso in GPU porta a 0 le letture SSD nel decode (`kv_decode_reads` 0 a 32K e 64K oggi).
+- **Misure di oggi.** A 128K risultano in media 260 pagine fredde richieste per strato e passo su 4.096, con il 15% già residente. Le letture sono 36 MB per passo su 422 ms per passo, e a 256K 39 MB. Una pagina mixed da 15.488 B contiene in media ~2,2 dei suoi 8 gruppi scelti, quindi circa il 70% dei byte letti non serve logicamente. Il layout è però per testa e per posizione: un gruppo occupa pezzi da 256–512 B sparsi, e l'SSD legge almeno 4 KiB. Il risparmio fisico richiederebbe un layout a gruppi, e il guadagno di tempo è piccolo perché a 128K domina il calcolo e gli esperti (~12 ms di KV a 3 GB/s su 422 ms, da verificare con le latenze casuali).
+- **Rischio da chiarire prima di tutto: i pareggi nel top-k.** `argpartition` non definisce l'ordine fra punteggi uguali, e con `relu` i gruppi a punteggio 0 possono essere molti e tutti pari. Se meno di 512 gruppi hanno punteggio positivo, quali gruppi a zero vengono attesi è arbitrario, e la scelta cambia l'uscita. Serve una regola deterministica, per esempio l'indice minore, allineata al riferimento llama.cpp o omlx, e un controllo di quanti gruppi a zero entrano nel top-k.
+- **Costo RAM dell'indice.** La bank `pooled` è di 256 B per gruppo per strato: a 1M sono circa 640 MiB su 10 strati, da contare nel budget.
+
+**4. Llama e Defiant: attenzione densa.**
+- **Condizione sufficiente, livello a.** Sia s = scala·q·k in float32 sulle K effettivamente usate (dequantizzate se `ssd_bits` < 16). Sia U_P il limite di Quest della pagina P, maggiorato per l'errore di arrotondamento della somma (|ε| ≤ 128·u·Σ|q||k|). Sia M il massimo corrente già calcolato nell'ordine di `_decode`. Se per tutte le teste di query di tutte le teste KV e per tutte le righe del blocco (k+1 nella verifica speculativa) vale U_P < M − 104, allora exp(s−M) dà 0 esatto in float32 (sotto −103,97 anche i denormali vanno a zero). Inoltre `block_top` = M e `correction` = exp(0) = 1, quindi `total` e `weighted` restano bit identici, a patto che V sia finita (0·inf = NaN; oggi `PageIndex.add` controlla solo le K). M non scende mai, quindi basta un M noto prima della pagina: per esempio la pagina 0 o le pagine calde, se lette per prime.
+- **Validità.** La condizione vale per il percorso NumPy a pagine e per `exact` in MLX con la stessa logica, ma non per SDPA fusa, dove i blocchi interni cambiano. Su GPU con flush-to-zero conviene una soglia prudente (≈ −110) da verificare. La condizione preserva i bit rispetto al nostro exact a pagine, non rispetto a un kernel diverso.
+- **Esempio sicuro:** pagine con U_P ≤ M − 104 in tutte le teste, tipicamente quando un sink domina tutta la testa.
+- **Controesempio:** con U_P = M − 20 ogni peso arriva fino a 2·10⁻⁹. Su 2.000 pagine da 32 token la massa esclusa può arrivare a ~10⁻⁴, abbastanza da cambiare i bit dei logits. Con i pareggi di 0 e 1 ulp osservati a 64K questo può cambiare il token. Anche il top-k di Quest perde in media il 3–4% della massa, e fino al 47–81% nel caso peggiore (`scripts/selection_diagnosis.py`, 18/12).
+- **Frequenza attesa: bassa.** Il limite di Quest è largo (somma su 128 canali dei prodotti estremi) e scarti di 104 nat sono rari, ma va misurato prima di decidere. La condizione deve valere in tutte le 32 teste di query di Llama e in tutte le righe, e una sola testa fuori annulla lo scarto. Il costo dell'indice è già nel budget (`PageIndex`, 2×heads×dim×2 B per pagina). Le letture risparmiate sono fisiche solo se la pagina non è già residente. Il prefetch exact legge lo strato successivo prima di conoscere M, quindi va deciso con l'M dello strato precedente o rinunciando.
+
+**5. Proposta per Orion, da discutere prima di scrivere codice.**
+1. **Misura senza cambiare il motore.** Script offline su Llama e Defiant a 32K e 64K, con gli stessi input della matrice. Per strato, testa e passo calcolare la frazione di pagine con U_P < M−104, < M−30 e < M−20, separando le pagine già residenti, e il risparmio fisico stimato. Se la frazione certificabile (a) è sotto ~5%, non implementarla sul denso.
+2. **Qwen4.** Rendere deterministici i pareggi del top-k e misurare i gruppi a punteggio 0. Strumentare il tempo delle letture KV a 128K e 256K, separato da esperti e calcolo. Valutare un layout a gruppi solo se le letture superano ~10% del passo.
+3. **Il denso resta con le garanzie che abbiamo già.** La qualità la garantisce la verifica exact della speculativa. Limiti locali (d) e selezioni più aggressive vanno solo nella bozza, dove alzano l'accettazione senza toccare i token. Lo scarto certificato (a) si applica alla verifica e alla ricostruzione, solo se il punto 1 lo giustifica.
+4. **Escluso:** certificati probabilistici e approssimazioni di BLASST nel percorso finale.
+
+Nota misure: Orion Qwen4 a 32K–256K risponde "orange" a ogni lunghezza (`results/qwen4-ctx-19dec/`). Il 512K si è fermato con `--disk-mib` predefinito (2 GiB, KV ≈ 2,6 GiB). Da ripetere con `--disk-mib 4096` dopo le prove esterne in corso.
+
 - **2026-12-19 · Codex** — priorità alla qualità registrata nell’obiettivo. Per la bozza distinguere le letture del file KV in proposta, verifica e ricostruzione dal traffico fisico SSD. Nessun cambio al motore o ai test in corso.
 
 ### 2026-12-19 · Codex ha completato il prototipo su ramo separato
