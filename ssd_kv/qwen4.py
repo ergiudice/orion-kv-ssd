@@ -28,15 +28,34 @@ def ngrams(tokens, meta):
     return hashes % meta['ple.head_vocab_sizes'] + meta['ple.head_offsets']
 
 
-def mix(x, w, branch):
-    normalized = norm(x, w(branch+"_norm").reshape(4, 2048)).reshape(-1, 8192)
-    last = branch == 'output_hc'
-    proj = normalized @ w(branch+("_down" if last else "_down_inject")).T
-    gate = mx.sigmoid(nn.silu(proj[:, :256] * .25) @ w(branch+"_up").T)
+# mx.compile fuses only the element-wise chains; every op keeps its dtype, and
+# matmuls run as before. Outputs are bit-identical to the uncompiled code
+# (results/experts-19dec/compile_check.py, compile_mix.py, e2e check).
+def _mix(x, scale, down, up, last):
+    normalized = norm(x, scale).reshape(-1, 8192)
+    proj = normalized @ down.T
+    gate = mx.sigmoid(nn.silu(proj[:, :256] * .25) @ up.T)
     merged = (gate * normalized).reshape(-1, 4, 2048).mean(1)
     if last:
         return merged
     return merged, 2 * mx.sigmoid(proj[:, 256:] * .25)[..., None]
+
+
+_mix_compiled = {last: mx.compile(partial(_mix, last=last)) for last in (False, True)}
+
+
+def mix(x, w, branch):
+    last = branch == 'output_hc'
+    return _mix_compiled[last](x, w(branch+"_norm").reshape(4, 2048),
+                               w(branch+("_down" if last else "_down_inject")), w(branch+"_up"))
+
+
+def _conv(joined, kernel, n, dilation):
+    return nn.silu(sum(joined[j*dilation:j*dilation+n] * kernel[:, j].astype(joined.dtype)
+                       for j in range(4)))
+
+
+_conv_compiled = {}
 
 
 def conv(x, kernel, history=None, dilation=1):
@@ -44,9 +63,10 @@ def conv(x, kernel, history=None, dilation=1):
     if history is None:
         history = mx.zeros((keep, x.shape[-1]), dtype=x.dtype)
     joined = mx.concatenate([history, x])
-    result = sum(joined[j*dilation:j*dilation+len(x)] * kernel[:, j].astype(x.dtype)
-                 for j in range(4))
-    return nn.silu(result), mx.contiguous(joined[-keep:])
+    key = (len(x), dilation)
+    if key not in _conv_compiled:
+        _conv_compiled[key] = mx.compile(partial(_conv, n=len(x), dilation=dilation))
+    return _conv_compiled[key](joined, kernel), mx.contiguous(joined[-keep:])
 
 
 def delta(x, w, prev, *, project=None):

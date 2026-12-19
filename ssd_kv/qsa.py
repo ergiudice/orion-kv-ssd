@@ -27,8 +27,12 @@ def _top_groups(scores, take):
     # Equal entries counted from the right: keep the `need` most recent.
     rank = mx.cumsum(equal[:, ::-1].astype(mx.int32), axis=-1)[:, ::-1]
     chosen = above | (equal & (rank <= need))
-    order = mx.argpartition(-chosen.astype(mx.int32), take-1, axis=-1)[:, :take]
-    return mx.sort(order.astype(mx.int32), axis=-1)
+    # Exactly `take` chosen per row: write each chosen index at its rank,
+    # which is already the ascending order (faster than argpartition + sort).
+    slot = mx.where(chosen, mx.cumsum(chosen.astype(mx.int32), axis=-1) - 1, take)
+    index = mx.broadcast_to(mx.arange(scores.shape[-1], dtype=mx.int32), scores.shape)
+    out = mx.put_along_axis(mx.zeros((scores.shape[0], take + 1), mx.int32), slot, index, axis=-1)
+    return out[:, :take]
 
 
 def top_tokens(query, bank, offset, budget=2048):
@@ -51,29 +55,39 @@ def top_tokens(query, bank, offset, budget=2048):
 # of from a gathered copy. Same simdgroup layout, operation order and final
 # reduction, so the output is bit-identical to SDPA on the gathered keys
 # (results/qsa-attend-19dec), without the copy of 64 x 2051 keys per chunk.
+# Each threadgroup serves two query heads of one KV head: every key is loaded
+# once for both and each head runs the same sequence of operations (20%
+# faster; four heads spill registers).
 _INDEXED_SOURCE = """
     constexpr int D = 256;
+    constexpr int G = GROUP;
     constexpr int qk_per_thread = D / BD;
     constexpr int v_per_thread = D / BD;
     typedef float U;
-    thread U qr[qk_per_thread];
+    thread U qr[G][qk_per_thread];
     thread U k[qk_per_thread];
-    thread U o[v_per_thread];
+    thread U v[v_per_thread];
+    thread U o[G][v_per_thread];
+    thread U max_score[G];
+    thread U sum_exp_score[G];
     threadgroup U outputs[BN * BD];
     threadgroup U max_scores[BN];
     threadgroup U sum_exp_scores[BN];
 
-    const int heads = 16, gqa = 8, kvh = 2;
-    const int bh = threadgroup_position_in_grid.x;
-    const int b = bh / heads, h = bh % heads, g = h / gqa;
+    const int heads = 16, kvh = 2;
+    const int bg = threadgroup_position_in_grid.x;
+    const int groups = heads / G;
+    const int b = bg / groups, hg = bg % groups, g = (hg * G) / 8;
     const int simd_gid = simdgroup_index_in_threadgroup;
     const int simd_lid = thread_index_in_simdgroup;
     const int N = ids_shape[1];
-    const device half* qp = q + bh * D + simd_lid * qk_per_thread;
-    for (int i = 0; i < qk_per_thread; i++) qr[i] = static_cast<U>(scale[0]) * qp[i];
-    for (int i = 0; i < v_per_thread; i++) o[i] = 0;
-    U max_score = -metal::numeric_limits<U>::max();
-    U sum_exp_score = 0;
+    for (int h = 0; h < G; h++) {
+        const device half* qp = q + (b * heads + hg * G + h) * D + simd_lid * qk_per_thread;
+        for (int i = 0; i < qk_per_thread; i++) qr[h][i] = static_cast<U>(scale[0]) * qp[i];
+        for (int i = 0; i < v_per_thread; i++) o[h][i] = 0;
+        max_score[h] = -metal::numeric_limits<U>::max();
+        sum_exp_score[h] = 0;
+    }
     const device int* row = ids + b * N;
     for (int i = simd_gid; i < N; i += BN) {
         int tok = row[i];
@@ -81,36 +95,43 @@ _INDEXED_SOURCE = """
             const device half* kp = keys + (tok * kvh + g) * D + simd_lid * qk_per_thread;
             const device half* vp = values + (tok * kvh + g) * D + simd_lid * v_per_thread;
             for (int j = 0; j < qk_per_thread; j++) k[j] = kp[j];
-            U score = 0;
-            for (int j = 0; j < qk_per_thread; j++) score += qr[j] * k[j];
-            score = simd_sum(score);
-            U new_max = max(max_score, score);
-            U factor = fast::exp(max_score - new_max);
-            U exp_score = fast::exp(score - new_max);
-            max_score = new_max;
-            sum_exp_score = sum_exp_score * factor + exp_score;
-            for (int j = 0; j < v_per_thread; j++) o[j] = o[j] * factor + exp_score * vp[j];
+            for (int j = 0; j < v_per_thread; j++) v[j] = vp[j];
+            for (int h = 0; h < G; h++) {
+                U score = 0;
+                for (int j = 0; j < qk_per_thread; j++) score += qr[h][j] * k[j];
+                score = simd_sum(score);
+                U new_max = max(max_score[h], score);
+                U factor = fast::exp(max_score[h] - new_max);
+                U exp_score = fast::exp(score - new_max);
+                max_score[h] = new_max;
+                sum_exp_score[h] = sum_exp_score[h] * factor + exp_score;
+                for (int j = 0; j < v_per_thread; j++) o[h][j] = o[h][j] * factor + exp_score * v[j];
+            }
         }
     }
-    if (simd_lid == 0) {
-        max_scores[simd_gid] = max_score;
-        sum_exp_scores[simd_gid] = sum_exp_score;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    max_score = max_scores[simd_lid];
-    U new_max = simd_max(max_score);
-    U factor = fast::exp(max_score - new_max);
-    sum_exp_score = simd_sum(sum_exp_scores[simd_lid] * factor);
-    for (int i = 0; i < v_per_thread; i++) {
-        outputs[simd_lid * BD + simd_gid] = o[i];
+    for (int h = 0; h < G; h++) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        o[i] = simd_sum(outputs[simd_gid * BD + simd_lid] * factor);
-        o[i] = sum_exp_score == 0 ? o[i] : (o[i] / sum_exp_score);
+        if (simd_lid == 0) {
+            max_scores[simd_gid] = max_score[h];
+            sum_exp_scores[simd_gid] = sum_exp_score[h];
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (simd_lid == 0) {
-        device half* op = out + bh * D + simd_gid * v_per_thread;
-        for (int i = 0; i < v_per_thread; i++) op[i] = static_cast<half>(o[i]);
+        U m = max_scores[simd_lid];
+        U new_max = simd_max(m);
+        U factor = fast::exp(m - new_max);
+        U total = simd_sum(sum_exp_scores[simd_lid] * factor);
+        U res[v_per_thread];
+        for (int i = 0; i < v_per_thread; i++) {
+            outputs[simd_lid * BD + simd_gid] = o[h][i];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            res[i] = simd_sum(outputs[simd_gid * BD + simd_lid] * factor);
+            res[i] = total == 0 ? res[i] : (res[i] / total);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (simd_lid == 0) {
+            device half* op = out + (b * heads + hg * G + h) * D + simd_gid * v_per_thread;
+            for (int i = 0; i < v_per_thread; i++) op[i] = static_cast<half>(res[i]);
+        }
     }
 """
 _indexed = None
@@ -121,11 +142,11 @@ def _indexed_attend(q, k, v, indices):
     if _indexed is None:
         _indexed = mx.fast.metal_kernel(
             name="qsa_indexed_sdpa_vector", input_names=["q", "keys", "values", "ids", "scale"],
-            output_names=["out"], header="constant constexpr int BN = 32;\nconstant constexpr int BD = 32;\n",
+            output_names=["out"], header="constant constexpr int BN = 32;\nconstant constexpr int BD = 32;\nconstant constexpr int GROUP = 2;\n",
             source=_INDEXED_SOURCE)
     return _indexed(inputs=[mx.contiguous(q), mx.contiguous(k), mx.contiguous(v),
                             mx.contiguous(indices.astype(mx.int32)), mx.array([1/16], dtype=mx.float32)],
-                    grid=(q.shape[0] * 16 * 1024, 1, 1), threadgroup=(1024, 1, 1),
+                    grid=(q.shape[0] * 8 * 1024, 1, 1), threadgroup=(1024, 1, 1),
                     output_shapes=[q.shape], output_dtypes=[q.dtype])[0]
 
 
