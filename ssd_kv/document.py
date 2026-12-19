@@ -41,9 +41,11 @@ def main():
     if qwen:
         from .qwen4_run import Qwen4, Tokenizer, find_local
         tok = Tokenizer.from_file(".models/qwen-tokenizer/tokenizer.json")
-        prefix = tok.encode(text, add_special_tokens=False).ids
+        # Chat template of chat_template.jinja, thinking off, as for the other models.
+        prefix = tok.encode("<|im_start|>user\n"+text, add_special_tokens=False).ids
         def encode(t):
-            return tok.encode(t, add_special_tokens=False).ids
+            return tok.encode(t+"<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+                              add_special_tokens=False).ids
         stop = (248044, 248046)
         model_path = find_local()
         session = Qwen4(model_path, len(prefix)+args.suffix, memory_gib=args.memory_gib)
@@ -105,9 +107,12 @@ def main():
                 out.append(token)
                 if i+1 < args.tokens:
                     y = s.forward([token]) if qwen else s.step([token], decode=True)
+            total = time.perf_counter()-t
             print(tok.decode(out), flush=True)
             print(json.dumps(dict(reused=len(prefix), suffix=len(suffix), first_s=first,
-                                  output_tokens=len(out))), file=sys.stderr)
+                                  output_tokens=len(out), total_s=total,
+                                  decode_tok_s=(len(out)-1)/(total-first) if len(out) > 1 else None)),
+                  file=sys.stderr)
 
 
 if __name__ == "__main__":

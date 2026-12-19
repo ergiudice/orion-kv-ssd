@@ -37,6 +37,32 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-19 · Claude Code completato — prove reali a 32K (scrittura e codice)
+
+Richiesta dell'utente: un compito di scrittura e uno di codice per modello, a 32K. Locale in `results/real-32k-19dec/` (`run.sh`, `doc.txt`, `questions.txt`, risposte `*.txt`, log `*.log`, test generati in `tests_gen/`).
+
+**Impostazione:**
+- Documento: sorgenti e docs di Orion, circa 32K token. Finisce con "Riassumi in una frase cosa fa questo codice.", quindi Qwen4 e Defiant aprono con una frase di riassunto.
+- Due domande indipendenti sullo stesso prefisso con `ssd_kv.document` (exact, greedy, 400 token): un articolo divulgativo di circa 200 parole e un file pytest per `budget.prefill_tile`, eseguito sul codice vero.
+- `document.py` ora applica il template chat a Qwen4 (thinking spento) e riporta `total_s` e `decode_tok_s`.
+
+| | lettura documento | prima parola, domanda 1 / 2 | decode, scrittura / codice | picco |
+|---|---:|---:|---:|---:|
+| Qwen4 35B (`--memory-gib 12`) | 171,7 s | 10,6 / 15,1 s | 11,5 / 6,2 tok/s | 12,4 GB |
+| Defiant 9B | 174,4 s | 0,7 / 0,7 s | 4,1 / 4,1 tok/s | 12,3 GB |
+| Llama 8B | 210,9 s | 1,7 / 1,8 s | 1,65 / 1,58 tok/s | 5,5 GB |
+
+**Qualità:**
+- **Scrittura.** Qwen4 è la più chiara e precisa (pagine, compressione 4/8/16 bit, lettura selettiva), ma contiene un token cinese spurio ("puoi对话are"). Defiant è buona e scorrevole, con qualche esagerazione ("istantaneamente"). Llama è ripetitiva e sbaglia il soggetto ("Orion è un modello di linguaggio").
+- **Codice** (test eseguiti):
+  - Qwen4: 1 test passato su 3. Ignora il parametro `limit`, ma il codice è pulito. L'ultimo test è troncato a 400 token.
+  - Defiant: 0 su 1 completo, con test vaghi, troncato.
+  - Llama: 0 su 3, usa male le fixture di pytest.
+
+**Note di velocità:**
+- Sul testo reale Qwen4 legge il documento in 171,7 s, contro 122 s sul prompt sintetico ZETA. Ogni nuova domanda costa 10–15 s. Probabilmente gli esperti: il testo vario attiva più esperti da leggere dall'SSD. È il prossimo lavoro.
+- Llama in exact decodifica a 1,6 tok/s a 30K. La speculativa opt-in lo porta a circa 2–3×.
+
 ### 2026-12-19 · Claude Code completato — attenzione QSA di Qwen4 senza copia (leva 2), bit identica
 
 L'utente ha chiesto di procedere con l'attenzione di Qwen4 mantenendo la risposta identica al riferimento. Dati e script in `results/qsa-attend-19dec/` (`bench.py`, `kernel.py`, `check.py`, `e2e.py`, `e2e-*.npz`).
