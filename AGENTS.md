@@ -29,6 +29,15 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-19 · Claude Code in corso — varianti della guardia
+
+Richiesta dell'utente: provare le idee sulla guardia e scegliere la migliore o una loro combinazione. Nuovo parametro `Speculator(history=64)`, con default invariato; in `stats` si aggiungono `guard_s` e `guard_margins`. Nuovo `scripts/guard_sweep.py`, che misura per ogni token l'exact con il margine top-2 e poi le varianti sullo stesso input. Le prove girano in sequenza in `results/guard-sweep-19dec/`:
+- A: Defiant 16K, it-how/it-summary, 25% fisso e 10% adattivo;
+- B: Llama 32K, code-explain, code-locate e facts-list;
+- C: Defiant 64K, code-locate.
+
+L'idea 3 (ricostruire dall'ultima guardia o pagina) è già nel codice di `95cbe37`: l'ancora si azzera a ogni guardia e a ogni confine di pagina.
+
 ### 2026-12-18 · Criteri per le assegnazioni attuali
 
 Codex usa GPT-6.3 Astra (High in questa sessione). I commit di Claude Code `2837061` e `b723e97` indicano Claude Opus 5.5. Dati consultati il 18 dicembre, nell'ordine Astra / Opus.

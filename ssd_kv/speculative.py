@@ -12,7 +12,7 @@ class Speculator:
     """width: maximum draft length. adaptive=True picks 0..width per cycle from
     measured acceptance and timings. Zero means a single full step."""
 
-    def __init__(self, session, draft=None, width=4, adaptive=True, margin=0.05):
+    def __init__(self, session, draft=None, width=4, adaptive=True, margin=0.05, history=64):
         cache = session.cache
         if cache.index is None:
             raise ValueError("La bozza selettiva richiede una sessione con indice (fraction != 1)")
@@ -22,7 +22,10 @@ class Speculator:
             raise ValueError("Quota bozza fuori da (0, 1]")
         if not 0 <= margin < float("inf"):
             raise ValueError("Margine di verifica non valido")
+        if history < 0:
+            raise ValueError("Storia della guardia non valida")
         self.margin = margin
+        self.history = history   # max fixed tokens rebuilt by a near-tie guard
         self.s = session
         self.draft = draft          # fraction for drafting: None = auto
         self.width = width
@@ -32,7 +35,8 @@ class Speculator:
         self.rate, self.t_draft, self.t_verify, self.t_plain = 0.8, None, None, None
         self.probe = 0
         self.stats = dict(cycles=0, drafted=0, accepted=0, plain=0,
-                          draft_s=0.0, verify_s=0.0, replay=0, guarded=0, guard_prefix_steps=0)
+                          draft_s=0.0, verify_s=0.0, replay=0, guarded=0, guard_prefix_steps=0,
+                          guard_s=0.0, guard_margins=[])
 
     def _states(self):
         return {i: list(c.cache) for i, c in self.s.recurrent.items()}
@@ -105,7 +109,11 @@ class Speculator:
         if not self.margin:
             return False
         pair = mx.topk(scores, 2, axis=-1)
-        return mx.any(mx.abs(pair[..., 0]-pair[..., 1]) < self.margin).item()
+        gap = mx.min(mx.abs(pair[..., 0]-pair[..., 1])).item()
+        if gap < self.margin:
+            self.stats["guard_margins"].append(round(gap, 5))
+            return True
+        return False
 
     def _verify(self, pos, states, token, drafts, anchor, history):
         inputs = [token, *drafts]
@@ -131,6 +139,7 @@ class Speculator:
             # Earlier batched steps can perturb the state entering this cycle.
             # Rebuild a bounded prefix within the same page using fixed tokens.
             # No previous output is retracted or emitted again.
+            tick = time.perf_counter()
             self.stats["guarded"] += 1
             self.stats["guard_prefix_steps"] += len(history)
             self._rewind(*anchor)
@@ -140,6 +149,7 @@ class Speculator:
                 following = mx.argmax(self._exact([current], decode=True)).item()
                 if accepted == len(drafts) or following != drafts[accepted]:
                     break
+            self.stats["guard_s"] += time.perf_counter()-tick
         return accepted, following, close
 
     def iter_tokens(self, logits, limit, stops=()):
@@ -160,7 +170,7 @@ class Speculator:
             width = (self._choose(room) if room and pos % cache.page
                      and cache.cold_count(pos) else 0)
             # Never rewind through an eviction or keep an unbounded replay log.
-            if pos % cache.page == 0 or len(history) >= 64:
+            if pos % cache.page == 0 or len(history) >= self.history:
                 anchor, history = None, []
             if not width:
                 if anchor is not None:
