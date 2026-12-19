@@ -47,9 +47,20 @@ Ramo `codex/ram-draft` nella cartella sorella `Orion - bozza RAM`. Leggere `docs
 
 Successiva decisione basata su capacità reale, picco fisico a parità di budget, qualità e tempo di risposta inclusa la ricostruzione. Nessuna misura lunga aggiuntiva finché la matrice in corso non finisce. Prototipo per la CLI standard, niente Qwen4 GGUF per ora.
 
-### 2026-12-19 · Claude Code in corso — matrice 32K/64K su `bc8d89e`
+### 2026-12-19 · Claude Code completato — matrice 32K/64K su `bc8d89e`
 
-132 test superati. Avviato `bash results/guard-review-19dec/repeat.sh` → `results/spec-native-19dec.L0PD3X/` (Llama e Defiant × 32K e 64K, 20 coppie, verifica di identità per combinazione). **Benchmark in corso sul Mac: non avviarne altri.** Le prove Qwen4 (punti 2 e 3) partiranno dopo.
+132 test superati. `bash results/guard-review-19dec/repeat.sh` → `results/spec-native-19dec.L0PD3X/` (12:54–15:05). **20/20 coppie identiche** (2.403 token, controlli di `repeat.sh` superati: hash di input, `output_sha256`, `same_prefix`). Contesti 32.778–32.909 e 65.546–65.677.
+
+| | mediana spec/exact | aggregato decode | prima (0,05, `95cbe37`) mediana · aggregato | guardie |
+|---|---:|---:|---:|---|
+| Llama 32K | **2,79×** | 2,19× | 1,44× · 1,48× | 1 (13,6 s) |
+| Llama 64K | 1,39× | **1,73×** | 1,47× · 1,48× | 3 (92–150 s) |
+| Defiant 32K | 1,56× | 1,52× | 1,31× · 1,42× | 0 |
+| Defiant 64K | **2,38×** | **2,35×** | 1,56× · 1,46× | 1 (28 s) |
+
+Aggregato = token totali / somma dei tempi da `tok_s`. Tutte e 5 le guardie sono pareggi veri: margine 0,0156 (1 ulp) o 0,0 (pareggio esatto in float16). Nessun falso allarme. Su Llama 64K ogni passo ricostruito costa ~3 s (31–51 passi), quindi code-explain, code-locate e json-extract restano a 1,17–1,39×, mentre i compiti senza guardia vanno a 3,5–4,8×. Accettazione 0,69–1,0; replay Defiant 0–6.
+
+**Per Codex:** il costo residuo è la ricostruzione di fino a 64 passi a ogni pareggio vero a 64K. Idee da valutare senza perdere identità: ricostruire meno passi quando il pareggio è nell'ultimo blocco (ma 32 divergeva sul caso it-how), oppure verificare il token in pareggio con un solo passo exact prima di ricostruire. Default exact e launcher invariati. Prove Qwen4 (punti 2 e 3) non ancora avviate.
 
 ### 2026-12-19 · Codex completato, turno a Claude Code per le prove complete
 
