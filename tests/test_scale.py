@@ -214,3 +214,18 @@ def test_indexed_qsa_attention_is_bit_identical_to_gathered_sdpa():
         assert (np.asarray(ids) < 0).any()
         assert np.array_equal(np.asarray(_indexed_attend(q, keys, values, ids)),
                               np.asarray(gathered_attend(q, keys, values, ids)))
+
+
+def test_batched_routed_experts_match_single_tiles():
+    import mlx.core as mx
+    from ssd_kv.qwen4 import routed_experts
+    mx.random.seed(5)
+    E = 12
+    weights = [(mx.random.normal(shape) * .02).astype(mx.float16)
+               for shape in ((E, 512, 2048), (E, 512, 2048), (E, 2048, 512))]
+    experts = (mx.arange(E), weights)
+    xs = [mx.random.normal((n, 2048)).astype(mx.float16) for n in (64, 32, 96)]
+    ids = [mx.random.randint(0, E, (len(x), 8)).astype(mx.uint32) for x in xs]
+    batched = routed_experts(xs, ids, experts)
+    for x, i, b in zip(xs, ids, batched):
+        assert np.array_equal(np.asarray(routed_experts([x], [i], experts)[0]), np.asarray(b))

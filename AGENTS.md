@@ -37,6 +37,26 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-19 · Claude Code completato — esperti Qwen4 in prefill, bit identici
+
+Richiesta dell'utente: accelerare gli esperti. Dati in `results/experts-19dec/` (`profile.py`, `batch_check.py`, `load_split.py`, `e2e.py`, `e2e-*.npz`).
+
+**Diagnosi su testo reale a 8K** (52,8 s): esperti calcolati 12,9 s, letti 10,5 s, `delta` 8,0 s, attenzione 7,3 s, router 2,2 s. Su testo vario ogni strato attiva 247–256 esperti su 256. Il calcolo è limitato dalla memoria: ogni tile da 512 token rilegge 1,6 GB di pesi espansi in FP16. La lettura per strato costa circa 0,15 s di SSD (3,5 GB/s) più circa 0,13 s di espansione.
+
+**Modifiche (stessa aritmetica):**
+- `qwen4.routed_experts` calcola gli esperti instradati per gruppi di tile fino a `EXPERT_BATCH` = 8192 token, così ogni esperto viene letto una sola volta per gruppo.
+- `gather_mm` dà gli stessi bit per riga qualunque sia il gruppo: verificato con 2, 4 e 16 tile e con il nuovo test `test_batched_routed_experts_match_single_tiles`.
+- Esperto condiviso, router e somma pesata restano per tile, perché le GEMM dense possono cambiare bit con M. Probabilmente per questo il raggruppamento provato da Codex aveva cambiato un argmax.
+- `Weights.warm_experts(i)` legge in anticipo, su un thread, i tensori esperti dello strato i+1 nella page cache del sistema, mentre lo strato i calcola. Solo in prefill e per prompt di almeno 1.024 token. I byte letti vengono scartati: nessun cambiamento in MLX.
+
+**Esito** (logits identici bit a bit su prefill più 16 passi, `--memory-gib 12`, testo reale con domanda "Riassumi in una frase"):
+- 8K: 52,5 → 47,0 s con il raggruppamento, poi **43,5 s** con la lettura anticipata. SHA `a6f206513bbd3e0f`.
+- 32K: con la lettura anticipata attiva in entrambi, per tile 168,5 s → raggruppato **149,7 s**. SHA `d0c03250b79090ac`.
+- Rispetto alla prova reale (171,7 s) la prima parola a 32K scende a circa 150 s.
+- 138 test superati.
+
+**Profilo residuo a 32K** (150,9 s): attenzione QSA 35,9 s, esperti 32,1 s (circa 2× il limite di calcolo), `delta` 31,4 s, router 8,5 s, lettura esperti 5,5 s. Il resto, circa 37 s, è hyper-connection, PLE e sincronizzazioni. Tile da 512 token: tile più grandi aiuterebbero le GEMM dense, ma cambiano i bit.
+
 ### 2026-12-19 · Claude Code completato — prove reali a 32K (scrittura e codice)
 
 Richiesta dell'utente: un compito di scrittura e uno di codice per modello, a 32K. Locale in `results/real-32k-19dec/` (`run.sh`, `doc.txt`, `questions.txt`, risposte `*.txt`, log `*.log`, test generati in `tests_gen/`).

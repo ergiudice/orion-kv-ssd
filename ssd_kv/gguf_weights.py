@@ -21,6 +21,10 @@ class Weights:
                          int(t.n_bytes)) for t in reader.tensors}
         self.file = Path(path).open("rb", buffering=0)
         self.readers = ThreadPoolExecutor(max_workers=4)
+        # One background reader that warms the page cache with the next
+        # layer's experts during prefill. Bytes are discarded; nothing in MLX.
+        self.warmer = ThreadPoolExecutor(max_workers=1)
+        self.warming = None
         self.bytes = Counter()
         self.calls = Counter()
         self.pack_dense = False
@@ -31,11 +35,25 @@ class Weights:
 
     def close(self):
         self.readers.shutdown(wait=True, cancel_futures=True)
+        self.warmer.shutdown(wait=True, cancel_futures=True)
         self.resident.clear()
         self.pending.clear()
         self.compressed.clear()
         self.resident_bytes = 0
         self.file.close()
+
+    def warm_experts(self, number):
+        """Read layer `number`'s expert tensors ahead into the page cache."""
+        keys = [f"blk.{number}.ffn_{part}_exps" for part in ("gate", "up", "down")]
+        if self.warming is not None and not self.warming.done():
+            return
+        spans = [self.tensors[k][2:4] for k in keys if k in self.tensors]
+        def run():
+            fd = self.file.fileno()
+            for offset, length in spans:
+                for at in range(offset, offset+length, 8 << 20):
+                    os.pread(fd, min(8 << 20, offset+length-at), at)
+        self.warming = self.warmer.submit(run)
 
     def _read(self, key, at, size, category):
         data = os.pread(self.file.fileno(), size, at)

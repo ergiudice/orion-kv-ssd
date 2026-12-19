@@ -77,10 +77,20 @@ def route(x, w):
     return ids, prob
 
 
-def feed_forward(x, w, choices, experts):
-    ids, prob = choices
+# About 1 GiB of transient rows and activations per batch.
+EXPERT_BATCH = 8192
+
+
+def routed_experts(xs, ids_list, experts):
+    """Routed expert outputs, (n, 8, 2048) per tile, for several tiles at once.
+
+    Each expert's weights are read once for the whole batch instead of once
+    per tile. gather_mm gives every row the same bits whatever the batch
+    (results/experts-19dec/batch_check.py and e2e check), unlike the dense
+    shared-expert and router GEMMs, which stay per tile."""
     mapping, (gate, up, down) = experts
-    ids = mapping[ids].reshape(-1)
+    x = xs[0] if len(xs) == 1 else mx.concatenate(xs)
+    ids = mapping[ids_list[0] if len(ids_list) == 1 else mx.concatenate(ids_list)].reshape(-1)
     order = mx.argsort(ids)
     idx = ids[order]
     rows = x[order//8, None, :]
@@ -90,6 +100,14 @@ def feed_forward(x, w, choices, experts):
 
     routed = project(nn.silu(project(rows, gate)) * project(rows, up), down)
     routed = routed[mx.argsort(order)].reshape(-1, 8, 2048)
+    bounds = np.cumsum([0] + [len(t) for t in xs])
+    return [routed[a:b] for a, b in zip(bounds[:-1], bounds[1:])]
+
+
+def feed_forward(x, w, choices, experts, routed=None):
+    ids, prob = choices
+    if routed is None:
+        routed = routed_experts([x], [ids], experts)[0]
     routed = mx.sum(routed * prob[:, :, None], axis=1)
     return finish_ffn(x, w, routed)
 
@@ -234,10 +252,21 @@ class Qwen4:
             retain = {e:[] for e in selected}
         self.expert_counts.append(len(ids))
         experts = self.weights.experts(i, ids, retain)
-        for j, (x, inject, choices) in enumerate(routed):
-            y = feed_forward(x, w, choices, experts)
-            tiles[j] = tiles[j] + inject * y[:, None, :]
-            mx.eval(tiles[j])
+        # Batches of tiles up to EXPERT_BATCH tokens share one pass over the experts.
+        start = 0
+        while start < len(routed):
+            end, size = start, 0
+            while end < len(routed) and (end == start or size + len(routed[end][0]) <= EXPERT_BATCH):
+                size += len(routed[end][0])
+                end += 1
+            group = routed[start:end]
+            outs = routed_experts([r[0] for r in group], [r[2][0] for r in group], experts)
+            for j, (x, inject, choices), out in zip(range(start, end), group, outs):
+                y = feed_forward(x, w, choices, experts, out)
+                tiles[j] = tiles[j] + inject * y[:, None, :]
+                mx.eval(tiles[j])
+            del outs
+            start = end
         if retain:
             del experts
             for e in sorted(retain,key=self.bank.frequencies[i].get):
@@ -270,6 +299,9 @@ class Qwen4:
                 if decode and self.bank:
                     tiles[0] = self.decode_layer(i,tiles[0],hashes[0])
                 else:
+                    if not decode and i+1 < 40 and len(tokens) >= 1024:
+                        # Long prompts use nearly all 256 experts of every layer.
+                        self.weights.warm_experts(i+1)
                     self.layer(i, tiles, hashes, decode)
                 if self.bank and not decode:
                     self.weights.finish_dense()
