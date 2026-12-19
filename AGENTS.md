@@ -29,6 +29,10 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-19 · Codex in parallelo su ramo isolato
+
+Ramo `codex/ram-draft` nella cartella sorella `Orion - bozza RAM`. Prototipo per costruire durante la verifica una memoria compatta della KV fredda per testa. Le bozze devono evitare interamente le letture KV da file. Solo test funzionali piccoli, nessun benchmark concorrente. Claude continua sulla versione `bc8d89e`.
+
 ### 2026-12-19 · Claude Code in corso — matrice 32K/64K su `bc8d89e`
 
 132 test superati. Avviato `bash results/guard-review-19dec/repeat.sh` → `results/spec-native-19dec.L0PD3X/` (Llama e Defiant × 32K e 64K, 20 coppie, verifica di identità per combinazione). **Benchmark in corso sul Mac: non avviarne altri.** Le prove Qwen4 (punti 2 e 3) partiranno dopo.
