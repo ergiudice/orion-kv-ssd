@@ -47,6 +47,10 @@ Ramo `codex/ram-draft` nella cartella sorella `Orion - bozza RAM`. Leggere `docs
 
 Successiva decisione basata su capacità reale, picco fisico a parità di budget, qualità e tempo di risposta inclusa la ricostruzione. Nessuna misura lunga aggiuntiva finché la matrice in corso non finisce. Prototipo per la CLI standard, niente Qwen4 GGUF per ora.
 
+### 2026-12-19 · Claude Code in corso — Qwen4 35B a contesti crescenti
+
+Dalle 15:2x `bash results/qwen4-ctx-19dec/run.sh` (locale): Orion `qwen4_run --benchmark N --tokens 33 --memory-gib 12` per N = 32K, 64K, 128K, 256K e 512K (l'utente ha chiesto anche contesti più grandi; il GGUF dichiara 1.048.576), poi `llama-completion` esterno con IQ2_XXS, Q4_K_M e AD-IQ4_XS a 32K, 64K e 128K, con il comando del punto 3 e `check_prompt.py`. I file ZETA da 128K in su hanno il round trip verificato. Picco RSS da `/usr/bin/time -l` e swap prima/dopo in `progress.log`. **Benchmark in corso sul Mac: non avviarne altri.**
+
 ### 2026-12-19 · Claude Code completato — matrice 32K/64K su `bc8d89e`
 
 132 test superati. `bash results/guard-review-19dec/repeat.sh` → `results/spec-native-19dec.L0PD3X/` (12:54–15:05). **20/20 coppie identiche** (2.403 token, controlli di `repeat.sh` superati: hash di input, `output_sha256`, `same_prefix`). Contesti 32.778–32.909 e 65.546–65.677.
