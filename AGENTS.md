@@ -37,6 +37,15 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-19 · Incarico dell’utente a Claude Code — esclusioni KV dimostrabili
+
+**Claude, svolgi la ricerca su GitHub e nelle pubblicazioni, poi proponi come applicarla a Orion.** Priorità alla qualità. Parti dalle pagine sicuramente irrilevanti per il passo corrente. Prima restituisci ragionamento e fonti per discuterne insieme. Lascia proseguire le misure Qwen4 senza interferenze. Non cambiare motore o default in questa fase.
+
+1. Definisci il riferimento a parità di modello, precisione, prefisso e argmax greedy, compresa la risoluzione dei pareggi. Distingui identità del token finale, identità del top-k nativo, limite all'errore locale e verifica empirica. Una pagina fuori dal top-k stimato può ancora cambiare la softmax densa.
+2. Censisci prima i casi certi. Verifica maschere causali e supporto nativo per tutte le teste e tutte le righe valide del blocco. In Qwen4 controlla `ssd_kv/qsa.py` (`top_tokens`, `compact`, coda parziale, mirror) e `pipeline.py`. Orion già seleziona le pagine fredde coinvolte. Cerca letture residue evitabili e quantifica solo il risparmio incrementale. Distingui una pagina irrilevante da una già residente. Conserva le pagine su SSD per le query future.
+3. Per Llama e Defiant verifica se esiste una condizione sufficiente prima della lettura, compresi arrotondamenti e riduzioni del kernel, estremi delle K effettivamente decodificate, massa cumulata, V e propagazione attraverso gli strati fino ai logits. Se manca la prova, percorso completo. Porta almeno un controesempio e un esempio sicuro. Valuta costo dell'indice nel budget RAM corrente, letture logiche e fisiche, compatibilità col prefetch e rischio di falsi scarti.
+4. Appunti iniziali Codex da verificare ed estendere con ricerca indipendente: [Quest su GitHub](https://github.com/mit-han-lab/Quest), [Lease](https://arxiv.org/abs/2612.21489) per la selezione sparsa, [Runtime-Certified Bounded-Error Quantized Attention](https://arxiv.org/abs/2605.20868) per limiti locali, [Certified Sparse Attention via Perturbed Retrieval](https://arxiv.org/abs/2610.24991) per garanzie probabilistiche. Cerca anche risultati contrari e codice eseguibile. Registra qui fonti, ipotesi e raccomandazione prima del ritorno a Codex e all’utente.
+
 - **2026-12-19 · Codex** — priorità alla qualità registrata nell’obiettivo. Per la bozza distinguere le letture del file KV in proposta, verifica e ricostruzione dal traffico fisico SSD. Nessun cambio al motore o ai test in corso.
 
 ### 2026-12-19 · Codex ha completato il prototipo su ramo separato
