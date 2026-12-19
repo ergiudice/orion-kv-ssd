@@ -37,6 +37,40 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-19 · Claude Code completato — punti 1, 2, 3, 6, 7, 8 della lista dell'utente
+
+**6. Budget KV automatico.**
+- `--ram-mib auto` è ora il valore predefinito (`PagedKV(ram_bytes="auto")`): due pagine recenti per strato più la finestra di lettura e la coda. Il valore è deterministico e non dipende dalla RAM libera, perché con `--ssd-bits` compressi il numero di pagine in RAM cambia l'uscita.
+- Llama 8B ora parte senza opzioni.
+- Nuovo attributo `PagedKV.ram_bytes`.
+
+**7. Documento salvato predefinito.**
+- `ssd_kv.document` ha `--persist` attivo per impostazione predefinita; `--no-persist` lo disattiva.
+- Nuovo `persistence.prune`: la cartella ha un tetto di 24 GiB (`CACHE_LIMIT`). Dopo ogni nuova copia elimina i `.kv` usati meno di recente, mai quello appena scritto. Una riapertura aggiorna la data d'uso.
+- README e `docs/persistenza.md` aggiornati.
+
+**1 e 2. Qwen4 in prefill, tutto bit identico.**
+- Logits del testo reale a 32K uguali a SHA `d0c03250b79090ac`. Prima parola 149,7 → **139,7 s** (171,7 s nella prova reale di partenza).
+- Strati lineari (`delta`): per tile da 512 token 9,8 ms su 14,8 sono due GEMM già a 3,3–3,6 TFLOPS. Lì non c'è margine senza cambiare i bit.
+- `conv` e `mix` sono ora compilati con `mx.compile`: fonde solo le catene elemento per elemento e ogni operazione mantiene il proprio dtype. Bit identici (`results/experts-19dec/compile_*.py`). `conv` 2,4 → 0,9 ms, `mix` 3,1 → 2,7 ms.
+- Attenzione QSA: il kernel indicizzato serve due teste di query per threadgroup. Ogni chiave viene letta una volta per entrambe, con la stessa sequenza di operazioni per testa: 4,3 → 3,5 ms per blocco. Con quattro teste i registri vanno in spill e si scende a 10,9 ms.
+- `_top_groups` scrive ogni indice scelto alla sua posizione di rango (`put_along_axis`) invece di `argpartition` più `sort`: stesso insieme e stesso ordine, pareggi compresi (`results/qsa-attend-19dec/topk_check.py`). 2,5 → 1,7 ms.
+
+**3. Defiant e Llama.**
+- Llama 32K: circa 730 TFLOP con l'attenzione, quindi circa 180 s di limite contro 211 s misurati.
+- Defiant: circa 165 s di limite contro 171 s misurati.
+- Il margine del 3–15% richiederebbe kernel diversi, che cambiano i bit. Non perseguito.
+
+**8. Adattatore MoE generico.**
+- Nuovo `ssd_kv/moe.py`. `stream_experts(model, path, budget, cast)` sostituisce ogni `SwitchGLU` di MLX-LM (Qwen3-MoE, Qwen3.5-MoE, Mixtral, OLMoE…) con `StreamedSwitchGLU`.
+- Gli stack di esperti restano nei safetensors su SSD. `ExpertStore` legge con `pread` solo gli esperti instradati, attraverso una cache LRU con budget in byte, poi esegue `gather_mm`/`gather_qmm` del modulo sullo stack compatto, con indici rimappati in modo monotono.
+- Uscite bit identiche al modello tutto in memoria (`tests/test_moe.py`): quantizzato e non, budget 0 e grande, Session con e senza workspace.
+- `load_local` accetta `qwen3_moe`: budget esperti predefinito pari a metà di ciò che resta libero dopo 4 GiB, `expert_bytes=None` per tutto in RAM.
+- `Session` gestisce `q_norm`/`k_norm` senza gate (Qwen3) e `model.head_dim`. Il workspace automatico sottrae la parte della cache esperti non ancora usata.
+- **Non provato su un modello reale:** in locale non c'è un MoE in formato MLX (Muse-Glimmer ha solo il template). Serve un download, per esempio Qwen3-30B-A3B 4 bit MLX di circa 17 GB, da chiedere all'utente.
+
+147 test superati.
+
 ### 2026-12-19 · Claude Code completato — esperti Qwen4 in prefill, bit identici
 
 Richiesta dell'utente: accelerare gli esperti. Dati in `results/experts-19dec/` (`profile.py`, `batch_check.py`, `load_split.py`, `e2e.py`, `e2e-*.npz`).

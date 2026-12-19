@@ -10,7 +10,7 @@ from .accelerated import fused, layer_prefill
 from .attention import exact
 from .budget import auto_disk as auto_disk_bytes, auto_workspace
 from .cache import PagedKV
-from .model import full_layers, logits, validate
+from .model import full_layers, head_dim, logits, validate
 from .pipeline import DecodePipeline
 
 
@@ -56,7 +56,7 @@ class Session:
             if not 0 < context_limit <= context:
                 raise ValueError("Limite di contesto fuori finestra")
             context = context_limit
-        self.cache = PagedKV(len(layers), model.args.num_key_value_heads, a.head_dim,
+        self.cache = PagedKV(len(layers), model.args.num_key_value_heads, head_dim(model),
                              context=context, **options)
         store = self.cache.store
         hidden_bytes = 2 * model.args.hidden_size
@@ -69,8 +69,13 @@ class Session:
                 self.cache.close()
                 raise
         if self.auto_workspace:
+            import psutil
+            # RAM the streamed-expert cache may still claim is not free for the workspace.
+            experts = getattr(model, "expert_store", None)
+            pending = experts.budget - experts.cached if experts is not None else 0
             workspace_bytes, spill = auto_workspace(
-                context, store.page_bytes // self.cache.page, hidden_bytes, reuse=reuse_bytes)
+                context, store.page_bytes // self.cache.page, hidden_bytes, reuse=reuse_bytes,
+                available=max(0, psutil.virtual_memory().available - pending))
             self.workspace = workspace_bytes
             self.spill_hidden = spill_hidden or spill
             if reuse_bytes > workspace_bytes // 2:
@@ -171,6 +176,8 @@ class Session:
                 if self.recurrent:
                     q, gate = mx.split(q, 2, axis=-1)
                     q, k = a.q_norm(q), a.k_norm(k)
+                elif hasattr(a, "q_norm"):  # Qwen3: per-head RMSNorm, no gate
+                    q, k = a.q_norm(q), a.k_norm(k)
                 q = a.rope(q.transpose(0, 2, 1, 3), offset=pos)[0]
                 k = a.rope(k.transpose(0, 2, 1, 3), offset=pos)[0]
                 guess = (self._next_query(number, hidden, pos)
@@ -232,6 +239,8 @@ class Session:
         q = b.q_proj(x).reshape(1, hidden.shape[1], self.model.args.num_attention_heads, -1)
         if self.recurrent:
             q = b.q_norm(mx.split(q, 2, axis=-1)[0])
+        elif hasattr(b, "q_norm"):
+            q = b.q_norm(q)
         return b.rope(q.transpose(0, 2, 1, 3), offset=pos)[0]
 
     def close(self):

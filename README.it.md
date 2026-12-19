@@ -57,7 +57,7 @@ Per ogni lunghezza, tutti e cinque gli argmax di exact coincidono con la baselin
 
 | Opzione | Default | Significato |
 |---|---:|---|
-| `--model` | .models/smol | Cartella locale Llama full attention oppure copia testuale di Defiant prodotta dal convertitore. |
+| `--model` | .models/smol | Cartella locale Llama full attention, Qwen3-MoE in formato MLX (gli esperti restano sull'SSD, `ssd_kv/moe.py`) oppure copia testuale di Defiant prodotta dal convertitore. |
 | `--ram-mib` | auto | Limite per pool, riserva di trasferimento e indice. `auto` vale due pagine recenti per strato più la riserva: è fisso per modello e pagina, non dipende dalla RAM libera, perché con `--ssd-bits` compressi il numero di pagine in RAM cambia il risultato. |
 | `--adaptive` | spento | Sceglie tra il 25%, il 50% e il 100% a ogni passo per strato. Incompatibile con `--fraction`. |
 | `--fraction` | 1 | Quota delle pagine su file per ogni passo di decode, maggiore di 0 e fino a 1. |
