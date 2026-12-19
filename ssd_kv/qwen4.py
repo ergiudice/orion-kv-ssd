@@ -103,7 +103,7 @@ def finish_ffn(x, w, routed):
 
 class Qwen4:
     def __init__(self, path, context, *, page=32, bits="mixed", scratch=512,
-                 reuse=32, ram=8, disk=2048, progress=None, memory_gib=0, predictive=True):
+                 reuse=32, ram=8, disk="auto", progress=None, memory_gib=0, predictive=True):
         self.weights = Weights(path)
         self.cache = None
         self.progress = progress
@@ -142,9 +142,16 @@ class Qwen4:
         if not 0 < context <= self.meta['context_length'] or min(scratch, page) < 1 or reuse < 0:
             raise ValueError("Contesto o budget non valido")
         self.scratch = scratch*MiB
-        cache = PagedKV(10, 2, 256, page, ram*MiB, disk*MiB, context,
-                             prefetch=True, ssd_bits=bits)
+        cache = PagedKV(10, 2, 256, page, ram*MiB, 1 << 62 if disk == "auto" else disk*MiB,
+                        context, prefetch=True, ssd_bits=bits)
         try:
+            if disk == "auto":
+                # The KV file sized to the context, refused if the SSD lacks room.
+                import shutil
+                import tempfile
+                from .budget import auto_disk
+                cache.store.limit = auto_disk(context, cache.page, 10, cache.store.record_bytes, 0,
+                                              free=shutil.disk_usage(tempfile.gettempdir()).free)
             self.pipeline = DecodePipeline(cache, reuse*MiB, False)
         except BaseException:
             cache.close()

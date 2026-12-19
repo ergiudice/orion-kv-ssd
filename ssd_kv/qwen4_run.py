@@ -89,7 +89,8 @@ def main():
     parser.add_argument("--scratch-mib", type=int, default=512)
     parser.add_argument("--reuse-mib", type=int, default=32)
     parser.add_argument("--ram-mib", type=int, default=8)
-    parser.add_argument("--disk-mib", type=int, default=2048)
+    parser.add_argument("--disk-mib", type=lambda v: v if v == "auto" else int(v), default="auto",
+                        help="limite del file KV, auto = quanto serve al contesto se c'è spazio")
     parser.add_argument("--memory-gib", type=int, default=0,
                         help="Budget indicativo del processo in GiB, 8–64. Zero per la baseline")
     parser.add_argument("--no-expert-prefetch", action="store_true")

@@ -1,10 +1,14 @@
 """Independent session, no mutation or global monkey-patching of MLX-LM."""
+import shutil
+import tempfile
+
 import mlx.core as mx
 import numpy as np
 from mlx_lm.models.cache import ArraysCache
 
 from .accelerated import fused, layer_prefill
 from .attention import exact
+from .budget import auto_disk as auto_disk_bytes, auto_workspace
 from .cache import PagedKV
 from .model import full_layers, logits, validate
 from .pipeline import DecodePipeline
@@ -14,11 +18,18 @@ class Session:
     def __init__(self, model, context_limit=None, workspace_bytes=0,
                  reuse_bytes=0, lookahead=False, scratch_bytes=0, spill_hidden=False,
                  predictive=None, **options):
+        """workspace_bytes="auto" takes it from free RAM, disk_bytes="auto"
+        sizes the KV file to the context (see budget.auto_workspace)."""
         validate(model)
-        if workspace_bytes < 0:
-            raise ValueError("Spazio temporaneo negativo")
-        if not 0 <= reuse_bytes <= workspace_bytes // 2:
-            raise ValueError("Il riuso non può superare metà dello spazio temporaneo")
+        self.auto_workspace = workspace_bytes == "auto"
+        auto_disk = options.get("disk_bytes") == "auto"
+        if auto_disk:
+            options["disk_bytes"] = 1 << 62
+        if not self.auto_workspace:
+            if workspace_bytes < 0:
+                raise ValueError("Spazio temporaneo negativo")
+            if not 0 <= reuse_bytes <= workspace_bytes // 2:
+                raise ValueError("Il riuso non può superare metà dello spazio temporaneo")
         if lookahead:
             options["prefetch"] = True
         if scratch_bytes < 0:
@@ -47,6 +58,23 @@ class Session:
             context = context_limit
         self.cache = PagedKV(len(layers), model.args.num_key_value_heads, a.head_dim,
                              context=context, **options)
+        store = self.cache.store
+        hidden_bytes = 2 * model.args.hidden_size
+        if auto_disk:
+            try:
+                free = shutil.disk_usage(self.directory or tempfile.gettempdir()).free
+                store.limit = auto_disk_bytes(context, self.cache.page, store.layers,
+                                              store.record_bytes, hidden_bytes, free=free)
+            except BaseException:
+                self.cache.close()
+                raise
+        if self.auto_workspace:
+            workspace_bytes, spill = auto_workspace(
+                context, store.page_bytes // self.cache.page, hidden_bytes, reuse=reuse_bytes)
+            self.workspace = workspace_bytes
+            self.spill_hidden = spill_hidden or spill
+            if reuse_bytes > workspace_bytes // 2:
+                reuse_bytes = workspace_bytes // 2
         # A quarter of the free workspace holds the next layer's prefetched pages.
         ahead = (workspace_bytes - reuse_bytes) // 4 if lookahead else 0
         self.pipeline = (DecodePipeline(self.cache, reuse_bytes, lookahead, ahead)
@@ -60,6 +88,29 @@ class Session:
     def layer_first(self):
         return self.layer_first_tokens > 0
 
+    def prefill_plan(self, last):
+        """(layer-first tokens, hidden spill, tile) for a prefill of `last`
+        tokens from the current position. The plan, not the budgets, decides
+        the arithmetic, so persistent prefixes key on it."""
+        p = self.cache.page
+        # Persistent hidden tiles plus one full FP16 KV layer. Kernel and MLP
+        # temporaries for one tile are outside this explicit workspace.
+        width = self.cache.store.page_bytes // p + 2 * self.model.args.hidden_size
+        limit = self.workspace // width
+        initial = last if last <= limit else limit // p * p
+        if self.cache.positions[0]:
+            return 0, False, self.tile
+        if self.spill_hidden and initial < last:
+            # One full layer plus room for tile input, output and transfer.
+            store = self.cache.store
+            hidden = 2 * self.model.args.hidden_size
+            room = self.workspace - last * (width - hidden)
+            kv_file = self.cache.cold_count(last) * store.record_bytes * store.layers
+            tile = min(self.tile, room // (3 * hidden))
+            if tile >= p and kv_file + last * hidden <= store.limit:
+                return last, True, tile // p * p
+        return initial, False, self.tile
+
     def prefill(self, ids):
         """Read out the vocabulary only once, after the last prompt chunk."""
         if self.closed:
@@ -68,25 +119,7 @@ class Session:
             raise ValueError("Prefisso vuoto")
         last = len(ids)
         p = self.cache.page
-        # Persistent hidden tiles plus one full FP16 KV layer. Kernel and MLP
-        # temporaries for one tile are outside this explicit workspace.
-        width = self.cache.store.page_bytes // p + 2 * self.model.args.hidden_size
-        limit = self.workspace // width
-        initial = last if last <= limit else limit // p * p
-        spill = False
-        if self.cache.positions[0]:
-            initial = 0
-        elif self.spill_hidden and initial < last:
-            # One full layer plus room for tile input, output and transfer.
-            store = self.cache.store
-            hidden = 2 * self.model.args.hidden_size
-            room = self.workspace - last * (width - hidden)
-            kv_file = self.cache.cold_count(last) * store.record_bytes * store.layers
-            tile = min(self.tile, room // (3 * hidden))
-            if tile >= p and kv_file + last * hidden <= store.limit:
-                self.tile = tile // p * p
-                spill = True
-                initial = last
+        initial, spill, self.tile = self.prefill_plan(last)
         if initial:
             self.cache.check_step(last, initial=True)
             if min(ids) < 0 or max(ids) >= self.model.args.vocab_size:

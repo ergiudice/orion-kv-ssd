@@ -7,6 +7,7 @@ import time
 
 import mlx.core as mx
 
+from .__main__ import _bytes, mib
 from .adapter import Session
 from .model import load_local
 from .prefix import SharedPrefix
@@ -18,7 +19,8 @@ def main():
     parser.add_argument("--model", choices=("smol", "llama8", "defiant", "qwen4"), default="smol")
     parser.add_argument("--tokens", type=int, default=32)
     parser.add_argument("--suffix", type=int, default=512, help="spazio per domanda e risposta")
-    parser.add_argument("--workspace-mib", type=int, default=256)
+    parser.add_argument("--workspace-mib", type=mib, default="auto",
+                        help="auto = dalla RAM libera, SSD solo se non basta")
     parser.add_argument("--memory-gib", type=int, default=8, help="budget Qwen4")
     parser.add_argument("--persist", action="store_true", help="riusa il documento tra sessioni")
     parser.add_argument("--cache-dir", type=Path, help="directory privata, implica --persist")
@@ -26,7 +28,7 @@ def main():
     args = parser.parse_args()
     if args.persist or args.refresh:
         args.cache_dir = args.cache_dir or Path.home() / "Library/Caches/Orion/prefixes"
-    if not 0 < args.tokens < args.suffix or args.workspace_mib < 0:
+    if not 0 < args.tokens < args.suffix or args.workspace_mib != "auto" and args.workspace_mib < 0:
         parser.error("Budget di generazione o workspace non valido")
     try:
         text = args.document.read_text(encoding="utf-8").rstrip()
@@ -65,8 +67,8 @@ def main():
         stop = tok.eos_token_ids
         page, ram = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32)}[args.model]
         session = Session(model, context_limit=len(prefix)+args.suffix,
-                          page_tokens=page, ram_bytes=ram<<20, disk_bytes=12<<30,
-                          workspace_bytes=args.workspace_mib<<20, lookahead=True,
+                          page_tokens=page, ram_bytes=ram<<20, disk_bytes="auto",
+                          workspace_bytes=_bytes(args.workspace_mib), lookahead=True,
                           spill_hidden=True)
     with session as s:
         t = time.perf_counter()

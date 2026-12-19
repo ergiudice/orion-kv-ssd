@@ -19,3 +19,33 @@ def prefill_tile(limit, hidden, *, available=None, streams=1, ceiling=1024):
     if tokens < 1:
         raise BufferError("Spazio temporaneo insufficiente per un token")
     return 1 << floor(log2(tokens))
+
+
+GIB = 1 << 30
+
+
+def auto_workspace(context, kv_token_bytes, hidden_bytes, *, reuse=0, available=None):
+    """Workspace from free RAM: enough for layer-first prefill and fused decode
+    of the whole context, if it fits. Returns (bytes, spill_hidden).
+
+    Keeps a quarter of free memory (at least 1.5 GiB) for MLX temporaries,
+    the tile scratch of prefill_tile and the rest of the system. When one
+    full layer does not fit, hidden tiles go to the SSD instead of re-reading
+    the KV file once per page; below that the stream path remains.
+    """
+    if available is None:
+        available = psutil.virtual_memory().available
+    layer = context * (kv_token_bytes + hidden_bytes)
+    need = max(layer, 3 * context * kv_token_bytes, 2 * reuse)
+    room = max(0, available - max(GIB * 3 // 2, available // 4))
+    workspace = min(need, room)
+    return workspace, workspace < layer
+
+
+def auto_disk(context, page, layers, record_bytes, hidden_bytes, *, free):
+    """SSD space for the whole KV file plus hidden spill, checked against free space."""
+    need = (context + page - 1) // page * layers * record_bytes + context * hidden_bytes
+    if need > max(0, free - 2 * GIB):
+        raise ValueError(f"Spazio SSD insufficiente: servono {need/GIB:.1f} GiB "
+                         f"più 2 GiB di margine, liberi {free/GIB:.1f} GiB")
+    return need

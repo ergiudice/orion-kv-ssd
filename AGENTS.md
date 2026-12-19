@@ -37,6 +37,41 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-19 · Claude Code completato — RAM e SSD automatici (leva 1)
+
+L'utente ha approvato la leva 1: usare automaticamente la RAM libera e l'SSD solo quando serve. Ha chiesto un metodo valido per tutti i modelli, non per uno solo. Dati e script in `results/auto-ws-19dec/` (`compare.py`, `run.sh`).
+
+**Cosa cambia (interfaccia pubblica):**
+- `Session(workspace_bytes="auto", disk_bytes="auto")`.
+- `budget.auto_workspace` dà al workspace quanto serve all'intero contesto: il massimo tra uno strato intero più le attivazioni, cioè la KV di uno strato FP16 più `2×hidden` per token, e 3× la KV di uno strato per l'attenzione fusa. Lo prende dalla RAM disponibile (`psutil`) e lascia libero un quarto della memoria disponibile, almeno 1,5 GiB.
+- Se uno strato intero non entra, si attiva da solo `spill_hidden` e le attivazioni vanno sull'SSD. Sotto quella soglia resta il percorso per pagine.
+- `budget.auto_disk` dimensiona il file KV sul contesto, cioè KV completa più spill. Si ferma con un messaggio se mancano lo spazio e 2 GiB di margine.
+- Nuovo `Session.prefill_plan(last)`, che restituisce token layer-first, spill e tile. La chiave di `persistence.cache_key` usa il piano invece di workspace e limite disco, così la RAM libera non cambia la chiave. Le vecchie istantanee vengono ricalcolate una volta.
+- Valori predefiniti `auto`:
+  - `--workspace-mib` e `--disk-mib` nella CLI standard (`0` forza il percorso per pagine);
+  - `ssd_kv.document`;
+  - `qwen4_run --disk-mib`, che è anche il valore predefinito di `Qwen4(disk=...)`.
+- Launcher `Avvia veloce` e `Avvia selettivo` passati ad `auto`, su decisione dell'utente.
+- 136 test superati (3 nuovi in `tests/test_accelerated.py`).
+
+**Misure:**
+- Defiant 32K a freddo, `--ram-mib 64`: prima parola **262,6 → 171,3 s** (Ollama 191,3 s). Workspace scelto 383 MiB, 0 B riletti dall'SSD, file KV 1,3 GiB, picco 12,3 GB.
+- Defiant 4K: 18,3 s con workspace di 47 MiB.
+- Prefisso persistente Defiant 4K: 18,5 s alla prima domanda. Alla seconda l'istantanea si riapre in 0,12 s e la prima parola arriva in 1,1 s, con risposta identica.
+- Qwen4 4K con disco automatico: "orange".
+
+**Confronto con MLX-LM su 2K token e 16 passi greedy** (`compare.py`):
+- Nessuno dei due percorsi exact di Orion è identico bit a bit a MLX-LM, perché la divisione in blocchi è diversa.
+- Llama 8B: con workspace (fuso) 16/16 token uguali a MLX-LM; il percorso per pagine, il vecchio predefinito, cambia già il primo token per un quasi pareggio.
+- Defiant: entrambi 16/16.
+
+Il nuovo predefinito quindi avvicina Orion al riferimento MLX-LM, non lo allontana. Da decidere con l'utente quale percorso sia il riferimento "exact" per la regola della risposta identica: oggi i due percorsi exact differiscono già fra loro.
+
+**Resta:**
+- `--ram-mib` ha ancora il valore predefinito di 4 MiB, che non basta per i modelli 8B ("Budget KV minimo").
+- Leva 2, cioè l'attenzione QSA in prefill senza copia per riga: vale per i modelli con attenzione sparsa appresa (QSA di Qwen4, DSA di DeepSeek V3.2 e GLM-5), non per i MoE in generale. Cambia gli arrotondamenti.
+- Per i MoE in generale servono il prefill per strato, già presente in Qwen4, con ogni esperto letto una volta per strato su tutto il prompt, e la cache degli esperti dimensionata sulla RAM (`ExpertCache`). Oggi questo esiste solo per il GGUF Qwen4; un adattatore MoE generico per MLX-LM non c'è ancora.
+
 ### 2026-12-19 · Incarico dell’utente a Claude Code — esclusioni KV dimostrabili
 
 **Claude, svolgi la ricerca su GitHub e nelle pubblicazioni, poi proponi come applicarla a Orion.** Priorità alla qualità. Parti dalle pagine sicuramente irrilevanti per il passo corrente. Prima restituisci ragionamento e fonti per discuterne insieme. Lascia proseguire le misure Qwen4 senza interferenze. Non cambiare motore o default in questa fase.

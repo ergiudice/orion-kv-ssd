@@ -61,11 +61,11 @@ Per ogni lunghezza, tutti e cinque gli argmax di exact coincidono con la baselin
 | `--ram-mib` | 4 | Limite per pool, riserva di trasferimento e indice. |
 | `--adaptive` | spento | Sceglie tra il 25%, il 50% e il 100% a ogni passo per strato. Incompatibile con `--fraction`. |
 | `--fraction` | 1 | Quota delle pagine su file per ogni passo di decode, maggiore di 0 e fino a 1. |
-| `--disk-mib` | 256 | Dimensione logica massima del file della sessione, inclusi header e padding. |
+| `--disk-mib` | auto | Dimensione logica massima del file della sessione, inclusi header e padding. `auto` la calcola dal contesto (KV completa più attivazioni temporanee) e si ferma con un messaggio se sull'SSD non c'è spazio con 2 GiB di margine. |
 | `--page` | 128 | Token per pagina e dimensione massima del chunk di prefill. |
 | `--directory` | . | Cartella esistente sul volume scelto per il file temporaneo. |
 | `--prefetch` | spento | Avvia la lettura della pagina successiva con un solo worker. |
-| `--workspace-mib` | 0 | Memoria aggiuntiva per il prefisso, l’attenzione fusa e il riuso. |
+| `--workspace-mib` | auto | Memoria aggiuntiva per il prefisso, l’attenzione fusa e il riuso. `auto` usa la RAM libera fino a quanto serve all'intero contesto e lascia libero un quarto della memoria disponibile (almeno 1,5 GiB). Se uno strato intero non entra, le attivazioni vanno sull'SSD; sotto quella soglia resta la lettura per pagine. `0` forza la lettura per pagine. |
 | `--reuse-mib` | 0 | Parte dello spazio temporaneo da riservare alle pagine frequenti, fino a metà del totale. |
 | `--lookahead` | spento | Anticipa la lettura per lo strato successivo e abilita anche `--prefetch`. |
 | `--ssd-bits` | 16 | Precisione delle pagine su file. 8 e 4 bit introducono approssimazione. |

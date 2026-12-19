@@ -14,12 +14,21 @@ def arguments():
     p = argparse.ArgumentParser()
     p.add_argument("--model", default=".models/smol")
     p.add_argument("--ram-mib", type=int, default=4, help="budget pagine e staging KV")
-    p.add_argument("--disk-mib", type=int, default=256)
+    p.add_argument("--disk-mib", type=mib, default="auto",
+                   help="limite del file KV, auto = quanto serve al contesto se c'è spazio")
     p.add_argument("--page", type=int, default=128)
     p.add_argument("--directory", default=".", help="volume per file KV temporaneo")
     p.add_argument("--prefetch", action="store_true")
     p.add_argument("--cached", action="store_true", help="consenti cache del filesystem")
     return p
+
+
+def mib(value):
+    return value if value == "auto" else int(value)
+
+
+def _bytes(value):
+    return value if value == "auto" else value*2**20
 
 
 def precision(value):
@@ -34,8 +43,9 @@ def speed_options(parser):
                         help="parte dello spazio temporaneo per le pagine frequenti, massimo 50%%")
     parser.add_argument("--lookahead", action="store_true",
                         help="anticipa la lettura del prossimo strato, implica --prefetch")
-    parser.add_argument("--workspace-mib", type=int, default=0,
-                        help="spazio extra per prefill per strato e attenzione fusa")
+    parser.add_argument("--workspace-mib", type=mib, default="auto",
+                        help="spazio extra per prefill per strato e attenzione fusa, "
+                             "auto = dalla RAM libera, SSD solo se non basta")
     parser.add_argument("--ssd-bits", type=precision, choices=(4, 8, 16, "mixed"), default=16,
                         help="precisione KV su file, mixed = K4 e V2/V8")
 
@@ -44,9 +54,9 @@ def options(args):
     return dict(fine=getattr(args, "fine", False),
                 scratch_bytes=getattr(args, "scratch_mib", 0)*2**20,
                 page_tokens=args.page, ram_bytes=args.ram_mib*2**20,
-                disk_bytes=args.disk_mib*2**20, directory=args.directory,
+                disk_bytes=_bytes(args.disk_mib), directory=args.directory,
                 prefetch=args.prefetch, nocache=not args.cached,
-                workspace_bytes=getattr(args, "workspace_mib", 0)*2**20,
+                workspace_bytes=_bytes(getattr(args, "workspace_mib", 0)),
                 reuse_bytes=getattr(args, "reuse_mib", 0)*2**20,
                 lookahead=getattr(args, "lookahead", False),
                 ssd_bits=getattr(args, "ssd_bits", 16))
@@ -67,9 +77,10 @@ def main():
     parser.add_argument("--tokens", type=int, default=32)
     parser.add_argument("--raw", action="store_true", help="non applicare il template chat")
     args = parser.parse_args()
-    if not 0 <= args.reuse_mib <= args.workspace_mib // 2:
+    fixed = args.workspace_mib != "auto"
+    if fixed and not 0 <= args.reuse_mib <= args.workspace_mib // 2:
         parser.error("Il riuso non può superare metà dello spazio temporaneo")
-    if args.tokens < 1 or args.workspace_mib < 0:
+    if args.tokens < 1 or fixed and args.workspace_mib < 0 or args.reuse_mib < 0:
         parser.error("Numero di token o spazio temporaneo non valido")
     if not 0 < args.fraction <= 1 or args.page <= 0:
         parser.error("Servono frazione in (0, 1] e pagina positiva")
@@ -169,7 +180,9 @@ def generate(model, tok, args, prompt):
                               decode_steps=steps,
                               decode_steps_s=round(steps/elapsed, 3) if steps and elapsed else None,
                               layer_first=s.layer_first, layer_first_tokens=s.layer_first_tokens,
-                              workspace_mib=args.workspace_mib, prefill_tile=s.tile,
+                              workspace_mib=s.workspace >> 20, workspace_auto=s.auto_workspace,
+                              spill_hidden=s.spill_hidden, disk_limit_mib=store.limit >> 20,
+                              prefill_tile=s.tile,
                               ssd_bits=store.bits, fused_calls=s.fused_calls, stream_calls=s.stream_calls,
                               index_bytes=s.cache.index_bytes,
                               hot_bytes=s.cache.hot.nbytes, staging_budget=s.cache.reserve,

@@ -41,7 +41,8 @@ def cache_key(s, ids, revision):
     if hasattr(s, "sparse"):
         opts += ["qwen4", bool(s.bank), bool(c.store.mirror)]
     else:
-        opts += ["mlx", s.workspace, s.spill_hidden, c.store.limit, sorted(s.recurrent)]
+        # The prefill plan fixes the arithmetic; budgets only decide whether it fits.
+        opts += ["mlx", list(s.prefill_plan(len(ids))), sorted(s.recurrent)]
     h = hashlib.sha256(json.dumps(opts).encode())
     h.update(np.asarray(ids, dtype="<i8").tobytes())
     return h.digest()

@@ -42,6 +42,6 @@ while read -r "question?Domanda > "; do
         fi
     fi
     printf '%s' "$question" | .venv/bin/python -m ssd_kv --model ".models/$model" \
-        --prefetch --ram-mib "$budget" --disk-mib 512 "${mode[@]}" --tokens "$limit" \
+        --prefetch --ram-mib "$budget" "${mode[@]}" --tokens "$limit" \
         || echo "Richiesta interrotta."
 done

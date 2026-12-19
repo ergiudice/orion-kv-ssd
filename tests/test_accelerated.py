@@ -118,3 +118,39 @@ def test_partial_layer_prefill_resumes_without_replaying_initial_pages():
         np.testing.assert_allclose(x, y, atol=.02, rtol=.01)
         np.testing.assert_allclose(np.asarray(a.step([3], decode=True)),
                                    np.asarray(b.step([3], decode=True)), atol=.02, rtol=.01)
+
+
+def test_auto_workspace_uses_free_ram_then_spills():
+    from ssd_kv.budget import GIB, auto_workspace
+    # Plenty of RAM: whole layer plus fused decode, no spill.
+    ws, spill = auto_workspace(32768, 1024, 8192, available=16*GIB)
+    assert ws == 32768*(1024+8192) and not spill
+    # A quarter (at least 1.5 GiB) stays free; the rest is used, then spill.
+    ws, spill = auto_workspace(1 << 20, 1024, 8192, available=4*GIB)
+    assert ws == 4*GIB - 3*GIB//2 and spill
+    assert auto_workspace(4096, 1024, 8192, available=GIB) == (0, True)
+
+
+def test_auto_session_matches_explicit_workspace(tmp_path):
+    m = small()
+    opts = dict(page_tokens=32, ram_bytes=66000, context_limit=512, directory=tmp_path, fraction=None)
+    ids = list(range(32))*8 + [3]
+    with Session(m, workspace_bytes="auto", disk_bytes="auto", **opts) as a, \
+            Session(m, workspace_bytes=2**20, disk_bytes=2**20, **opts) as b:
+        assert a.auto_workspace and a.workspace >= 512*(a.cache.store.page_bytes//32 + 2*m.args.hidden_size)
+        assert a.prefill_plan(len(ids)) == b.prefill_plan(len(ids))
+        from ssd_kv.persistence import cache_key
+        # Persistent prefixes key on the plan, so free RAM does not change the key.
+        assert cache_key(a, ids, "r") == cache_key(b, ids, "r")
+        assert np.array_equal(np.asarray(a.prefill(ids)), np.asarray(b.prefill(ids)))
+        assert a.layer_first and not a.cache.store.read_bytes
+        assert a.cache.store.limit >= a.cache.store.written
+        x, y = [np.asarray(s.step([4], decode=True)) for s in (a, b)]
+        assert np.array_equal(x, y)
+
+
+def test_auto_disk_refuses_when_ssd_is_full():
+    from ssd_kv.budget import GIB, auto_disk
+    assert auto_disk(1024, 32, 2, 4096, 16, free=4*GIB) == 32*2*4096 + 1024*16
+    with pytest.raises(ValueError, match="Spazio SSD insufficiente"):
+        auto_disk(1 << 20, 32, 40, 1 << 20, 16, free=4*GIB)
