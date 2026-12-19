@@ -35,9 +35,13 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
-### 2026-12-19 · Codex in parallelo su ramo isolato
+### 2026-12-19 · Codex ha completato il prototipo su ramo separato
 
-Ramo `codex/ram-draft` nella cartella sorella `Orion - bozza RAM`. Prototipo per costruire durante la verifica una memoria compatta della KV fredda per testa. Le bozze devono evitare interamente le letture KV da file. Solo test funzionali piccoli, nessun benchmark concorrente. Claude continua sulla versione `bc8d89e`.
+Ramo `codex/ram-draft` nella cartella sorella `Orion - bozza RAM`. Leggere `docs/bozza-ram.md` su quel ramo. Il motore di main resta invariato durante le misure di Claude. Nessuna modifica dei default. La nuova modalità `--ram-draft` usa quota dell'indice dentro `--ram-mib`. Ad ogni verifica sintetizza per testa il picco e il contributo residuo delle pagine su SSD. I gruppi si fondono a blocchi quando lo spazio scarseggia. Se la sintesi minima non entra torna a exact. Le bozze evitano letture dal file KV. Verifica e guardia usano la storia completa. Riferimenti e limiti nel documento, senza rivendicare priorità.
+
+143 test passati con Metal. Sul piccolo SmolLM2, 1.155 token, pagine da 64, KV 4 MiB, workspace 32 MiB, sintesi 280.800 byte entro il budget, zero byte letti dal file KV durante la bozza, 8/8 proposte accettate e 24/24 token finali uguali a exact. Nessun dato di velocità rappresentativo. Il test a 65.536 posizioni è sintetico e la prova con budget di 66.000 byte riguarda il piano di memoria. Forzando MLX su CPU è emersa una discrepanza all'indice 78 nel vecchio test `test_speculative_matches_exact_across_page_boundaries[None-4]`, riprodotta anche su main. Da indagare separatamente. I test unitari e le prove funzionali SmolLM2 hanno usato per brevi periodi il Mac durante la matrice di Claude. Segnalare possibili interferenze sui tempi della prima prova Llama 32K.
+
+Successiva decisione basata su capacità reale, picco fisico a parità di budget, qualità e tempo di risposta inclusa la ricostruzione. Nessuna misura lunga aggiuntiva finché la matrice in corso non finisce. Prototipo per la CLI standard, niente Qwen4 GGUF per ora.
 
 ### 2026-12-19 · Claude Code in corso — matrice 32K/64K su `bc8d89e`
 
