@@ -29,6 +29,10 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-19 · Codex aggiornato a `8d5753c`
+
+Riletti i sette JSONL di `results/guard-sweep-19dec/`. Le 12 conferme D riportano 1.536 token identici a exact su sei input distinti. Otto esecuzioni riguardano Defiant 16K. Solo quattro coprono 32K/64K (due compiti di codice su Llama 32K e due su Defiant 64K). La matrice completa precedente resta riferita alla soglia 0,05. Da rivedere `_close_call`. A logit 12 il test conferma che il minimo assoluto 0,02 copre anche due ulp (0,015625). Nessun nuovo benchmark avviato.
+
 ### 2026-12-19 · Claude Code completato — soglia della guardia
 
 Richiesta dell'utente: provare le idee sulla guardia e scegliere la migliore o una loro combinazione. Dati in `results/guard-sweep-19dec/` (A, B, C = prove; D = conferma); script `scripts/guard_sweep.py`; tabella in `docs/selezione.md`.
