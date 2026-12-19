@@ -71,7 +71,10 @@ def run(s, shared, ids, mode, limit, stops, results):
         sp = Speculator(s, draft=None if frac == "auto" else float(frac) / 100, width=int(width))
         out = sp.generate(y, limit, stops)
         stats = dict(accept=round(sp.stats["accepted"] / max(1, sp.stats["drafted"]), 3),
-                     cycles=sp.stats["cycles"], replay=sp.stats["replay"], guarded=sp.stats["guarded"])
+                     cycles=sp.stats["cycles"], replay=sp.stats["replay"], guarded=sp.stats["guarded"],
+                     guard_steps=sp.stats["guard_prefix_steps"], guard_s=round(sp.stats["guard_s"], 3),
+                     guard_margins=sp.stats["guard_margins"], margin=sp.margin, ulps=sp.ulps,
+                     history=sp.history)
     else:
         s.cache.fraction = 1.0 if mode == "exact" else None
         out, token = [], mx.argmax(y).item()
@@ -87,7 +90,8 @@ def run(s, shared, ids, mode, limit, stops, results):
     same = next((i for i, (a, b) in enumerate(zip(out, ref)) if a != b), min(len(out), len(ref)))
     identical = out == ref
     return out, dict(mode=mode, tok_s=round(len(out) / seconds, 2), tokens=len(out),
-                     same_prefix=same, identical=identical, **stats)
+                     decode_s=round(seconds, 6), same_prefix=same, identical=identical,
+                     output_sha256=hashlib.sha256(json.dumps(out).encode()).hexdigest(), **stats)
 
 
 def main():

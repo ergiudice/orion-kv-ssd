@@ -214,3 +214,42 @@ def test_near_tie_threshold_counts_units_in_last_place():
     assert close(12.0, 12.015625) and not close(12.0, 12.0234375)
     sp.margin, sp.ulps = 0.0, 0.0
     assert not close(20.0, 20.0)
+
+
+def test_guard_uses_projection_precision_through_session():
+    # The normal API promotes logits to fp32. The verifier must still know
+    # that at 40 the fp16 projection rounds in steps of 0.03125.
+    model = small()
+
+    def head(hidden):
+        pair = mx.array([40.03125, 40.0], dtype=mx.float16)
+        return mx.broadcast_to(pair, (*hidden.shape[:-1], 2))
+
+    model.lm_head = head
+    with Session(model, **OPTS) as s:
+        logits = s.step([1, 2, 3])
+        assert logits.dtype == mx.float32
+        sp = Speculator(s, .1, 2, adaptive=False)
+        accepted, following, guarded = sp._verify(3, {}, 0, [0], (3, {}), [])
+        assert (accepted, following, guarded) == (1, 0, True)
+        assert sp.stats["guard_margins"] == [0.03125]
+
+
+def test_guard_uses_winning_logit_and_independent_row_scales():
+    sp = Speculator.__new__(Speculator)
+    sp.margin, sp.ulps, sp.stats = 0.02, 1.5, {"guard_margins": []}
+    # The runner-up is larger in magnitude and crosses a power of two.
+    rows = mx.array([[-32., -31.96875], [40., 39.9375]], dtype=mx.float16)
+    assert not sp._close_call(rows)
+    assert sp._close_call(mx.array([[40., 39.9375], [12., 12.]], dtype=mx.float16))
+    assert sp.stats["guard_margins"] == [0.]
+
+
+@pytest.mark.parametrize("dtype, gap", [(mx.float16, 0.03125), (mx.bfloat16, 0.25),
+                                         (mx.float32, 2**-18)])
+def test_guard_ulp_only_uses_source_dtype(dtype, gap):
+    sp = Speculator.__new__(Speculator)
+    sp.margin, sp.ulps, sp.stats = 0., 1.5, {"guard_margins": []}
+    assert sp._close_call(mx.array([40., 40. + gap], dtype=dtype))
+    assert not sp._close_call(mx.array([40., 40. + 2*gap], dtype=dtype))
+    assert sp._close_call(mx.array([0., 0.], dtype=dtype))

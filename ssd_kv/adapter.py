@@ -103,8 +103,8 @@ class Session:
             y = self.step(ids[start:start+p], readout=start+p >= last)
         return y
 
-    def step(self, ids, *, decode=False, readout=True, pipelined=False):
-        """pipelined: use the decode pipeline for a multi-token exact pass."""
+    def step(self, ids, *, decode=False, readout=True, pipelined=False, native_logits=False):
+        """Use pipelined for multi-token exact passes, native_logits for ULP checks."""
         if self.closed:
             raise RuntimeError("Sessione chiusa")
         n = len(ids)
@@ -177,7 +177,8 @@ class Session:
                 if not mx.all(mx.isfinite(hidden)).item():
                     raise FloatingPointError("Stato non finito")
                 return None
-            y = logits(self.model, self.model.model.norm(hidden), every=readout == "all")
+            y = logits(self.model, self.model.model.norm(hidden),
+                       every=readout == "all", native=native_logits)
             mx.eval(y)
             if not mx.all(mx.isfinite(y)).item():
                 raise FloatingPointError("Logits non finiti")

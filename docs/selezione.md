@@ -114,7 +114,9 @@ Quando il margine fra i due logits migliori è un quasi pareggio, il motore ripe
 
 **Soglia del quasi pareggio** (dal 19 dicembre): `max(0,02; 1,5 ulp del logit migliore)`. Prima era un valore fisso di 0,05. Parametri `Speculator(margin=0.02, ulps=1.5, history=64)`.
 
-I logits sono float16, con valori massimi fra 14 e 30. Nel caso divergente il logit vale 18,1 e lo scarto è 0,0156, cioè 1 ulp. Con 0,05 la guardia scattava anche con scarti di 2–3 ulp (0,031 e 0,047). Senza guardia quei casi davano comunque testo identico. Ogni guardia ricostruisce però fino a 60 passi exact. Prove in `results/guard-sweep-19dec/`, script `scripts/guard_sweep.py`:
+La verifica e il replay richiedono `native_logits=True` per conservare la precisione della proiezione. Le altre chiamate a `Session.step` restituiscono ancora float32. Per ogni riga si usa l'esponente del logit vincente, anche se negativo. In float16 con massimo 12 il minimo assoluto copre anche due ulp (0,015625). Con massimo 40 un’ulp vale 0,03125 e il controllo relativo diventa decisivo. Per disattivare la guardia nei test servono insieme `margin=0,ulps=0`.
+
+**Misure precedenti alla revisione della precisione.** In `8d5753c` la conversione in float32 precedeva la guardia e rendeva dominante la soglia assoluta di 0,02 per i valori osservati. Nel caso divergente il logit vale 18,1 e lo scarto è 0,0156, cioè 1 ulp. Con 0,05 la guardia scattava anche con scarti di 2–3 ulp (0,031 e 0,047). Senza guardia quei casi davano comunque testo identico. Ogni guardia ricostruisce però fino a 60 passi exact. Prove in `results/guard-sweep-19dec/`, script `scripts/guard_sweep.py`:
 
 | Caso | 0,05 fisso | senza guardia | nuova soglia |
 |---|---|---|---|
@@ -124,7 +126,7 @@ I logits sono float16, con valori massimi fra 14 e 30. Nel caso divergente il lo
 | Defiant 64K code-locate | 0,92× (2 guardie, 52 s) | 3,41× | **3,40–3,51×**, identico |
 | Defiant 64K code-explain | 1,21× (matrice) | — | **2,43×**, identico |
 
-Sono identiche all'exact tutte le 20 esecuzioni con la nuova soglia: 12 di conferma e 8 con 0,02 fisso, che in questo intervallo è equivalente. Accorciare la storia ricostruita non è affidabile: 16 passi bastano, 32 no e 64 sì. Conta il punto da cui riparte la ricostruzione, quindi la storia resta a 64.
+Le 12 conferme e le 8 prove con soglia fissa di 0,02 hanno restituito gli stessi token di exact. Queste prove storiche non convalidano la componente relativa della soglia corretta. Accorciare la storia ricostruita non è affidabile: 16 passi bastano, 32 no e 64 sì. Conta il punto da cui riparte la ricostruzione, quindi la storia resta a 64.
 
 Misure della revisione, una generazione di 128 token per configurazione sullo stesso documento, dopo il prefill. Il profilo CLI è il 10% adattivo. Il 25% è un controllo di laboratorio.
 

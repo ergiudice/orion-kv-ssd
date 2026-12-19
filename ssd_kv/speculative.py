@@ -119,10 +119,15 @@ class Speculator:
             return False
         pair = mx.topk(scores, 2, axis=-1).astype(mx.float32)
         gap = mx.abs(pair[..., 0]-pair[..., 1])
-        top = mx.maximum(mx.abs(pair[..., 0]), mx.abs(pair[..., 1]))
-        ulp = mx.finfo(scores.dtype).eps * mx.power(2.0, mx.floor(mx.log2(mx.maximum(top, 1e-30))))
+        # topk need not be sorted. Pick the winner before taking magnitude.
+        # Keep only the fp32 exponent to avoid log2 rounding up near powers
+        # of two. Subnormals have the same spacing as the smallest normal.
+        top = mx.maximum(pair[..., 0], pair[..., 1])
+        scale = (top.view(mx.int32) & 0x7f800000).view(mx.float32)
+        info = mx.finfo(scores.dtype)
+        ulp = info.eps * mx.maximum(scale, info.smallest_normal)
         limit = mx.maximum(self.margin, self.ulps*ulp)
-        close = gap < limit
+        close = (gap == 0) | (gap < limit)
         if mx.any(close).item():
             self.stats["guard_margins"].append(round(mx.min(mx.where(close, gap, mx.inf)).item(), 5))
             return True
@@ -130,7 +135,7 @@ class Speculator:
 
     def _verify(self, pos, states, token, drafts, anchor, history):
         inputs = [token, *drafts]
-        scores = self._exact(inputs, readout="all", pipelined=True)
+        scores = self._exact(inputs, readout="all", pipelined=True, native_logits=True)
         choices = mx.argmax(scores, axis=-1).tolist()
         accepted = 0
         while accepted < len(drafts) and choices[accepted] == drafts[accepted]:
@@ -142,7 +147,7 @@ class Speculator:
             if self.s.recurrent:
                 # Restore both recurrent history and the matching next logits.
                 self._rewind(pos, states)
-                y = self._exact(inputs[:accepted+1], pipelined=True)
+                y = self._exact(inputs[:accepted+1], pipelined=True, native_logits=True)
                 self.stats["replay"] += 1
                 following = mx.argmax(y).item()
                 close = self._close_call(y)

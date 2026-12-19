@@ -1,7 +1,8 @@
 """Near-tie guard variants: tokens vs exact, speed and guard cost on one input.
 
 Each variant is a comma list of Speculator options, e.g.
-"draft=0.25,width=8,adaptive=0,margin=0.05,history=64". The exact reference
+"draft=0.25,width=8,adaptive=0,margin=0.05,ulps=0,history=64". Set both margin and
+ulps to zero to disable the guard. The exact reference
 also stores the top-2 logit gap of every generated token, so guard triggers can
 be compared with the real near ties of exact decoding.
 """
@@ -104,6 +105,7 @@ def main():
                                  None if len(out) == len(ref) else min(len(out), len(ref)))
                     st = sp.stats
                     row = dict(task=task, variant=variant, sha=sha, tokens=len(out),
+                               margin=sp.margin, ulps=sp.ulps, history=sp.history,
                                identical=out == ref, first_diff=first,
                                ref_gap=gaps[first] if first is not None and first < len(gaps) else None,
                                tok_s=round(len(out) / seconds, 3),
