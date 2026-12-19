@@ -46,6 +46,20 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 3. Per Llama e Defiant verifica se esiste una condizione sufficiente prima della lettura, compresi arrotondamenti e riduzioni del kernel, estremi delle K effettivamente decodificate, massa cumulata, V e propagazione attraverso gli strati fino ai logits. Se manca la prova, percorso completo. Porta almeno un controesempio e un esempio sicuro. Valuta costo dell'indice nel budget RAM corrente, letture logiche e fisiche, compatibilità col prefetch e rischio di falsi scarti.
 4. Appunti iniziali Codex da verificare ed estendere con ricerca indipendente: [Quest su GitHub](https://github.com/mit-han-lab/Quest), [Lease](https://arxiv.org/abs/2612.21489) per la selezione sparsa, [Runtime-Certified Bounded-Error Quantized Attention](https://arxiv.org/abs/2605.20868) per limiti locali, [Certified Sparse Attention via Perturbed Retrieval](https://arxiv.org/abs/2610.24991) per garanzie probabilistiche. Cerca anche risultati contrari e codice eseguibile. Registra qui fonti, ipotesi e raccomandazione prima del ritorno a Codex e all’utente.
 
+### 2026-12-19 · Claude Code in corso — Qwen4 verso 1M e pareggi QSA
+
+**Decisioni dell'utente:**
+- risposta finale identica parola per parola, anche per codice e testi strutturati;
+- si parte da Qwen4;
+- obiettivo finale 1M di contesto usando l'SSD;
+- considerare un budget misto di RAM e SSD per KV e pesi, sapendo che lo spostamento costa velocità, non qualità.
+
+**Pareggi QSA** (`results/qsa-ties-19dec/`, sonda `probe.py`). A 32K tutte le righe hanno almeno 512 gruppi con punteggio positivo, quindi il problema degli zeri di `relu` non si presenta. Ci sono 58 pareggi a due al confine su 307.200 righe di prefill e 0 su 320 righe di decode. `top_tokens` usa ora `_top_groups`: a parità di punteggio tiene il gruppo più recente, come il kernel QSA di omlx, e restituisce gli indici in ordine crescente. In questo modo insieme e ordine di somma sono definiti. 133 test superati, nuovo test sui pareggi.
+
+**Il testo a 32K cambia dopo il primo token**, che resta "orange". Prima la continuazione era "What color is locker ZULU…", ora ripete la frase del fatto ZETA. La vecchia versione era deterministica nei fatti: due esecuzioni identiche. La differenza dipende probabilmente dall'ordine delle chiavi, che prima seguiva `argpartition` e cambiava gli arrotondamenti della softmax, più che dai 58 pareggi. In corso il riferimento llama.cpp Q4_K_M a 32K sugli stessi pesi, poi Orion a 512K con `--disk-mib 4096` (`next.sh`). **Benchmark in corso: non avviarne altri.**
+
+**Per arrivare a 1M:** in prefill `Qwen4.forward` tiene tutte le tile in memoria, circa 16 KB per token (4×2048 FP16), e uno strato intero di K e V (2 KB per token). A 1M sarebbero circa 16 + 2 GB, oltre i 24 GiB. Serve uno spill su SSD delle attivazioni come `HiddenTiles`/`spill_hidden` del percorso standard. A 256K il decode legge dall'SSD 124 MB di esperti e 39 MB di KV per passo, su 405 ms per passo, con l'80% degli esperti già in RAM.
+
 ### 2026-12-19 · Claude Code — esclusioni KV dimostrabili: ricerca e proposta (nessun codice)
 
 **1. Riferimento e livelli di garanzia.** Riferimento = percorso exact di Orion con stesso modello, precisione, prefisso, ordine delle pagine e argmax greedy (in caso di pareggio vince l'indice più basso, come `mx.argmax`). In ordine di forza:

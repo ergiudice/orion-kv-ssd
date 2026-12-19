@@ -15,6 +15,22 @@ def rope(x, offset):
                         scale=1., offset=offset).swapaxes(0, 1)
 
 
+def _top_groups(scores, take):
+    """The `take` best groups per row, ascending. Ties at the cutoff keep the
+    highest indices, as omlx's QSA kernel does. argpartition leaves them
+    unspecified (2 of 307,200 prefill rows tie at 32K), and the chosen set
+    changes the attention output."""
+    kth = -mx.partition(-scores, take-1, axis=-1)[:, take-1:take]
+    above = scores > kth
+    equal = scores == kth
+    need = take - above.sum(axis=-1, keepdims=True)
+    # Equal entries counted from the right: keep the `need` most recent.
+    rank = mx.cumsum(equal[:, ::-1].astype(mx.int32), axis=-1)[:, ::-1]
+    chosen = above | (equal & (rank <= need))
+    order = mx.argpartition(-chosen.astype(mx.int32), take-1, axis=-1)[:, :take]
+    return mx.sort(order.astype(mx.int32), axis=-1)
+
+
 def top_tokens(query, bank, offset, budget=2048):
     """Expand selected four-token groups and append only the visible partial tail."""
     n = query.shape[0]
@@ -23,7 +39,7 @@ def top_tokens(query, bank, offset, budget=2048):
     scores = mx.maximum(query.astype(mx.float32) @ bank.astype(mx.float32).T, 0).sum(axis=1)
     scores = mx.where(mx.arange(bank.shape[0])[None] < complete, scores, -mx.inf)
     take = min(bank.shape[0], budget // 4)
-    groups = mx.argpartition(-scores, take-1, axis=-1)[:, :take].astype(mx.int32)
+    groups = _top_groups(scores, take)
     groups = mx.where(groups < complete, groups, -1)
     ids = (groups[..., None]*4 + mx.arange(4)).reshape(n, -1)
     tail = complete*4 + mx.arange(3)

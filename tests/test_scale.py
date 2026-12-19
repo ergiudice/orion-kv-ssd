@@ -70,6 +70,19 @@ def test_qsa_partial_tail_and_causality():
     np.testing.assert_allclose(np.asarray(z[:,0,0]), [x[x>=0].mean() for x in ids], atol=.01)
 
 
+def test_qsa_cutoff_ties_keep_most_recent_groups():
+    from ssd_kv.qsa import _top_groups
+    scores = mx.array([[5., 1., 3., 3., 0., 3.],
+                       [2., 2., 2., 2., -mx.inf, -mx.inf],
+                       [9., 8., 7., 6., 5., 4.]])
+    groups = np.asarray(_top_groups(scores, 3)).tolist()
+    assert groups == [[0, 3, 5], [1, 2, 3], [0, 1, 2]]
+    rng = np.random.default_rng(0)
+    distinct = mx.array(rng.permutation(4096).reshape(2, 2048).astype(np.float32))
+    expected = np.sort(np.argsort(-np.asarray(distinct), axis=-1)[:, :512], axis=-1)
+    np.testing.assert_array_equal(np.asarray(_top_groups(distinct, 512)), expected)
+
+
 def test_compact_sparse_only_requested_pages():
     with PagedKV(1, 1, 8, 128, 30000, 2**20, 2048) as cache:
         for i in range(10):
