@@ -65,7 +65,7 @@ L'utente ha approvato la leva 1: usare automaticamente la RAM libera e l'SSD sol
 - Llama 8B: con workspace (fuso) 16/16 token uguali a MLX-LM; il percorso per pagine, il vecchio predefinito, cambia già il primo token per un quasi pareggio.
 - Defiant: entrambi 16/16.
 
-Il nuovo predefinito quindi avvicina Orion al riferimento MLX-LM, non lo allontana. Da decidere con l'utente quale percorso sia il riferimento "exact" per la regola della risposta identica: oggi i due percorsi exact differiscono già fra loro.
+Il nuovo predefinito quindi avvicina Orion al riferimento MLX-LM, non lo allontana. **Decisione dell'utente (19/12): il riferimento per la risposta identica è il percorso con RAM** (prefill per strato più attenzione fusa, cioè il predefinito `auto`). Il percorso per pagine solo SSD resta come ripiego quando la RAM non basta: corretto, ma senza garanzia di token identici nei quasi pareggi. Le ottimizzazioni future si verificano contro il percorso con RAM.
 
 **Resta:**
 - `--ram-mib` ha ancora il valore predefinito di 4 MiB, che non basta per i modelli 8B ("Budget KV minimo").
