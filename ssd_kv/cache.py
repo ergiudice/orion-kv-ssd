@@ -35,13 +35,22 @@ class PagedKV:
             # Queued records plus the current one, MLX import and incoming FP16
             # chunk. Read window and queued attention pages may only use RAM
             # that no hot slot can use; otherwise they shrink.
-            def plan(depth, queued):
+            def reserved(depth, queued):
                 reserve = (max(2, depth + 1) * self.store.record_bytes
                            + (2 + queued) * self.store.page_bytes)
                 if self.store.codec:
                     # The encoded page, its FP16 input and GPU quantization outputs.
                     reserve += 2 * self.store.page_bytes
+                return reserve
+            def plan(depth, queued):
+                reserve = reserved(depth, queued)
                 return reserve, min((ram_bytes - reserve - self.index_bytes) // row, pages)
+            if ram_bytes == "auto":
+                # Deterministic, never from free RAM: with lossy ssd_bits the
+                # number of hot pages changes the output. Two hot pages per
+                # layer plus the full read window and queue.
+                ram_bytes = reserved(self.depth, 2) + self.index_bytes + 2 * row
+            self.ram_bytes = ram_bytes
             slots = plan(1, 0)[1]
             self.queued = 2
             while self.queued and plan(1, self.queued)[1] < slots:

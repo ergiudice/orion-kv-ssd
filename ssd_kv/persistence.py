@@ -219,7 +219,9 @@ def persistent_prefix(session, ids, directory, model_path, *, refresh=False):
     status = "refresh" if refresh else "created"
     if not refresh:
         try:
-            return read_snapshot(path, key, session, ids), "hit"
+            doc = read_snapshot(path, key, session, ids)
+            os.utime(path)  # most recently used, for prune()
+            return doc, "hit"
         except FileNotFoundError:
             pass
         except InvalidSnapshot:
@@ -228,4 +230,37 @@ def persistent_prefix(session, ids, directory, model_path, *, refresh=False):
     if model_revision(model_path) != revision:
         raise RuntimeError("Il modello è cambiato durante il prefill")
     write_snapshot(path, key, doc)
+    prune(path.parent, keep=path)
     return doc, status
+
+
+# Persistence is on by default in ssd_kv.document, so the cache is bounded.
+CACHE_LIMIT = 24 << 30
+
+
+def prune(directory, *, keep=None, limit=None):
+    """Delete least recently used .kv snapshots of this cache beyond `limit`
+    bytes, never `keep`. Returns the removed paths."""
+    limit = CACHE_LIMIT if limit is None else limit
+    files = []
+    for p in Path(directory).glob("*.kv"):
+        try:
+            st = p.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            files.append((st.st_mtime, st.st_size, p))
+    total = sum(size for _, size, _ in files)
+    removed = []
+    for _, size, p in sorted(files, key=lambda f: f[0]):
+        if total <= limit:
+            break
+        if keep is not None and p == keep:
+            continue
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
+        total -= size
+        removed.append(p)
+    return removed

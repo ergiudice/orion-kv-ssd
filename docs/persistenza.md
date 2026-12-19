@@ -7,7 +7,7 @@ Esegui il comando, poni una domanda, digita `esci` e rilancia lo stesso comando.
 .venv/bin/python -m ssd_kv.document README.it.md --model qwen4 --memory-gib 12 --persist
 ```
 
-Il JSON su stderr riporta `snapshot`. Il valore `created` indica una prima elaborazione, `hit` una riapertura, `rebuilt` una copia danneggiata ricalcolata e `refresh` una nuova elaborazione esplicita. Senza opzioni di persistenza il valore è `disabled`. Con `--refresh` il motore ricrea la copia anche se esiste. `--cache-dir private/documenti` implica la persistenza e sceglie un'altra cartella. Le domande restano indipendenti. La CLI rilegge il documento e tokenizza il prefisso per verificare la corrispondenza.
+Il JSON su stderr riporta `snapshot`. Il valore `created` indica una prima elaborazione, `hit` una riapertura, `rebuilt` una copia danneggiata ricalcolata e `refresh` una nuova elaborazione esplicita. Con `--no-persist` il valore è `disabled`. La persistenza è attiva per impostazione predefinita; la cartella è limitata a 24 GiB (`persistence.CACHE_LIMIT`) e dopo ogni nuova copia `prune` elimina i file `.kv` usati meno di recente, mai quello appena scritto. Ogni riapertura aggiorna la data d'uso. Con `--refresh` il motore ricrea la copia anche se esiste. `--cache-dir private/documenti` implica la persistenza e sceglie un'altra cartella. Le domande restano indipendenti. La CLI rilegge il documento e tokenizza il prefisso per verificare la corrispondenza.
 
 ## Dati e spazio
 

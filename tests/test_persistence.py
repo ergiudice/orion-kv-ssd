@@ -140,3 +140,16 @@ def test_snapshot_is_read_only_across_branches_and_refresh(tmp_path):
         with pytest.raises(ValueError):
             store.rewind(0)
     assert old.closed
+
+
+def test_prune_removes_least_recently_used_snapshots(tmp_path):
+    import os
+    from ssd_kv.persistence import prune
+    for i, name in enumerate("abc"):
+        p = tmp_path / f"{name}.kv"
+        p.write_bytes(b"x" * 100)
+        os.utime(p, (i, i))
+    (tmp_path / "other.txt").write_bytes(b"y" * 1000)
+    removed = prune(tmp_path, keep=tmp_path / "a.kv", limit=250)
+    assert sorted(p.name for p in removed) == ["b.kv"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.kv", "c.kv", "other.txt"]

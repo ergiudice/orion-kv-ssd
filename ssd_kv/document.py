@@ -22,7 +22,8 @@ def main():
     parser.add_argument("--workspace-mib", type=mib, default="auto",
                         help="auto = dalla RAM libera, SSD solo se non basta")
     parser.add_argument("--memory-gib", type=int, default=8, help="budget Qwen4")
-    parser.add_argument("--persist", action="store_true", help="riusa il documento tra sessioni")
+    parser.add_argument("--persist", action=argparse.BooleanOptionalAction, default=True,
+                        help="riusa il documento tra sessioni (predefinito); --no-persist per disattivare")
     parser.add_argument("--cache-dir", type=Path, help="directory privata, implica --persist")
     parser.add_argument("--refresh", action="store_true", help="ricalcola la copia persistente")
     args = parser.parse_args()

@@ -13,7 +13,8 @@ from .model import load_local
 def arguments():
     p = argparse.ArgumentParser()
     p.add_argument("--model", default=".models/smol")
-    p.add_argument("--ram-mib", type=int, default=4, help="budget pagine e staging KV")
+    p.add_argument("--ram-mib", type=mib, default="auto",
+                   help="budget pagine e staging KV, auto = due pagine recenti per strato più la riserva")
     p.add_argument("--disk-mib", type=mib, default="auto",
                    help="limite del file KV, auto = quanto serve al contesto se c'è spazio")
     p.add_argument("--page", type=int, default=128)
@@ -53,7 +54,7 @@ def speed_options(parser):
 def options(args):
     return dict(fine=getattr(args, "fine", False),
                 scratch_bytes=getattr(args, "scratch_mib", 0)*2**20,
-                page_tokens=args.page, ram_bytes=args.ram_mib*2**20,
+                page_tokens=args.page, ram_bytes=_bytes(args.ram_mib),
                 disk_bytes=_bytes(args.disk_mib), directory=args.directory,
                 prefetch=args.prefetch, nocache=not args.cached,
                 workspace_bytes=_bytes(getattr(args, "workspace_mib", 0)),

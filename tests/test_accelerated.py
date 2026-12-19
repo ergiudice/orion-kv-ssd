@@ -154,3 +154,12 @@ def test_auto_disk_refuses_when_ssd_is_full():
     assert auto_disk(1024, 32, 2, 4096, 16, free=4*GIB) == 32*2*4096 + 1024*16
     with pytest.raises(ValueError, match="Spazio SSD insufficiente"):
         auto_disk(1 << 20, 32, 40, 1 << 20, 16, free=4*GIB)
+
+
+def test_auto_ram_budget_is_deterministic_and_sufficient(tmp_path):
+    m = small()
+    opts = dict(page_tokens=32, disk_bytes="auto", context_limit=512, directory=tmp_path, fraction=None)
+    with Session(m, ram_bytes="auto", **opts) as a, Session(m, ram_bytes="auto", **opts) as b:
+        assert a.cache.ram_bytes == b.cache.ram_bytes and a.cache.slots >= 2
+        ids = list(range(32))*8 + [3]
+        assert np.array_equal(np.asarray(a.prefill(ids)), np.asarray(b.prefill(ids)))
