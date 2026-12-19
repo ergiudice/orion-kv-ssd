@@ -46,6 +46,28 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 3. Per Llama e Defiant verifica se esiste una condizione sufficiente prima della lettura, compresi arrotondamenti e riduzioni del kernel, estremi delle K effettivamente decodificate, massa cumulata, V e propagazione attraverso gli strati fino ai logits. Se manca la prova, percorso completo. Porta almeno un controesempio e un esempio sicuro. Valuta costo dell'indice nel budget RAM corrente, letture logiche e fisiche, compatibilità col prefetch e rischio di falsi scarti.
 4. Appunti iniziali Codex da verificare ed estendere con ricerca indipendente: [Quest su GitHub](https://github.com/mit-han-lab/Quest), [Lease](https://arxiv.org/abs/2612.21489) per la selezione sparsa, [Runtime-Certified Bounded-Error Quantized Attention](https://arxiv.org/abs/2605.20868) per limiti locali, [Certified Sparse Attention via Perturbed Retrieval](https://arxiv.org/abs/2610.24991) per garanzie probabilistiche. Cerca anche risultati contrari e codice eseguibile. Registra qui fonti, ipotesi e raccomandazione prima del ritorno a Codex e all’utente.
 
+### 2026-12-19 · Claude Code — dove va il tempo alla prima parola (prefill)
+
+L'utente ha messo in pausa 1M e chiede di ridurre molto il tempo alla prima parola. 512K annullato. Dati in `results/prefill-profile-19dec/` (cProfile, documenti `doc-*.txt` presi dai sorgenti e dalle docs, `ollama.jsonl`).
+
+**Defiant 9B, stesso documento, a freddo** (Ollama `defiant-fable-9b` Q6_K, 100% GPU, `num_ctx` 34000, prefisso non riusato):
+
+| token | Ollama | Orion `--ram-mib 64` | Orion `+ --workspace-mib 2048` |
+|---|---:|---:|---:|
+| 4K | 19,6 s | 19,8 s | 18,7 s |
+| 16K | 86,7 s | 102,7 s | 81,9 s |
+| 32K | 191,3 s | 262,6 s (rilegge 122 GB di KV dall'SSD) | **176,6 s** (0 B letti) |
+
+Con workspace Orion è alla pari o leggermente più veloce di Ollama. Senza workspace il prefill per pagine rilegge la KV dall'SSD in modo quadratico e perde il 49% a 32K. Limite fisico: 2·9e9·32K ≈ 590 TFLOP; a circa 4 TFLOPS FP16 (GPU M4 a 10 core, stima) sono circa 150 s, quindi siamo vicini al tetto del calcolo. Attenzione: Ollama riusa il prefisso in cache tra richieste e tronca i prompt oltre `num_ctx`.
+
+**Qwen4 35B a 32K** (246 s): `SparseLayer.__call__` 149 s. È l'attesa GPU di `top_tokens`, del gather `k[selected]` e di SDPA per blocchi da 64 righe. Ogni blocco materializza circa 268 MB di K e V (64 righe × 2051 chiavi), per un totale di 5.120 blocchi. Seguono `delta` (strati lineari) 30 s, il tempo proprio di `layer` (esperti) 38 s, `route` 9 s e `codec.encode` 5 s. Il Python in sé pesa meno di un secondo. llama.cpp CPU sullo stesso GGUF legge a 19,9 token/s contro circa 139 di Orion, e decodifica a 5,53 token/s contro 5,75. Le continuazioni dopo "orange" differiscono fra le tre versioni: il confronto non decide.
+
+**Leve:**
+1. Usare automaticamente la RAM libera per il workspace e l'SSD solo quando serve. Su Defiant 32K vale 263 → 177 s.
+2. QSA in prefill: calcolare per ogni blocco l'unione dei gruppi scelti invece del gather per riga (stessa matematica, 10–30× meno traffico stimato). Cambia però l'ordine delle somme e quindi i bit: serve una decisione sul nuovo riferimento, con verifica sui compiti.
+3. Riuso del prefisso persistente, già presente: circa 6 s invece di minuti dalla seconda domanda.
+4. Riscrivere in Rust non aiuta, perché il tempo è nei kernel GPU di MLX.
+
 ### 2026-12-19 · Claude Code in corso — Qwen4 verso 1M e pareggi QSA
 
 **Decisioni dell'utente:**
@@ -56,7 +78,7 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 **Pareggi QSA** (`results/qsa-ties-19dec/`, sonda `probe.py`). A 32K tutte le righe hanno almeno 512 gruppi con punteggio positivo, quindi il problema degli zeri di `relu` non si presenta. Ci sono 58 pareggi a due al confine su 307.200 righe di prefill e 0 su 320 righe di decode. `top_tokens` usa ora `_top_groups`: a parità di punteggio tiene il gruppo più recente, come il kernel QSA di omlx, e restituisce gli indici in ordine crescente. In questo modo insieme e ordine di somma sono definiti. 133 test superati, nuovo test sui pareggi.
 
-**Il testo a 32K cambia dopo il primo token**, che resta "orange". Prima la continuazione era "What color is locker ZULU…", ora ripete la frase del fatto ZETA. La vecchia versione era deterministica nei fatti: due esecuzioni identiche. La differenza dipende probabilmente dall'ordine delle chiavi, che prima seguiva `argpartition` e cambiava gli arrotondamenti della softmax, più che dai 58 pareggi. In corso il riferimento llama.cpp Q4_K_M a 32K sugli stessi pesi, poi Orion a 512K con `--disk-mib 4096` (`next.sh`). **Benchmark in corso: non avviarne altri.**
+**Il testo a 32K cambia dopo il primo token**, che resta "orange". Prima la continuazione era "What color is locker ZULU…", ora ripete la frase del fatto ZETA. La vecchia versione era deterministica nei fatti: due esecuzioni identiche. La differenza dipende probabilmente dall'ordine delle chiavi, che prima seguiva `argpartition` e cambiava gli arrotondamenti della softmax, più che dai 58 pareggi. Riferimento llama.cpp Q4_K_M a 32K completato (vedi sezione prefill); 512K annullato su richiesta dell'utente.
 
 **Per arrivare a 1M:** in prefill `Qwen4.forward` tiene tutte le tile in memoria, circa 16 KB per token (4×2048 FP16), e uno strato intero di K e V (2 KB per token). A 1M sarebbero circa 16 + 2 GB, oltre i 24 GiB. Serve uno spill su SSD delle attivazioni come `HiddenTiles`/`spill_hidden` del percorso standard. A 256K il decode legge dall'SSD 124 MB di esperti e 39 MB di KV per passo, su 405 ms per passo, con l'80% degli esperti già in RAM.
 
