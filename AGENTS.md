@@ -37,6 +37,36 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-19 · Claude Code completato — attenzione QSA di Qwen4 senza copia (leva 2), bit identica
+
+L'utente ha chiesto di procedere con l'attenzione di Qwen4 mantenendo la risposta identica al riferimento. Dati e script in `results/qsa-attend-19dec/` (`bench.py`, `kernel.py`, `check.py`, `e2e.py`, `e2e-*.npz`).
+
+**Diagnosi** (un blocco da 64 righe a 32K):
+- `top_tokens` 2,0 ms;
+- copia `k[selected]` 5,4 ms;
+- SDPA 10,6 ms;
+- `attend` in totale 15,0 ms.
+
+MLX usa qui `sdpa_vector` a un passaggio, che rilegge K e V per ognuna delle 8 teste di query di ogni testa KV.
+
+**Soluzione:**
+- `qsa._indexed_attend` è un `mx.fast.metal_kernel` che copia riga per riga `sdpa_vector` di MLX 0.32.5 (`mlx/backend/metal/kernels/sdpa_vector.h`), con la stessa disposizione dei simdgroup, lo stesso ordine delle operazioni e la stessa riduzione finale. La riga legge le chiavi tramite gli indici invece che da una copia.
+- `attend` lo usa per fp16 con forma 16×256 su 2×256. Negli altri casi ricorre a `gathered_attend`, il vecchio percorso, che resta come riferimento.
+- In prefill la selezione resta a blocchi di 64 righe, perché la forma della GEMM fissa i punteggi. L'attenzione invece si calcola una volta per tile, perché le righe sono indipendenti.
+- Provata e scartata una variante che legge ogni chiave una sola volta per le 8 teste: 39 ms, per spill dei registri.
+
+**Esito:**
+- Per blocco 15,0 → 4,5 ms.
+- **Logits identici bit a bit** su prefill più 16 passi greedy con `--memory-gib 12`:
+  - 8K: prima parola 57,1 → **35,3 s**, SHA dei logits `d4856dc42330fa1e`;
+  - 32K: prima parola 230,0 → **122,0 s**, SHA `e757169bc83095e8`, "orange".
+- Nuovo test di identità `test_indexed_qsa_attention_is_bit_identical_to_gathered_sdpa`; 137 test superati.
+- Il decode oltre lo specchio (oltre 64K, con `compact`) usa lo stesso kernel.
+
+**Limite:** l'identità vale rispetto a MLX 0.32.5. Se MLX cambia `sdpa_vector` (ordine, varianti a due passaggi), il test lo rileva: va rieseguito dopo ogni aggiornamento di MLX.
+
+**Prossimi passi possibili:** `top_tokens` ora pesa circa un terzo del blocco (2 ms su circa 6,5). Seguono esperti (`layer`, circa 38 s a 32K) e strati lineari (`delta`, circa 30 s).
+
 ### 2026-12-19 · Claude Code completato — RAM e SSD automatici (leva 1)
 
 L'utente ha approvato la leva 1: usare automaticamente la RAM libera e l'SSD solo quando serve. Ha chiesto un metodo valido per tutti i modelli, non per uno solo. Dati e script in `results/auto-ws-19dec/` (`compare.py`, `run.sh`).

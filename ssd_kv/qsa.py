@@ -18,7 +18,7 @@ def rope(x, offset):
 def _top_groups(scores, take):
     """The `take` best groups per row, ascending. Ties at the cutoff keep the
     highest indices, as omlx's QSA kernel does. argpartition leaves them
-    unspecified (2 of 307,200 prefill rows tie at 32K), and the chosen set
+    unspecified (58 of 307,200 prefill rows tie at 32K), and the chosen set
     changes the attention output."""
     kth = -mx.partition(-scores, take-1, axis=-1)[:, take-1:take]
     above = scores > kth
@@ -46,8 +46,99 @@ def top_tokens(query, bank, offset, budget=2048):
     return mx.concatenate([ids, mx.where(tail < count, tail, -1)], axis=1)
 
 
+# MLX's one-pass sdpa_vector (mlx/backend/metal/kernels/sdpa_vector.h, MLX
+# 0.32.5), unchanged except that each row reads its keys through `ids` instead
+# of from a gathered copy. Same simdgroup layout, operation order and final
+# reduction, so the output is bit-identical to SDPA on the gathered keys
+# (results/qsa-attend-19dec), without the copy of 64 x 2051 keys per chunk.
+_INDEXED_SOURCE = """
+    constexpr int D = 256;
+    constexpr int qk_per_thread = D / BD;
+    constexpr int v_per_thread = D / BD;
+    typedef float U;
+    thread U qr[qk_per_thread];
+    thread U k[qk_per_thread];
+    thread U o[v_per_thread];
+    threadgroup U outputs[BN * BD];
+    threadgroup U max_scores[BN];
+    threadgroup U sum_exp_scores[BN];
+
+    const int heads = 16, gqa = 8, kvh = 2;
+    const int bh = threadgroup_position_in_grid.x;
+    const int b = bh / heads, h = bh % heads, g = h / gqa;
+    const int simd_gid = simdgroup_index_in_threadgroup;
+    const int simd_lid = thread_index_in_simdgroup;
+    const int N = ids_shape[1];
+    const device half* qp = q + bh * D + simd_lid * qk_per_thread;
+    for (int i = 0; i < qk_per_thread; i++) qr[i] = static_cast<U>(scale[0]) * qp[i];
+    for (int i = 0; i < v_per_thread; i++) o[i] = 0;
+    U max_score = -metal::numeric_limits<U>::max();
+    U sum_exp_score = 0;
+    const device int* row = ids + b * N;
+    for (int i = simd_gid; i < N; i += BN) {
+        int tok = row[i];
+        if (tok >= 0) {
+            const device half* kp = keys + (tok * kvh + g) * D + simd_lid * qk_per_thread;
+            const device half* vp = values + (tok * kvh + g) * D + simd_lid * v_per_thread;
+            for (int j = 0; j < qk_per_thread; j++) k[j] = kp[j];
+            U score = 0;
+            for (int j = 0; j < qk_per_thread; j++) score += qr[j] * k[j];
+            score = simd_sum(score);
+            U new_max = max(max_score, score);
+            U factor = fast::exp(max_score - new_max);
+            U exp_score = fast::exp(score - new_max);
+            max_score = new_max;
+            sum_exp_score = sum_exp_score * factor + exp_score;
+            for (int j = 0; j < v_per_thread; j++) o[j] = o[j] * factor + exp_score * vp[j];
+        }
+    }
+    if (simd_lid == 0) {
+        max_scores[simd_gid] = max_score;
+        sum_exp_scores[simd_gid] = sum_exp_score;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    max_score = max_scores[simd_lid];
+    U new_max = simd_max(max_score);
+    U factor = fast::exp(max_score - new_max);
+    sum_exp_score = simd_sum(sum_exp_scores[simd_lid] * factor);
+    for (int i = 0; i < v_per_thread; i++) {
+        outputs[simd_lid * BD + simd_gid] = o[i];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        o[i] = simd_sum(outputs[simd_gid * BD + simd_lid] * factor);
+        o[i] = sum_exp_score == 0 ? o[i] : (o[i] / sum_exp_score);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (simd_lid == 0) {
+        device half* op = out + bh * D + simd_gid * v_per_thread;
+        for (int i = 0; i < v_per_thread; i++) op[i] = static_cast<half>(o[i]);
+    }
+"""
+_indexed = None
+
+
+def _indexed_attend(q, k, v, indices):
+    global _indexed
+    if _indexed is None:
+        _indexed = mx.fast.metal_kernel(
+            name="qsa_indexed_sdpa_vector", input_names=["q", "keys", "values", "ids", "scale"],
+            output_names=["out"], header="constant constexpr int BN = 32;\nconstant constexpr int BD = 32;\n",
+            source=_INDEXED_SOURCE)
+    return _indexed(inputs=[mx.contiguous(q), mx.contiguous(k), mx.contiguous(v),
+                            mx.contiguous(indices.astype(mx.int32)), mx.array([1/16], dtype=mx.float32)],
+                    grid=(q.shape[0] * 16 * 1024, 1, 1), threadgroup=(1024, 1, 1),
+                    output_shapes=[q.shape], output_dtypes=[q.dtype])[0]
+
+
 def attend(q, k, v, indices):
     """One different set of keys per query. Never expand a full square mask."""
+    if (q.dtype == k.dtype == v.dtype == mx.float16 and q.shape[1:] == (16, 256)
+            and k.shape[1:] == v.shape[1:] == (2, 256) and mx.metal.is_available()):
+        return _indexed_attend(q, k, v, indices)
+    return gathered_attend(q, k, v, indices)
+
+
+def gathered_attend(q, k, v, indices):
+    """Reference: gather each row's keys, then MLX SDPA."""
     valid = indices >= 0
     selected = mx.maximum(indices, 0)
     out = mx.fast.scaled_dot_product_attention(
@@ -164,12 +255,13 @@ class SparseLayer:
                         q.swapaxes(0, 1)[None], keys.swapaxes(0, 1)[None],
                         values.swapaxes(0, 1)[None], scale=1/16, mask="causal")[0].swapaxes(0, 1)
                 else:
+                    # Selection in chunks of 64 rows (the GEMM shape fixes the
+                    # scores), attention for the whole tile: rows are independent.
                     parts = []
                     for j in range(0, len(x), 64):
-                        ids = top_tokens(query[j:j+64], self.bank, pos+j)
-                        parts.append(attend(q[j:j+64], keys, values, ids))
+                        parts.append(top_tokens(query[j:j+64], self.bank, pos+j))
                         mx.eval(parts[-1])
-                    h = mx.concatenate(parts)
+                    h = attend(q, keys, values, mx.concatenate(parts))
             y = linear("attn_output",(h * mx.sigmoid(gate)).reshape(-1, 4096))
             out.append(y)
             if decode and self.cache.store.mirror is not None:

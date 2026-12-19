@@ -198,3 +198,19 @@ def test_synthetic_benchmark_uses_exact_input_length():
     assert len(prompt) == 65536
     assert prompt.index(b'\nThe secret color') == int(.46*65536)
     assert prompt.endswith(b'Locker ZETA is')
+
+
+def test_indexed_qsa_attention_is_bit_identical_to_gathered_sdpa():
+    import mlx.core as mx
+    from ssd_kv.qsa import _indexed_attend, gathered_attend, top_tokens
+    mx.random.seed(3)
+    keys = (mx.random.normal((2048, 2, 256)) * 2).astype(mx.float16)
+    values = mx.random.normal((2048, 2, 256)).astype(mx.float16)
+    bank = mx.random.normal((512, 128)).astype(mx.float16)
+    query = mx.random.normal((64, 4, 128)).astype(mx.float16)
+    q = (mx.random.normal((64, 16, 256)) * 3).astype(mx.float16)
+    for pos in (300, 1900):  # early rows have -1 groups and a partial tail
+        ids = top_tokens(query, bank, pos, budget=512)
+        assert (np.asarray(ids) < 0).any()
+        assert np.array_equal(np.asarray(_indexed_attend(q, keys, values, ids)),
+                              np.asarray(gathered_attend(q, keys, values, ids)))
