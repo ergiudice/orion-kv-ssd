@@ -12,7 +12,8 @@ class Speculator:
     """width: maximum draft length. adaptive=True picks 0..width per cycle from
     measured acceptance and timings. Zero means a single full step."""
 
-    def __init__(self, session, draft=None, width=4, adaptive=True, margin=0.05, history=64):
+    def __init__(self, session, draft=None, width=4, adaptive=True, margin=0.02, history=64,
+                 ulps=1.5):
         cache = session.cache
         if cache.index is None:
             raise ValueError("La bozza selettiva richiede una sessione con indice (fraction != 1)")
@@ -22,9 +23,17 @@ class Speculator:
             raise ValueError("Quota bozza fuori da (0, 1]")
         if not 0 <= margin < float("inf"):
             raise ValueError("Margine di verifica non valido")
+        if not 0 <= ulps < float("inf"):
+            raise ValueError("Soglia in ulp non valida")
         if history < 0:
             raise ValueError("Storia della guardia non valida")
         self.margin = margin
+        # A row is a near tie when its top-2 gap is below max(margin, ulps
+        # units in the last place of the top logit in the logits dtype).
+        # Measured on Llama 8B and Defiant 9B (float16 logits, top ~14-30):
+        # the only divergence had a 1-ulp gap (0.0156); 2- and 3-ulp gaps
+        # never changed a token, but each guard cost up to ~60 exact steps.
+        self.ulps = ulps
         self.history = history   # max fixed tokens rebuilt by a near-tie guard
         self.s = session
         self.draft = draft          # fraction for drafting: None = auto
@@ -106,12 +115,16 @@ class Speculator:
         return drafts
 
     def _close_call(self, scores):
-        if not self.margin:
+        if not self.margin and not self.ulps:
             return False
-        pair = mx.topk(scores, 2, axis=-1)
-        gap = mx.min(mx.abs(pair[..., 0]-pair[..., 1])).item()
-        if gap < self.margin:
-            self.stats["guard_margins"].append(round(gap, 5))
+        pair = mx.topk(scores, 2, axis=-1).astype(mx.float32)
+        gap = mx.abs(pair[..., 0]-pair[..., 1])
+        top = mx.maximum(mx.abs(pair[..., 0]), mx.abs(pair[..., 1]))
+        ulp = mx.finfo(scores.dtype).eps * mx.power(2.0, mx.floor(mx.log2(mx.maximum(top, 1e-30))))
+        limit = mx.maximum(self.margin, self.ulps*ulp)
+        close = gap < limit
+        if mx.any(close).item():
+            self.stats["guard_margins"].append(round(mx.min(mx.where(close, gap, mx.inf)).item(), 5))
             return True
         return False
 

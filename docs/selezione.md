@@ -110,7 +110,21 @@ PYTHONPATH=. .venv/bin/python scripts/speculative_eval.py --model .models/defian
 
 Dopo 46 token uguali, il riferimento preferisce ` ap` (18,109375) a ` nella` (18,09375). Ripartendo da stati seriali e verificando sei token insieme, entrambi raggiungono 18,09375. La causa è compatibile con l'arrotondamento del calcolo a blocchi. Il divario osservato da solo non identifica il tipo numerico o il kernel responsabile.
 
-Quando il margine fra i due logits migliori è inferiore a 0,05, il motore ripete il ciclo un token alla volta. Prima ricostruisce anche lo stato recente entro la pagina corrente, fino a 63 passi iniziali. Controllare soltanto l'ultimo blocco lasciava la divergenza riproducibile con lunghezza fissa 8. Lo stato precedente alla finestra di ripristino può ancora differire. Il controllo limita il rischio e non garantisce identità numerica.
+Quando il margine fra i due logits migliori è un quasi pareggio, il motore ripete il ciclo un token alla volta. Prima ricostruisce anche lo stato recente entro la pagina corrente, fino a 63 passi iniziali. Controllare soltanto l'ultimo blocco lasciava la divergenza riproducibile con lunghezza fissa 8. Lo stato precedente alla finestra di ripristino può ancora differire. Il controllo limita il rischio e non garantisce identità numerica.
+
+**Soglia del quasi pareggio** (dal 19 dicembre): `max(0,02; 1,5 ulp del logit migliore)`. Prima era un valore fisso di 0,05. Parametri `Speculator(margin=0.02, ulps=1.5, history=64)`.
+
+I logits sono float16, con valori massimi fra 14 e 30. Nel caso divergente il logit vale 18,1 e lo scarto è 0,0156, cioè 1 ulp. Con 0,05 la guardia scattava anche con scarti di 2–3 ulp (0,031 e 0,047). Senza guardia quei casi davano comunque testo identico. Ogni guardia ricostruisce però fino a 60 passi exact. Prove in `results/guard-sweep-19dec/`, script `scripts/guard_sweep.py`:
+
+| Caso | 0,05 fisso | senza guardia | nuova soglia |
+|---|---|---|---|
+| Defiant 16K it-how, 25% fisso (×2) | identico | **diverge al token 46** | identico (1 guardia, 0,0156) |
+| Llama 32K code-explain | 0,87× (3 guardie, 43 s) | 1,88× | **1,87×**, identico |
+| Llama 32K code-locate | 1,58× (1 guardia) | 2,98× | 1,45–1,59×, identico (pareggio vero di 1 ulp) |
+| Defiant 64K code-locate | 0,92× (2 guardie, 52 s) | 3,41× | **3,40–3,51×**, identico |
+| Defiant 64K code-explain | 1,21× (matrice) | — | **2,43×**, identico |
+
+Sono identiche all'exact tutte le 20 esecuzioni con la nuova soglia: 12 di conferma e 8 con 0,02 fisso, che in questo intervallo è equivalente. Accorciare la storia ricostruita non è affidabile: 16 passi bastano, 32 no e 64 sì. Conta il punto da cui riparte la ricostruzione, quindi la storia resta a 64.
 
 Misure della revisione, una generazione di 128 token per configurazione sullo stesso documento, dopo il prefill. Il profilo CLI è il 10% adattivo. Il 25% è un controllo di laboratorio.
 

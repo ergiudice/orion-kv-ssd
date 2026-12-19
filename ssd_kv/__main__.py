@@ -162,7 +162,7 @@ def generate(model, tok, args, prompt):
         saving = round(100*(1-actual/full_read), 2) if full_read else None
         print(json.dumps(dict(prompt_tokens=len(ids), output_tokens=len(generated),
                               fraction="adaptive" if args.adaptive else args.fraction,
-                              speculative=(dict(profile="spec-10-8", margin=spec.margin, **spec.stats)
+                              speculative=(dict(profile="spec-10-8", margin=spec.margin, ulps=spec.ulps, **spec.stats)
                                            if spec else None),
                               decisions=dict(s.cache.index.decisions) if args.adaptive else {},
                               ttft_ms=round((first-started)*1000, 2),

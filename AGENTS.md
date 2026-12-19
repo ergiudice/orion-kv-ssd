@@ -29,14 +29,31 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
-### 2026-12-19 · Claude Code in corso — varianti della guardia
+### 2026-12-19 · Claude Code completato — soglia della guardia
 
-Richiesta dell'utente: provare le idee sulla guardia e scegliere la migliore o una loro combinazione. Nuovo parametro `Speculator(history=64)`, con default invariato; in `stats` si aggiungono `guard_s` e `guard_margins`. Nuovo `scripts/guard_sweep.py`, che misura per ogni token l'exact con il margine top-2 e poi le varianti sullo stesso input. Le prove girano in sequenza in `results/guard-sweep-19dec/`:
-- A: Defiant 16K, it-how/it-summary, 25% fisso e 10% adattivo;
-- B: Llama 32K, code-explain, code-locate e facts-list;
-- C: Defiant 64K, code-locate.
+Richiesta dell'utente: provare le idee sulla guardia e scegliere la migliore o una loro combinazione. Dati in `results/guard-sweep-19dec/` (A, B, C = prove; D = conferma); script `scripts/guard_sweep.py`; tabella in `docs/selezione.md`.
 
-L'idea 3 (ricostruire dall'ultima guardia o pagina) è già nel codice di `95cbe37`: l'ancora si azzera a ogni guardia e a ogni confine di pagina.
+**Esito delle prove:**
+- **Senza guardia** il caso di Codex (Defiant it-how, 25% fisso, k=8) diverge al token 46 in 2 esecuzioni su 2: la guardia serve.
+- **Tutti i quasi pareggi che hanno causato una divergenza** misurano 0,0156, cioè 1 ulp in float16 con logit ~18. Gli scatti a 0,031 e 0,047 (2–3 ulp) erano tutti falsi allarmi: senza guardia gli stessi input danno testo identico. Costavano fino a 52 s per esecuzione a 64K.
+- **Storia più corta**: 16 passi funzionano, 32 divergono (2/2), 64 funzionano. Non è monotono, quindi resta 64.
+- L'idea "ricostruire dall'ultima guardia o pagina" era già implementata.
+
+**Combinazione adottata** (`ssd_kv/speculative.py`): quasi pareggio se lo scarto top-2 è `< max(margin=0.02, ulps=1.5 × ulp del logit migliore nel dtype dei logits)`; `history=64`. La CLI riporta `margin` e `ulps`. La soglia è coperta da un controllo unitario sui bordi in ulp: 1 ulp sì, 2 ulp no, per i valori di riferimento 12, 20 e 40.
+
+**Conferma**: 12 esecuzioni su 12 identiche (D-*). Rapporti rispetto all'exact:
+
+| Caso | prima | dopo |
+|---|---|---|
+| Llama 32K code-explain | 0,87× | **1,87×** |
+| Llama 32K code-locate (pareggio vero di 1 ulp, 1 guardia) | — | 1,45× |
+| Defiant 64K code-locate | 0,92× | **3,51×** |
+| Defiant 64K code-explain | 1,21× | **2,43×** |
+| Defiant 16K it-how, 25% fisso | identico, guardia giustamente scattata | identico, guardia giustamente scattata |
+
+126 test passati. Default exact e launcher invariati; la speculativa resta opt-in con `--speculative`.
+
+**Per Codex:** rivedere `_close_call`, cioè il calcolo dell'ulp con `mx.finfo(dtype).eps × 2^floor(log2|top|)` e la soglia per riga. Rischio residuo: un pareggio di 2 ulp che diverge non è mai stato osservato su 30+ casi, ma non si può escludere.
 
 ### 2026-12-18 · Criteri per le assegnazioni attuali
 

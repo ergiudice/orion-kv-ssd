@@ -196,3 +196,21 @@ def test_guard_rebuilds_history_when_previous_batch_shifted_state():
     assert sp.generate(mx.array([4., 0.]), 7) == [0]*7
     assert sp.stats["guard_prefix_steps"] == 3
     assert cache.positions == [11] and state.cache == [False]
+
+
+def test_near_tie_threshold_counts_units_in_last_place():
+    import mlx.core as mx
+    from ssd_kv.speculative import Speculator
+    sp = Speculator.__new__(Speculator)
+    sp.margin, sp.ulps, sp.stats = 0.02, 1.5, {"guard_margins": []}
+
+    def close(a, b):
+        return sp._close_call(mx.array([[a, b, -5.0]], dtype=mx.float16))
+
+    # float16 ulp is 1/64 in [16, 32) and 1/32 in [32, 64): 1 ulp is a tie, 2 ulp is not.
+    assert close(20.0, 20.015625) and not close(20.0, 20.03125)
+    assert close(40.0, 40.03125) and not close(40.0, 40.0625)
+    # Below 16 the absolute floor 0.02 still applies.
+    assert close(12.0, 12.015625) and not close(12.0, 12.0234375)
+    sp.margin, sp.ulps = 0.0, 0.0
+    assert not close(20.0, 20.0)
