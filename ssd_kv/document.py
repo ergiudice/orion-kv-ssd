@@ -16,7 +16,7 @@ from .prefix import SharedPrefix
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("document", type=Path)
-    parser.add_argument("--model", choices=("smol", "llama8", "defiant", "qwen4"), default="smol")
+    parser.add_argument("--model", choices=("smol", "llama8", "defiant", "qwen4", "qwen3moe"), default="smol")
     parser.add_argument("--tokens", type=int, default=32)
     parser.add_argument("--suffix", type=int, default=512, help="spazio per domanda e risposta")
     parser.add_argument("--workspace-mib", type=mib, default="auto",
@@ -68,11 +68,16 @@ def main():
         def encode(t):
             return tok.encode(t+footer, add_special_tokens=False)
         stop = tok.eos_token_ids
-        page, ram = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32)}[args.model]
+        page, ram = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32),
+                     "qwen3moe": (512, 64)}[args.model]
         session = Session(model, context_limit=len(prefix)+args.suffix,
                           page_tokens=page, ram_bytes=ram<<20, disk_bytes="auto",
                           workspace_bytes=_bytes(args.workspace_mib), lookahead=True,
                           spill_hidden=True)
+    def experts():
+        store = None if qwen else getattr(model, "expert_store", None)
+        return store.stats() if store else {}
+
     with session as s:
         t = time.perf_counter()
         if args.cache_dir:
@@ -83,7 +88,8 @@ def main():
             doc, status = SharedPrefix(s, prefix), "disabled"
         print(json.dumps(dict(snapshot=status, prefix_tokens=len(prefix), prefill_s=time.perf_counter()-t,
                               hot_copy_bytes=doc.hot.nbytes,
-                              hidden_writes=getattr(s, "hidden_writes", 0))), file=sys.stderr)
+                              hidden_writes=getattr(s, "hidden_writes", 0),
+                              **experts())), file=sys.stderr)
         while True:
             if sys.stdin.isatty():
                 print("Domanda (esci per chiudere) > ", end="", file=sys.stderr, flush=True)
@@ -112,7 +118,8 @@ def main():
             print(tok.decode(out), flush=True)
             print(json.dumps(dict(reused=len(prefix), suffix=len(suffix), first_s=first,
                                   output_tokens=len(out), total_s=total,
-                                  decode_tok_s=(len(out)-1)/(total-first) if len(out) > 1 else None)),
+                                  decode_tok_s=(len(out)-1)/(total-first) if len(out) > 1 else None,
+                                  **experts())),
                   file=sys.stderr)
 
 

@@ -10,7 +10,7 @@ Prototipo locale per Mac Apple Silicon. Durante l’elaborazione del prompt e la
 .venv/bin/python -m ssd_kv.document README.it.md --model smol
 ```
 
-Passa un file di testo UTF-8 e digita una domanda per riga. Scrivi `esci` per terminare. Modelli disponibili `smol`, `llama8`, `defiant` e `qwen4`. Ogni domanda riparte dallo stesso documento, senza le risposte precedenti. Il documento resta salvato tra riavvii in una cache locale privata, non cifrata, in `~/Library/Caches/Orion/prefixes`: dalla seconda domanda la prima parola arriva in pochi secondi. La cache è limitata a 24 GiB e le copie usate meno di recente vengono eliminate per prime. `--no-persist` la disattiva. [Gestione della cache e confronto a 64K](docs/persistenza.md). Qwen4 usa completamento testuale e budget predefinito di 8 GiB. La CLI standard accetta anche `--spill-hidden` per usare un file temporaneo quando la memoria di lavoro è insufficiente per tutte le attivazioni. [Costi, limiti e prove](docs/prefill.md).
+Passa un file di testo UTF-8 e digita una domanda per riga. Scrivi `esci` per terminare. Modelli disponibili `smol`, `llama8`, `defiant`, `qwen4` e `qwen3moe` (Qwen3-30B-A3B 4 bit MLX in `.models/qwen3moe`, esperti letti dall'SSD). Ogni domanda riparte dallo stesso documento, senza le risposte precedenti. Il documento resta salvato tra riavvii in una cache locale privata, non cifrata, in `~/Library/Caches/Orion/prefixes`: dalla seconda domanda la prima parola arriva in pochi secondi. La cache è limitata a 24 GiB e le copie usate meno di recente vengono eliminate per prime. `--no-persist` la disattiva. [Gestione della cache e confronto a 64K](docs/persistenza.md). Qwen4 usa completamento testuale e budget predefinito di 8 GiB. La CLI standard accetta anche `--spill-hidden` per usare un file temporaneo quando la memoria di lavoro è insufficiente per tutte le attivazioni. [Costi, limiti e prove](docs/prefill.md).
 
 ## Avvio sul Mac già configurato
 
@@ -57,7 +57,7 @@ Per ogni lunghezza, tutti e cinque gli argmax di exact coincidono con la baselin
 
 | Opzione | Default | Significato |
 |---|---:|---|
-| `--model` | .models/smol | Cartella locale Llama full attention, Qwen3-MoE in formato MLX (gli esperti restano sull'SSD, `ssd_kv/moe.py`) oppure copia testuale di Defiant prodotta dal convertitore. |
+| `--model` | .models/smol | Cartella locale Llama full attention, Qwen3-MoE in formato MLX (gli esperti restano sull'SSD, `ssd_kv/moe.py`) oppure copia testuale di Defiant prodotta dal convertitore. Su Qwen3-30B-A3B 4 bit i logits sono identici bit a bit al modello tutto in memoria (2K token, 16 passi) con picco di 6,5 GB invece di 18,6. |
 | `--ram-mib` | auto | Limite per pool, riserva di trasferimento e indice. `auto` vale due pagine recenti per strato più la riserva: è fisso per modello e pagina, non dipende dalla RAM libera, perché con `--ssd-bits` compressi il numero di pagine in RAM cambia il risultato. |
 | `--adaptive` | spento | Sceglie tra il 25%, il 50% e il 100% a ogni passo per strato. Incompatibile con `--fraction`. |
 | `--fraction` | 1 | Quota delle pagine su file per ogni passo di decode, maggiore di 0 e fino a 1. |

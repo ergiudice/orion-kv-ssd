@@ -15,6 +15,7 @@ import os
 import struct
 import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import mlx.core as mx
@@ -63,6 +64,12 @@ class ExpertStore:
         self.cached = 0
         self.read_bytes = self.read_calls = self.hits = self.misses = 0
         self.lock = threading.Lock()
+        # pread releases the GIL: missing experts are read concurrently, which
+        # the SSD serves several times faster than one read after another.
+        self.readers = ThreadPoolExecutor(8)
+        self.warmer = ThreadPoolExecutor(1)
+        self.groups = []
+        self.warming = None
 
     def _fd(self, path):
         if path not in self.files:
@@ -80,38 +87,65 @@ class ExpertStore:
 
     def rows(self, name, experts):
         """Stack of `experts` (sorted, unique) rows of tensor `name`."""
-        path, offset, np_dtype, view, shape = self.index[name]
-        row = int(np.prod(shape[1:])) * np.dtype(np_dtype).itemsize
-        out = {}
-        missing = []
-        for e in experts:
-            hit = self.cache.get((name, e))
-            if hit is None:
-                missing.append(e)
-            else:
-                self.cache.move_to_end((name, e))
-                out[e] = hit
-        self.hits += len(experts) - len(missing)
-        self.misses += len(missing)
-        # Contiguous runs of missing experts in one read each.
-        runs = []
-        for e in missing:
-            if runs and runs[-1][0] + runs[-1][1] == e:
-                runs[-1][1] += 1
-            else:
-                runs.append([e, 1])
-        fd = self._fd(path)
-        for start, n in runs:
-            raw = os.pread(fd, n * row, offset + start * row)
+        return self.fetch([name], experts)[name]
+
+    def fetch(self, names, experts):
+        """name -> stack of `experts` (sorted, unique) rows, for every name."""
+        out = {name: {} for name in names}
+        reads = []
+        for name in names:
+            path, offset, np_dtype, view, shape = self.index[name]
+            row = int(np.prod(shape[1:])) * np.dtype(np_dtype).itemsize
+            missing = []
+            for e in experts:
+                hit = self.cache.get((name, e))
+                if hit is None:
+                    missing.append(e)
+                else:
+                    self.cache.move_to_end((name, e))
+                    out[name][e] = hit
+            self.hits += len(experts) - len(missing)
+            self.misses += len(missing)
+            # Contiguous runs of missing experts in one read each.
+            runs = []
+            for e in missing:
+                if runs and runs[-1][0] + runs[-1][1] == e:
+                    runs[-1][1] += 1
+                else:
+                    runs.append([e, 1])
+            fd = self._fd(path)
+            for start, n in runs:
+                reads.append((name, start, n, row, self.readers.submit(
+                    os.pread, fd, n * row, offset + start * row)))
+        for name, start, n, row, future in reads:
+            raw = future.result()
             if len(raw) != n * row:
                 raise OSError(f"File troncato in {name}")
             self.read_bytes += len(raw)
             self.read_calls += 1
+            _, _, np_dtype, view, shape = self.index[name]
             for j in range(n):
                 a = self._convert(raw[j*row:(j+1)*row], np_dtype, view, shape[1:])
-                out[start + j] = a
+                out[name][start + j] = a
                 self._admit((name, start + j), a)
-        return mx.stack([out[e] for e in experts])
+        return {name: mx.stack([out[name][e] for e in experts]) for name in names}
+
+    def warm(self, group):
+        """Read the tensors of expert group `group` into the OS page cache, in
+        the background. Only timing changes: the bytes are discarded."""
+        if not 0 <= group < len(self.groups) or self.warming == group:
+            return
+        self.warming = group
+
+        def read(names):
+            for name in names:
+                path, offset, np_dtype, _, shape = self.index[name]
+                size = int(np.prod(shape)) * np.dtype(np_dtype).itemsize
+                fd = self._fd(path)
+                for at in range(0, size, 8 << 20):
+                    os.pread(fd, min(8 << 20, size - at), offset + at)
+
+        self.warmer.submit(read, self.groups[group])
 
     def _admit(self, key, a):
         if a.nbytes > self.budget:
@@ -128,6 +162,8 @@ class ExpertStore:
                     expert_cache_bytes=self.cached, expert_budget=self.budget)
 
     def close(self):
+        self.warmer.shutdown(wait=True)
+        self.readers.shutdown(wait=True)
         for fd in self.files.values():
             os.close(fd)
         self.files.clear()
@@ -143,10 +179,14 @@ class StreamedSwitchGLU(SwitchGLU):
         rows = np.unique(np.asarray(indices)).astype(np.int64)
         mapping = np.zeros(self._orion_experts, np.uint32)
         mapping[rows] = np.arange(len(rows), dtype=np.uint32)
+        if len(rows) >= self._orion_experts // 4:
+            # Prefill: the next layer will need most of its experts too.
+            store.warm(self._orion_group + 1)
+        stacks = store.fetch([n for p in names.values() for n in p.values()], rows.tolist())
         for proj, params in names.items():
             module = getattr(self, proj)
             for param, name in params.items():
-                setattr(module, param, store.rows(name, rows.tolist()))
+                setattr(module, param, stacks[name])
         try:
             # The remapping keeps the order, so the module sorts tokens the same way.
             return SwitchGLU.__call__(self, x, mx.array(mapping)[indices].astype(indices.dtype))
@@ -194,6 +234,8 @@ def stream_experts(model, directory, budget, cast=None):
         module._orion_store = store
         module._orion_names = names
         module._orion_experts = experts
+        module._orion_group = len(store.groups)
+        store.groups.append([n for p in names.values() for n in p.values()])
         found += 1
     if not found:
         store.close()

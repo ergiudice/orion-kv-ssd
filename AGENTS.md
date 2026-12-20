@@ -37,6 +37,32 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-20 · Claude Code completato — adattatore MoE su modello reale e benchmark completo
+
+L'utente ha approvato il download di Qwen3-30B-A3B 4 bit MLX (`mlx-community/Qwen3-30B-A3B-4bit`, 17,2 GB, in `.models/qwen3moe`, non versionato) e ha chiesto un benchmark di tutto.
+
+**Adattatore MoE su modello reale** (`results/qwen3moe-20dec/`: `identity.py`, `compare.py`, `decode.py`, `split.py`).
+- 2K token, 16 passi greedy: logits **identici bit a bit** fra esperti sull'SSD e modello tutto in memoria, sia nel percorso MLX-LM sia in quello Orion (16/16 righe ciascuno). Picco 6,5 GB contro 18,6 GB.
+- Decode a 1K: tutto in RAM 4,7 tok/s (con swap, la macchina ha 24 GiB), esperti sull'SSD 3,8 tok/s, stesso SHA dei token `288df5b1c13c326b`.
+- `ExpertStore.fetch(names, experts)` legge in parallelo, su 8 thread, gli esperti mancanti di tutti i tensori di uno strato. `ExpertStore.warm(group)` in prefill legge in anticipo lo strato successivo nella page cache, come `warm_experts` di Qwen4. Nessun cambiamento dell'aritmetica. Recupero esperti per token 240 → 186 ms.
+- Diagnosi del decode a 1K (404 ms per passo): recupero esperti 186 ms, calcolo esperti 35 ms, il resto è il passo Orion con un `mx.eval` per strato (48 strati). Con la cache esperti al 90% l'SSD non è il collo di bottiglia: lo sono le copie degli stack e le sincronizzazioni per strato. Possibili passi: buffer di slot per strato invece di `mx.stack`, solo in decode (nessun ordinamento in `SwitchGLU`); ridurre le sincronizzazioni del passo Orion, che valgono per tutti i modelli.
+- `ssd_kv.document --model qwen3moe` (pagine 512, KV 64 MiB) riporta le statistiche della cache esperti.
+
+**Benchmark completo a 32K** (`results/bench-all-20dec/`, `run.sh`): stesso documento e domande del 19/12, lettura a freddo con `--refresh`, due domande, poi riapertura dalla copia salvata con una domanda.
+
+| | lettura a freddo | prima parola dom. 1 / 2 | decode scrittura / codice | riapertura + prima parola | picco |
+|---|---:|---:|---:|---:|---:|
+| Qwen4 35B (12 GiB) | **140,5 s** (19/12: 171,7) | 11,1 / 15,4 s | 11,1 / 5,8 tok/s | 0,16 + 13,5 s | 12,4 GB |
+| Qwen3-30B-A3B (esperti su SSD) | 202,3 s | 7,3 / 7,0 s | 1,8 / 1,7 tok/s | 1,5 + 6,2 s | 9,7 GB |
+| Defiant 9B | 175,6 s | 0,6 / 0,7 s | 4,5 / 4,5 tok/s | 0,5 + 1,3 s | 12,3 GB |
+| Llama 8B | 214,7 s | 1,5 / 1,7 s | 1,8 / 1,8 tok/s | 1,5 + 1,4 s | 5,5 GB |
+
+- Le risposte di Qwen4 sono identiche a quelle del 19/12, token cinese spurio compreso, come atteso dall'identità bit a bit.
+- Qwen3-MoE scrive un testo corretto e scorrevole, più generico di Qwen4. Test pytest generati ed eseguiti: Qwen3-MoE 1/3 (chiama `prefill_tile` con argomenti sbagliati), Llama 0/3, Qwen4 e Defiant troncati a 400 token (errore di sintassi nell'ultimo test).
+- Qwen3-MoE a 32K: decode 1,7 tok/s, circa 118 MB di esperti letti per token con cache da 6,9 GB (budget automatico, RAM libera ridotta da altre app e swap). Ogni nuova domanda (circa 70 token) costa circa 7 s.
+
+147 test superati. Prossimi passi proposti: decode Orion con meno sincronizzazioni per strato (vale per tutti i modelli), slot per strato negli esperti in streaming.
+
 ### 2026-12-19 · Claude Code completato — punti 1, 2, 3, 6, 7, 8 della lista dell'utente
 
 **6. Budget KV automatico.**
