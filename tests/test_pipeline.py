@@ -313,3 +313,31 @@ def test_shared_prefix_keeps_resident_prefix_pages(tmp_path):
         assert all(pages and max(pages) < doc.cold for pages in s.pipeline.resident)
         np.testing.assert_array_equal(run(doc, s, [9, 4]), run(other, ref, [9, 4]))
         assert s.cache.store.read_bytes - first < first
+
+
+def test_auto_reuse_yields_to_kernel_memory_pressure(tmp_path, monkeypatch):
+    # Available memory can stay high while macOS compresses and swaps other
+    # programs: a warning releases half the resident pages, critical all.
+    import types
+    import psutil
+    import ssd_kv.adapter as adapter
+    m = small()
+    opts = dict(page_tokens=32, ram_bytes="auto", context_limit=512, directory=tmp_path,
+                disk_bytes="auto", workspace_bytes="auto", lookahead=True)
+    level = [1]
+    monkeypatch.setattr(adapter, "pressure_level", lambda: level[0])
+    with Session(m, **opts) as ref, Session(m, **opts, reuse_bytes="auto") as out:
+        total = psutil.virtual_memory().total
+        monkeypatch.setattr(psutil, "virtual_memory",
+                            lambda: types.SimpleNamespace(available=total, total=total))
+        ids = list(range(32))*10 + [3]
+        x, y = ref.prefill(ids), out.prefill(ids)
+        held = []
+        for t, l in enumerate([1]*4 + [2]*3 + [4] + [1]*4):
+            level[0] = l
+            x, y = ref.step([t], decode=True), out.step([t], decode=True)
+            assert np.array_equal(np.asarray(x), np.asarray(y))
+            held.append(out.pipeline.held())
+        # Small pages: half minus the 256 MiB slack is already nothing.
+        assert held[3] > 0 and held[4] < held[3] and held[7] == 0 and held[-1] > 0
+        assert out.pipeline.shrunk and out.pipeline.grown >= 2 and not out.stream_calls

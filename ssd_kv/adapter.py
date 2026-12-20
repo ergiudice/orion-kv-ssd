@@ -8,7 +8,7 @@ from mlx_lm.models.cache import ArraysCache
 
 from .accelerated import fused, layer_prefill
 from .attention import exact
-from .budget import auto_disk as auto_disk_bytes, auto_workspace
+from .budget import auto_disk as auto_disk_bytes, auto_workspace, pressure_level
 from .cache import PagedKV
 from .model import full_layers, head_dim, logits, validate
 from .pipeline import DecodePipeline
@@ -253,12 +253,22 @@ class Session:
     def headroom(self):
         """Free RAM left for resident KV pages after the system margin, the
         workspace and the share of the expert cache not yet filled. MLX's
-        pool of freed buffers counts as free: it is reused before new memory."""
+        pool of freed buffers counts as free: it is reused before new memory.
+        Negative under kernel memory pressure (budget.pressure_level)."""
         import psutil
         experts = getattr(self.model, "expert_store", None)
         pending = experts.budget - experts.cached if experts is not None else 0
         free = psutil.virtual_memory().available + mx.get_cache_memory()
-        return free - self.margin - self.workspace - pending
+        room = free - self.margin - self.workspace - pending
+        # The kernel's pressure level sees compression and swap that
+        # available memory hides: release half on a warning, all when critical.
+        level = pressure_level()
+        held = self.pipeline.held()
+        if level >= 4:
+            return min(room, -held)
+        if level >= 2:
+            return min(room, -(held // 2))
+        return room
 
     def _next_query(self, number, hidden, pos):
         """Approximate query of the next full-attention layer, or None."""

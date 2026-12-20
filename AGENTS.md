@@ -64,7 +64,23 @@ Richiesta dell'utente: un sistema che usi la RAM in modo dinamico, in base al co
 - Le misure a 32K sono state prese con circa 10 GB liberi.
 - Lo sfratto sotto pressione reale non è stato misurato su un modello grande, è coperto dai test con margine simulato.
 
-155 test superati (6 nuovi in `tests/test_pipeline.py`: identità con margine che cresce, scende sotto zero e risale, a 16 e 8 bit, exact e selettivo; banda morta; pagine del documento conservate dopo il ripristino). Possibili passi: arbitrare la RAM fra cache esperti e pagine KV in base al tempo risparmiato per byte, e misurare la riapertura del documento a 32K con le pagine già in RAM.
+**Prova sotto pressione reale** (richiesta dell'utente; `squeeze.py`, `squeeze.sh`, `pressure.py`, `sq-*.jsonl`). Llama 8B a 32K, 120 passi; un altro programma occupa RAM dal passo 30 al 80. Logits identici in tutte le prove (SHA `61da18ec4641b21b`).
+- 4 GiB inattivi: la RAM disponibile quasi non scende, macOS sposta 4,2 GB su swap, nessuno sfratto, velocità invariata (4,2 tok/s).
+- 8 GiB riscritti di continuo, primo gestore: il kernel va in allerta (livello 2) ma la RAM disponibile resta sopra il margine, perché comprende memoria comprimibile. Nessuno sfratto, swap +5,7 GB, blocco di **144 s** nei passi 30–35, contro 22 s senza riuso. **Difetto corretto:** `budget.pressure_level()` legge `kern.memorystatus_vm_pressure_level` (14 µs); `Session.headroom` rende negativo il margine con un'allerta (metà delle pagine) o pressione critica (tutte).
+- Gestore corretto, stesse condizioni:
+
+| | senza riuso | primo gestore | gestore corretto |
+|---|---:|---:|---:|
+| prima della pressione (tok/s) | 1,77 | 4,23 | **4,23** |
+| blocco passi 30–35 | 22,3 s | 144,4 s | 28,7 s |
+| swap durante la pressione | +2,7 GB | +5,7 GB | +3,4 GB |
+| durante la pressione (tok/s) | 1,46 | 3,73 | 1,56 |
+| dopo il rilascio (tok/s) | 1,75 | 4,08 | **4,19** |
+| tempo totale 120 passi | 93,5 s | 174,5 s | **76,4 s** |
+
+Il gestore libera 3,7 GB in tre passi e li riprende in due dopo il rilascio. Resta un blocco iniziale di qualche secondo in più del riferimento, perché la reazione avviene fra un passo e l'altro.
+
+156 test superati (7 nuovi in `tests/test_pipeline.py`: identità con margine che cresce, scende sotto zero e risale, a 16 e 8 bit, exact e selettivo; banda morta; pagine del documento conservate dopo il ripristino; sfratto con allerta e pressione critica del kernel). Possibili passi: arbitrare la RAM fra cache esperti e pagine KV in base al tempo risparmiato per byte, e misurare la riapertura del documento a 32K con le pagine già in RAM.
 
 ### 2026-12-20 · Claude Code completato — decode senza attese per strato, percorso fuso con lettura anticipata
 

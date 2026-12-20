@@ -24,6 +24,30 @@ def prefill_tile(limit, hidden, *, available=None, streams=1, ceiling=1024):
 GIB = 1 << 30
 
 
+def pressure_level():
+    """Kernel memory pressure on macOS: 1 normal, 2 warning, 4 critical.
+
+    psutil's available memory counts compressible and inactive pages, so it
+    stays high while macOS compresses and swaps out other programs. The
+    kernel level reacts to that. Returns 1 where it cannot be read."""
+    import ctypes
+    import ctypes.util
+    import sys
+    if sys.platform != "darwin":
+        return 1
+    global _libc
+    if _libc is None:
+        _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    value, size = ctypes.c_int(0), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+    if _libc.sysctlbyname(b"kern.memorystatus_vm_pressure_level", ctypes.byref(value),
+                          ctypes.byref(size), None, ctypes.c_size_t(0)):
+        return 1
+    return value.value or 1
+
+
+_libc = None
+
+
 def auto_workspace(context, kv_token_bytes, hidden_bytes, *, reuse=0, available=None,
                    lookahead=False):
     """Workspace from free RAM: enough for layer-first prefill and fused decode
