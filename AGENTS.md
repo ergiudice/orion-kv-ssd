@@ -37,6 +37,12 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-20 · Codex — alternative al grafo e Jev di TypeSafe AI, solo ricerca
+
+L'utente intende [Jev di TypeSafe AI](https://typesafe.ai/blog/introducing-system-one-models-and-jev). [SAG-Mem, tabelle 2, 3 e 6](https://arxiv.org/pdf/2611.33124) e [benchmark GitHub](https://github.com/Zleap-AI/SAG-Mem-Benchmark) usano proprio Jev 1.14 per valutare blocchi di dialogo originali trovati con BM25 ed espandere la ricerca al bisogno. Lite usa similarità fra vettori. Con lettore Qwen3.6-35B-A3B-FP8, LongMemEval-S complessivo Zep 57,77%, Lite 77,20%, Jev 80,20%. Sugli aggiornamenti di conoscenza Lite 85,90% contro Jev 78,21%. Latenza media totale su LoCoMo rispettivamente 0,97 / 0,91 / 3,28 s. Risultati degli autori via API con budget di ricerca diversi, non misure di Orion o della RAM locale.
+
+Ipotesi per Orion da discutere. Conservare fonti, date e rettifiche su SSD, cercare in modo leggero, valutare un decisore locale solo quando servono altri passaggi. [TAMEV Micro](https://huggingface.co/Tamkimd/tamev-micro-minilm) è un candidato in inglese. [mMiniLM mMARCO](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1) può ordinare i brani anche per l'italiano, con ruolo diverso dal decisore. Verificare qualità su correzioni, costo di rielaborazione, picco memoria e latenza a pari budget prima di scegliere. Nessuna autorizzazione implicita a trasmettere chat a servizi esterni. Nessun cambio a exact o al codice.
+
 ### 2026-12-20 · Codex — obiettivo confermato per la chat, solo discussione
 
 L'utente vuole iniziare senza dimensionare il contesto, adattarlo alla richiesta e alla crescita della conversazione, conservare lo storico su SSD nei limiti dello spazio disponibile e bilanciare automaticamente la memoria veloce tra pesi, esperti, lavoro temporaneo e KV. Distinguere archivio, finestra nativa del modello e pagine residenti. Il limite di 8.192 token aggiuntivi di `document` è ancora presente a `37abb62`.
