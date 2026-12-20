@@ -258,7 +258,7 @@ class SparseLayer:
                 ids = (top_tokens(query, self.bank, pos) if query is not None else
                        mx.arange(pos+1)[None])
                 mirror = self.cache.store.mirror
-                if mirror is not None and self.cache.cold_count(pos):
+                if mirror is not None and 0 < self.cache.cold_count(pos) <= mirror.n:
                     keys, values = mirror.gather(self.layer,k,v,ids)
                     h = mx.fast.scaled_dot_product_attention(
                         q[:, :, None, :], keys.swapaxes(0, 1)[None],

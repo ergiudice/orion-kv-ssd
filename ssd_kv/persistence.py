@@ -61,7 +61,9 @@ def _tensors(doc):
     s = doc.session
     c = s.cache
     # The unfilled tail of np.empty may contain unrelated process data.
-    hot = doc.hot.copy()
+    # Keep the existing snapshot layout when the in-memory tail is compact.
+    hot = np.zeros((len(c.positions), doc.hot.shape[1], *c.store.shape), dtype=doc.hot.dtype)
+    hot[:, :, :, :, :doc.hot.shape[-2]] = doc.hot
     page, tail = divmod(len(doc.ids), c.page)
     if tail:
         hot[:, page % c.slots, :, :, tail:, :] = 0
@@ -183,6 +185,7 @@ def read_snapshot(path, key, s, ids):
         hot[:] = data["hot"]
         s.tile = tile
         if c.index is not None:
+            c.index.ensure(cold)
             c.index.bounds[:, :cold] = data["bounds"]
             c.index.count[:] = [cold]*len(c.positions)
         if hasattr(s, "sparse"):

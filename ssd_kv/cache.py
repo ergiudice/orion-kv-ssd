@@ -31,7 +31,8 @@ class PagedKV:
             row = layers * self.store.page_bytes
             pages = (context+self.page-1)//self.page
             capacity = min(pages-1, disk_bytes//(layers*self.store.record_bytes))
-            self.index_bytes = capacity*layers*heads*dim*4 if fraction != 1 else 0
+            # Keep the hot ring layout stable even as the index grows.
+            index_limit = capacity*layers*heads*dim*4 if fraction != 1 else 0
             # Queued records plus the current one, MLX import and incoming FP16
             # chunk. Read window and queued attention pages may only use RAM
             # that no hot slot can use; otherwise they shrink.
@@ -44,12 +45,12 @@ class PagedKV:
                 return reserve
             def plan(depth, queued):
                 reserve = reserved(depth, queued)
-                return reserve, min((ram_bytes - reserve - self.index_bytes) // row, pages)
+                return reserve, min((ram_bytes - reserve - index_limit) // row, pages)
             if ram_bytes == "auto":
                 # Deterministic, never from free RAM: with lossy ssd_bits the
                 # number of hot pages changes the output. Two hot pages per
                 # layer plus the full read window and queue.
-                ram_bytes = reserved(self.depth, 2) + self.index_bytes + 2 * row
+                ram_bytes = reserved(self.depth, 2) + index_limit + 2 * row
             self.ram_bytes = ram_bytes
             slots = plan(1, 0)[1]
             self.queued = 2
@@ -59,13 +60,17 @@ class PagedKV:
                 self.depth -= 1
             self.reserve, self.slots = plan(self.depth, self.queued)
             if self.slots < 1:
-                raise BufferError(f"Budget KV minimo {row + self.reserve + self.index_bytes} byte")
+                raise BufferError(f"Budget KV minimo {row + self.reserve + index_limit} byte")
             self.index = PageIndex(layers, capacity, heads, dim, fine=fine) if fraction != 1 else None
             self.hot = np.empty((layers, self.slots, *self.store.shape), dtype=np.float16)
             self.pool = ThreadPoolExecutor(max_workers=self.depth) if prefetch else None
         except Exception:
             self.store.close()
             raise
+
+    @property
+    def index_bytes(self):
+        return self.index.bounds.nbytes if self.index is not None else 0
 
     def cold_count(self, end):
         return max(0, (end+self.page-1)//self.page - self.slots)

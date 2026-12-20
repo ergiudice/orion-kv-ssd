@@ -149,8 +149,9 @@ class Qwen4:
         try:
             self._setup(context, page, bits, scratch, reuse, ram, disk)
             if memory_gib:
-                if (page == 32 and bits == "mixed" and self.cache.cold_count(context)
-                        and self.cache.cold_count(context)*10*15488 <= 384*MiB):
+                cold = self.cache.cold_count(self.cache.context)
+                if (page == 32 and bits == "mixed" and cold
+                        and (context is None or cold*10*15488 <= 384*MiB)):
                     from .qsa_mirror import MixedMirror
                     self.cache.store.mirror = MixedMirror(self.cache)
                 self.weights.pack_dense = True
@@ -177,6 +178,9 @@ class Qwen4:
                 self.meta.get('attention.recurrent_layers') != [True, True, True, False]*10 or
                 self.meta.get('attention.compress_ratios') != [0, 0, 0, 4]*10):
             raise ValueError("Richiesto Qwen4-35B-A3B GGUF Q4_K_M con QSA 4:1")
+        elastic = context is None
+        if elastic:
+            context = self.meta['context_length']
         if not 0 < context <= self.meta['context_length'] or min(scratch, page) < 1 or reuse < 0:
             raise ValueError("Contesto o budget non valido")
         self.scratch = scratch*MiB
@@ -189,7 +193,8 @@ class Qwen4:
                 import tempfile
                 from .budget import auto_disk
                 cache.store.limit = auto_disk(context, cache.page, 10, cache.store.record_bytes, 0,
-                                              free=shutil.disk_usage(tempfile.gettempdir()).free)
+                                              free=shutil.disk_usage(tempfile.gettempdir()).free,
+                                              elastic=elastic)
             self.pipeline = DecodePipeline(cache, reuse*MiB, False)
         except BaseException:
             cache.close()

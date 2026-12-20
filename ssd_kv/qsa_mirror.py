@@ -44,7 +44,7 @@ class MixedMirror:
     def __init__(self, cache):
         self.cache = cache
         store = cache.store
-        self.n = cache.cold_count(cache.context)
+        self.n = min(cache.cold_count(cache.context), (384 << 20) // (15488 * store.layers))
         if (store.shape != (2,2,32,256) or store.bits != 'mixed'
                 or store.payload_bytes != 15488 or not self.n):
             raise ValueError('Layout non compatibile con lo specchio KV')
@@ -53,12 +53,17 @@ class MixedMirror:
         self.calls = 0
 
     def append(self, layer, page, payload):
-        if self.used[layer] != page or page >= self.n or len(payload) != 15488:
+        if page >= self.n:
+            return  # The file owns the tail. A rewind can reuse the mirrored prefix.
+        if self.used[layer] != page or len(payload) != 15488:
             raise ValueError('Cache compressa non allineata')
         row = np.frombuffer(payload, np.uint8)
-        if self.packed[layer] is None:
-            self.packed[layer] = np.zeros((self.n,15488),np.uint8)
         bank = self.packed[layer]
+        if bank is None or page == len(bank):
+            grown = np.zeros((min(self.n, max(16, 2 * page)), 15488), np.uint8)
+            if bank is not None:
+                grown[:page] = np.asarray(bank)
+            self.packed[layer] = bank = grown
         if isinstance(bank, mx.array):
             bank[page] = mx.array(row)
         else:

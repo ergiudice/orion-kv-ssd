@@ -26,7 +26,10 @@ class SharedPrefix:
         self.end = c.store.written
         self.cold = c.cold_count(len(ids))
         slots = min(c.slots, (len(ids)+c.page-1)//c.page)
-        self.hot = c.hot[:, :slots].copy()
+        # A short turn can otherwise copy a whole 64 MiB page per resume
+        # point on Llama 8B. A single slot only contains the live tail.
+        width = (len(ids) % c.page or c.page) if slots == 1 else c.page
+        self.hot = c.hot[:, :slots, :, :, :width].copy()
         if self.qwen:
             self.expert_count = len(session.expert_counts)
             self.states = session.states.copy()
@@ -47,13 +50,14 @@ class SharedPrefix:
         if c.store.written != self.end:
             c.store.rewind(self.end)
         c.positions[:] = [len(self.ids)] * len(c.positions)
-        c.hot[:, :self.hot.shape[1]] = self.hot
+        c.hot[:, :self.hot.shape[1], :, :, :self.hot.shape[-2]] = self.hot
         if c.index is not None:
             c.index.count[:] = [self.cold] * len(c.positions)
             c.index.decisions.clear()
         if self.qwen:
             if c.store.mirror is not None:
-                c.store.mirror.used[:] = [self.cold] * len(c.positions)
+                mirror = c.store.mirror
+                mirror.used[:] = [min(self.cold, mirror.n)] * len(c.positions)
             del s.tokens[len(self.ids):]
             del s.expert_counts[self.expert_count:]
             s.states = self.states.copy()

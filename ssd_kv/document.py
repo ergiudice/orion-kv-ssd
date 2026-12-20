@@ -25,7 +25,7 @@ def main():
     parser.add_argument("--model", choices=("smol", "llama8", "defiant", "qwen4", "qwen3moe"), default="smol")
     parser.add_argument("--tokens", type=int, default=32)
     parser.add_argument("--suffix", type=int, help="spazio per domande e risposte "
-                        "(predefinito 8192 in chat, 512 con --no-chat)")
+                        "(in chat cresce fino al limite nativo, 512 con --no-chat)")
     parser.add_argument("--chat", action=argparse.BooleanOptionalAction, default=True,
                         help="ogni domanda continua la conversazione (predefinito); "
                              "--no-chat per domande indipendenti sul documento")
@@ -37,13 +37,14 @@ def main():
     parser.add_argument("--cache-dir", type=Path, help="directory privata, implica --persist")
     parser.add_argument("--refresh", action="store_true", help="ricalcola la copia persistente")
     args = parser.parse_args()
-    if args.suffix is None:
-        args.suffix = 8192 if args.chat else 512
+    if args.suffix is None and not args.chat:
+        args.suffix = 512
     if args.document is None:
         args.persist = args.refresh = False
     if args.persist or args.refresh:
         args.cache_dir = args.cache_dir or Path.home() / "Library/Caches/Orion/prefixes"
-    if not 0 < args.tokens < args.suffix or args.workspace_mib != "auto" and args.workspace_mib < 0:
+    if (args.tokens < 1 or args.suffix is not None and args.tokens >= args.suffix
+            or args.workspace_mib != "auto" and args.workspace_mib < 0):
         parser.error("Budget di generazione o workspace non valido")
     text = ""
     if args.document is not None:
@@ -69,7 +70,8 @@ def main():
         between = "<|im_end|>\n<|im_start|>user\n"
         stop = (248044, 248046)
         model_path = find_local()
-        session = Qwen4(model_path, len(prefix)+args.suffix, memory_gib=args.memory_gib)
+        limit = None if args.suffix is None else len(prefix) + args.suffix
+        session = Qwen4(model_path, limit, memory_gib=args.memory_gib)
     else:
         model_path = Path(".models") / args.model
         model, tok = load_local(model_path)
@@ -93,11 +95,8 @@ def main():
         stop = tok.eos_token_ids
         page, ram = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32),
                      "qwen3moe": (512, 64)}[args.model]
-        # The chat default may exceed a small model's window: stay inside it.
-        limit = min(len(prefix)+args.suffix, model.args.max_position_embeddings)
-        if limit <= len(prefix) + args.tokens:
-            parser.error("Documento troppo lungo per la finestra del modello")
-        args.suffix = limit - len(prefix)
+        limit = (None if args.suffix is None else
+                 min(len(prefix)+args.suffix, model.args.max_position_embeddings))
         session = Session(model, context_limit=limit,
                           page_tokens=page, ram_bytes=ram<<20, disk_bytes="auto",
                           workspace_bytes=_bytes(args.workspace_mib), lookahead=True,
@@ -108,6 +107,13 @@ def main():
         return store.stats() if store else {}
 
     with session as s:
+        c = s.cache
+        # Include the hot ring. The disk budget is a ceiling, not an allocation.
+        disk_pages = c.store.limit // (c.store.layers * c.store.record_bytes)
+        context = min(c.context, (c.slots + disk_pages) * c.page)
+        if context <= len(prefix) + args.tokens:
+            parser.error("Documento troppo lungo per la finestra del modello o lo spazio SSD")
+        args.suffix = context - len(prefix)
         t = time.perf_counter()
         if args.cache_dir:
             from .persistence import persistent_prefix
@@ -138,7 +144,7 @@ def main():
                 piece = encode((between if history[len(prefix):] else joint) + line.strip())
                 ids = history + piece
                 if len(ids) + args.tokens > len(prefix) + args.suffix:
-                    print("Conversazione piena: aumenta --suffix o riparti", file=sys.stderr)
+                    print("Conversazione piena: limite di contesto o SSD raggiunto", file=sys.stderr)
                     continue
                 y = conv.prompt(ids)
             else:
@@ -159,6 +165,8 @@ def main():
             total = time.perf_counter()-t
             print(tok.decode(out), flush=True)
             print(json.dumps(dict(reused=len(prefix), suffix=len(suffix), first_s=first,
+                                  context_limit=context, active_tokens=s.cache.positions[0],
+                                  workspace_reserved_bytes=None if qwen else s.workspace_reserved(),
                                   output_tokens=len(out), total_s=total,
                                   decode_tok_s=(len(out)-1)/(total-first) if len(out) > 1 else None,
                                   **(conv.stats() if conv else {}),

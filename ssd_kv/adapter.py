@@ -74,7 +74,8 @@ class Session:
             try:
                 free = shutil.disk_usage(self.directory or tempfile.gettempdir()).free
                 store.limit = auto_disk_bytes(context, self.cache.page, store.layers,
-                                              store.record_bytes, hidden_bytes, free=free)
+                                              store.record_bytes, hidden_bytes, free=free,
+                                              elastic=context_limit is None)
             except BaseException:
                 self.cache.close()
                 raise
@@ -183,7 +184,7 @@ class Session:
             pipeline = self.pipeline if decode or pipelined else None
             if pipeline:
                 if pipeline.auto:
-                    pipeline.resize(self.headroom())
+                    pipeline.resize(self.headroom() if n == 1 else self.headroom(n))
                 pipeline.predict(0)
             hidden = self.model.model.embed_tokens(mx.array([ids]))
             i = 0
@@ -266,7 +267,29 @@ class Session:
             self.close()
             raise
 
-    def headroom(self):
+    def workspace_reserved(self, incoming=1):
+        """Charge cache residency for the live sequence, not unused positions.
+
+        Keep self.workspace as the hard ceiling for kernel choice and prefill
+        planning. Round up to a page so the caches need not resize per token.
+        Derive from the cursor so snapshots and rewinds work without callbacks.
+        """
+        if not self.auto_workspace:
+            return self.workspace
+        c = self.cache
+        end = c.positions[0] + incoming
+        tokens = min(c.context, (end + c.page - 1) // c.page * c.page)
+        kv = c.store.page_bytes // c.page
+        hidden = 2 * self.model.args.hidden_size
+        inside = self.pipeline.inside if self.pipeline else 0
+        ahead = 0
+        if self.pipeline and self.pipeline.pool:
+            # File records include a header and alignment padding.
+            ahead = min(self.pipeline.ahead, c.cold_count(tokens)) * c.store.record_bytes
+        need = max(tokens * (kv + hidden), 3 * tokens * kv + inside + ahead)
+        return min(self.workspace, need)
+
+    def headroom(self, incoming=1):
         """Free RAM left for resident KV pages after the system margin and the
         workspace. MLX's pool of freed buffers counts as free: it is reused
         before new memory. Negative under kernel memory pressure
@@ -288,8 +311,9 @@ class Session:
             mx.clear_cache()
             level = pressure_level()
         free = psutil.virtual_memory().available + mx.get_cache_memory()
+        reserved = self.workspace_reserved(incoming)
         if experts is None:
-            room = free - self.margin - self.workspace
+            room = free - self.margin - reserved
             # The kernel's pressure level sees compression and swap that
             # available memory hides: release half on a warning, all when critical.
             if level >= 4:
@@ -298,7 +322,7 @@ class Session:
                 return min(room, -(held // 2))
             return room
         # Memory to share between KV pages and experts, both counted in.
-        pool = free - self.margin - self.workspace + held + experts.cached
+        pool = free - self.margin - reserved + held + experts.cached
         if level >= 2:
             # Under pressure give back a quarter of what both hold (all but
             # the floor when critical), taken from the experts first.

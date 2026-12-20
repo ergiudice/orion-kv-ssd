@@ -1,4 +1,4 @@
-# Prefill e domande indipendenti
+# Prefill e chat
 
 Dalla radice del progetto, usa un documento UTF-8. Il programma prepara il documento una volta, poi accetta una domanda per riga. Scrivi `esci` per terminare.
 
@@ -8,13 +8,19 @@ Dalla radice del progetto, usa un documento UTF-8. Il programma prepara il docum
 .venv/bin/python -m ssd_kv.document README.it.md --model qwen4 --memory-gib 8
 ```
 
-La finestra riservata alla domanda e alla risposta è di 512 token (`--suffix`), di cui al massimo 32 per la risposta (`--tokens`). Include il testo aggiunto dal template. SmolLM2, Llama e Defiant usano il template chat. Il documento e il suffisso vengono tokenizzati separatamente. Qwen4 usa completamento testuale, KV mista e un passo di decode per ogni token della domanda. Domande molto lunghe possono quindi essere costose. Il tempo `first_s` di ogni domanda esclude il caricamento iniziale `prefill_s`.
+La chat cresce fino alla finestra nativa del modello e al limite del file KV calcolato all’avvio. `--suffix N` limita la somma di domande e risposte oltre il prefisso. Con `--no-chat` ogni domanda ha 512 token di margine predefinito. Il comando riserva spazio per la prossima risposta (32 token di default, `--tokens`). Include il testo aggiunto dal template. SmolLM2, Llama e Defiant usano il template chat. Il documento e il suffisso vengono tokenizzati separatamente. Qwen4 usa completamento testuale, KV mista e un passo di decode per ogni token della domanda. Domande molto lunghe possono quindi essere costose. Il tempo `first_s` di ogni domanda esclude il caricamento iniziale `prefill_s`.
 
 ## Stato riutilizzato
 
 `SharedPrefix(session, ids)` richiede una sessione nuova con modello e opzioni invariati. `start(ids_completi)` verifica la corrispondenza esatta dei token iniziali. Le richieste sono sequenziali. Il prefisso resta nel file KV temporaneo originale. Si conservano anche i token, i logits finali, una copia delle pagine recenti e, quando presenti, stati ricorrenti e indici QSA. Questa memoria aggiuntiva è esterna al budget del solo anello KV. `hot_copy_bytes` misura la sola copia delle pagine.
 
-Con `--no-chat`, prima di ogni nuova domanda il motore tronca le pagine aggiunte, ripristina gli stati del documento e dal riuso delle pagine di decode toglie solo quelle aggiunte dopo il documento: le pagine del documento restano in RAM, quindi la domanda successiva non le rilegge. I pesi già caricati possono restare in cache. Per impostazione predefinita il riuso termina alla chiusura. Per riaprire lo stesso documento in un altro processo vedi [persistenza facoltativa](persistenza.md). Non condividere la sessione tra utenti. Per cambiare documento avvia una sessione nuova. Il confronto numerico corretto usa gli stessi confini fra prefill e continuazione. Elaborare documento e domanda in un unico prefill può dare risultati diversi, specie con KV compressa.
+Con `--no-chat`, prima di ogni nuova domanda il motore tronca le pagine aggiunte, ripristina gli stati del documento e dal riuso delle pagine di decode toglie solo quelle aggiunte dopo il documento: le pagine del documento restano in RAM, quindi la domanda successiva non le rilegge. I pesi già caricati possono restare in cache. La conversazione termina alla chiusura. Il documento è [persistente](persistenza.md) per impostazione predefinita. Non condividere la sessione tra utenti. Per cambiare documento avvia una sessione nuova. Il confronto numerico corretto usa gli stessi confini fra prefill e continuazione. Elaborare documento e domanda in un unico prefill può dare risultati diversi, specie con KV compressa.
+
+## Memoria dinamica
+
+In modalità automatica il tetto del workspace resta stabile per la scelta dei kernel. Per decidere quante pagine ed esperti tenere residenti, la sessione standard sottrae solo lo spazio necessario per la sequenza attiva e il prossimo passo, arrotondato alla pagina. La quota scende al ripristino di un prefisso più breve. Un workspace numerico resta fisso. I contatori `context_limit`, `active_tokens` (posizione KV) e `workspace_reserved_bytes` (stima per il passo successivo, assente o null su Qwen4) distinguono limite, uso e riserva logica. Il picco del processo va misurato separatamente.
+
+Gli indici selettivi crescono per blocchi. Il layout delle pagine recenti resta stabile. Nella chat Qwen4 automatica la copia compressa cresce fino a 384 MiB. Oltre quella soglia l’attenzione recupera le pagine selezionate dal file. La selezione delle chiavi è nativa del modello. Il server conserva il proprio tetto `--context`.
 
 ## Attivazioni temporanee
 

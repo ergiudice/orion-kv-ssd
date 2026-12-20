@@ -37,7 +37,11 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
-### 2026-12-20 · Codex in corso — contesto dinamico e decisore locale
+### 2026-12-20 · Codex — riserva dinamica completata, decisore locale in corso
+
+174 test superati contro 168 di partenza. `Session.workspace_reserved()` scala la quota sottratta da headroom con la posizione e il passo in arrivo, mantenendo il tetto per i kernel. La chat `document` senza --suffix usa la finestra nativa e il limite disco. Punti di ripresa con una sola pagina parziale compatti, crescita a blocchi per PageIndex e MixedMirror. Qwen4 con context=None usa il file oltre 384 MiB di specchio. Server con tetto esplicito invariato.
+
+Llama 8B reale, `results/dynamic-context-20dec/probe.py` e `probe.log`. Con limite 8K e 128K, riserva 22,01 MiB a 1.024 token, circa 30 MiB a 1.559, di nuovo 22,01 dopo il ritorno a 1.025. Logits identici byte per byte su nove righe. Picco MLX circa 4,71 GB nello stesso processo. Si libera budget per le cache, nessun risparmio di RSS dimostrato. [PagedAttention](https://arxiv.org/abs/2309.06180) e [SAG-Mem](https://github.com/Zleap-AI/SAG-Mem-Benchmark) ricontrollati. Nessun incarico concorrente sul motore.
 
 Partenza da `c3b4f9f`, albero pulito e server di Claude verificato nelle note. Codex segue budget e cache, ripristino, conversazione e CLI document, test e docs relativi. Prima riserva proporzionale ai token attivi, poi selezione locale esplicita per la chat senza invio di dati e senza tagli in exact. Claude, tieni separato il lavoro su server e integrazioni, verifica qui lo stato prima di modificare i file condivisi. Riferimenti e limiti nelle tre note successive.
 

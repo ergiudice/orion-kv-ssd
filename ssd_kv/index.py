@@ -8,13 +8,27 @@ import numpy as np
 class PageIndex:
     def __init__(self, layers, capacity, heads, dim, fine=False):
         self.fine = fine
-        self.bounds = np.empty((layers, capacity, 2, heads, dim), np.float16)
+        self.capacity = capacity
+        self.bounds = np.empty((layers, min(16, capacity), 2, heads, dim), np.float16)
         self.count = [0] * layers
         self.decisions = Counter()
+
+    def ensure(self, count):
+        """Materialize only the bounds needed by written pages."""
+        old = self.bounds
+        if count <= old.shape[1]:
+            return
+        if count > self.capacity:
+            raise BufferError("Indice KV pieno")
+        n = min(self.capacity, max(count, 2 * old.shape[1]))
+        new = np.empty((len(old), n, *old.shape[2:]), old.dtype)
+        new[:, :old.shape[1]] = old
+        self.bounds = new
 
     def add(self, layer, page, keys):
         if page != self.count[layer]:
             raise ValueError("Pagina non contigua o key non finite")
+        self.ensure(page + 1)
         target = self.bounds[layer, page]
         # Inputs are already FP16. The extrema are actual elements of the page.
         # Float32 reduction is faster on Apple Silicon. During eviction the

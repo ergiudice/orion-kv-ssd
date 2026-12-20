@@ -71,9 +71,12 @@ def auto_workspace(context, kv_token_bytes, hidden_bytes, *, reuse=0, available=
     return workspace, workspace < layer
 
 
-def auto_disk(context, page, layers, record_bytes, hidden_bytes, *, free):
+def auto_disk(context, page, layers, record_bytes, hidden_bytes, *, free, elastic=False):
     """SSD space for the whole KV file plus hidden spill, checked against free space."""
     need = (context + page - 1) // page * layers * record_bytes + context * hidden_bytes
+    if elastic:
+        # A native window is a ceiling, not a promise to fill the whole SSD.
+        return min(need, max(0, free - 2 * GIB))
     if need > max(0, free - 2 * GIB):
         raise ValueError(f"Spazio SSD insufficiente: servono {need/GIB:.1f} GiB "
                          f"più 2 GiB di margine, liberi {free/GIB:.1f} GiB")

@@ -185,6 +185,7 @@ def generate(model, tok, args, prompt):
                               decode_steps_s=round(steps/elapsed, 3) if steps and elapsed else None,
                               layer_first=s.layer_first, layer_first_tokens=s.layer_first_tokens,
                               workspace_mib=s.workspace >> 20, workspace_auto=s.auto_workspace,
+                              workspace_reserved_bytes=s.workspace_reserved(),
                               spill_hidden=s.spill_hidden, disk_limit_mib=store.limit >> 20,
                               prefill_tile=s.tile,
                               ssd_bits=store.bits, fused_calls=s.fused_calls, stream_calls=s.stream_calls,
