@@ -67,7 +67,7 @@ Per ogni lunghezza, tutti e cinque gli argmax di exact coincidono con la baselin
 | `--prefetch` | spento | Avvia la lettura della pagina successiva con un solo worker. |
 | `--workspace-mib` | auto | Memoria aggiuntiva per il prefisso, l’attenzione fusa e il riuso. `auto` usa la RAM libera fino a quanto serve all'intero contesto e lascia libero un quarto della memoria disponibile (almeno 1,5 GiB). Se uno strato intero non entra, le attivazioni vanno sull'SSD; sotto quella soglia resta la lettura per pagine. `0` forza la lettura per pagine. |
 | `--reuse-mib` | 0 | Parte dello spazio temporaneo da riservare alle pagine frequenti, fino a metà del totale. |
-| `--lookahead` | spento | Anticipa la lettura per lo strato successivo e abilita anche `--prefetch`. |
+| `--lookahead` | spento | Anticipa la lettura per lo strato successivo e abilita anche `--prefetch`. Con `--workspace-mib auto` lo spazio di lavoro comprende anche la finestra di lettura, così il decode resta sull'attenzione fusa, il percorso di riferimento. L'attenzione fusa di ogni strato parte in modo asincrono: mentre la GPU calcola, Orion legge le pagine dello strato successivo e salva K/V di quello precedente, con logits identici bit a bit (Llama 8B a 1K: 5,8 → 14,2 tok/s senza lettura anticipata, 16,6 con). |
 | `--ssd-bits` | 16 | Precisione delle pagine su file. 8 e 4 bit introducono approssimazione. |
 | `--cached` | spento | Lascia attiva la cache ordinaria del filesystem. Su Mac il default richiede F_NOCACHE. |
 | `--tokens` | 32 | Limite di generazione greedy, con arresto su EOS. |

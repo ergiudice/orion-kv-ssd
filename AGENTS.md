@@ -37,6 +37,30 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-20 · Claude Code completato — decode senza attese per strato, percorso fuso con lettura anticipata
+
+Richiesta dell'utente: ridurre le sincronizzazioni per strato nel decode, mantenendo i risultati identici. Dati in `results/sync-20dec/` (`bench.py`, `prof.py`, `run32k.sh`, `*.npz`, log a 32K). Riferimento: `generate_step` di [MLX-LM](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/generate.py), che usa `mx.async_eval` per sovrapporre CPU e GPU.
+
+**Cosa cambia (interfaccia):**
+- `Session.step`: niente `mx.eval(q, k, v)` per strato, tranne quando la query serve sulla CPU (selezione con `fraction != 1` o previsione InfiniGen). `fused(..., wait=False, extra=(k, v))` avvia l'attenzione con `mx.async_eval`. L'append di K/V di uno strato avviene dopo le letture dello strato successivo, quindi pread e copie si sovrappongono al calcolo GPU. Le pagine importate sono copie (`mx.array`), quindi la mutazione del ring caldo resta sicura. Aritmetica invariata.
+- `budget.auto_workspace(..., lookahead=False)`: con lettura anticipata il workspace automatico vale 4× la KV di uno strato più il riuso, invece di 3×.
+
+**Scoperta:** prima, con `lookahead=True` (sempre attivo in `ssd_kv.document`), il quarto riservato alla lettura anticipata faceva fallire il controllo del percorso fuso. Il decode girava sul percorso CPU per pagine (`attention._decode`), che non è il riferimento. Su Qwen3-MoE a 1K cambiava già il testo ("set_cache_dir" invece di "set_workspace_size"). Ora `document` decodifica sul percorso fuso di riferimento, quindi le risposte di Defiant, Llama e Qwen3-MoE a 32K differiscono da quelle di `bench-all-20dec` (Qwen4 ha un percorso proprio e non cambia).
+
+**Misure, logits identici bit a bit al percorso fuso precedente** (SHA uguali in tutti i casi):
+
+| | vecchio fuso | vecchio con lettura anticipata (CPU, non riferimento) | nuovo, lettura anticipata | MLX-LM tutto in RAM |
+|---|---:|---:|---:|---:|
+| Llama 8B 1K | 5,8 | 10,0 | **16,6** (14,2 senza) | 19,5 |
+| Llama 8B 8K | 2,6 | 3,1 | **5,3** | — |
+| Defiant 1K | 7,3 | 7,6 | **10,4** | — |
+| Defiant 8K | 5,0 | 6,3 | **8,2** | — |
+| Qwen3-MoE 1K | 4,0 | 6,7 | 6,1 (4,5 senza) | — |
+
+**A 32K** (`document`, riapertura dalla copia salvata, stesse domande): Defiant 4,4/4,3 tok/s contro 4,5, Llama 1,57 contro 1,78, Qwen3-MoE 1,66/1,60 contro 1,77/1,70 (cache esperti 4,1 GB contro 6,9 GB per meno RAM libera all'avvio). A 32K il decode non è più limitato dalle attese: ogni passo rilegge dal file tutta la KV (Llama circa 4 GB) e il percorso fuso la copia in MLX. Il percorso CPU era più veloce del 5–12%, ma non è il riferimento. Prossimo passo proposto: tenere in RAM come array MLX le pagine fredde quando la RAM libera lo consente (riuso automatico), così da non rileggerle né ricopiarle a ogni passo. È una scelta di budget, da decidere con l'utente.
+
+149 test superati (2 nuovi in `tests/test_accelerated.py`).
+
 ### 2026-12-20 · Claude Code completato — adattatore MoE su modello reale e benchmark completo
 
 L'utente ha approvato il download di Qwen3-30B-A3B 4 bit MLX (`mlx-community/Qwen3-30B-A3B-4bit`, 17,2 GB, in `.models/qwen3moe`, non versionato) e ha chiesto un benchmark di tutto.

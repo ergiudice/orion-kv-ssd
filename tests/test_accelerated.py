@@ -163,3 +163,29 @@ def test_auto_ram_budget_is_deterministic_and_sufficient(tmp_path):
         assert a.cache.ram_bytes == b.cache.ram_bytes and a.cache.slots >= 2
         ids = list(range(32))*8 + [3]
         assert np.array_equal(np.asarray(a.prefill(ids)), np.asarray(b.prefill(ids)))
+
+
+def test_auto_workspace_leaves_fused_decode_room_for_lookahead():
+    from ssd_kv.budget import GIB, auto_workspace
+    ws, _ = auto_workspace(32768, 4096, 2048, available=16*GIB, lookahead=True)
+    assert ws == 4*32768*4096
+    ws, _ = auto_workspace(32768, 4096, 2048, reuse=GIB//4, available=16*GIB, lookahead=True)
+    assert ws == 4*32768*4096 + GIB//4
+
+
+def test_lookahead_decode_is_fused_and_bit_identical(tmp_path):
+    # Lookahead and the deferred, asynchronous per-layer evaluation change
+    # only when work runs: logits stay bit-identical to the waiting path.
+    m = small()
+    opts = dict(page_tokens=32, ram_bytes="auto", context_limit=512, directory=tmp_path,
+                disk_bytes="auto", workspace_bytes="auto")
+    ids = list(range(32))*7 + [3]
+    with Session(m, lookahead=True, **opts) as a, Session(m, **opts) as b:
+        x, y = a.prefill(ids), b.prefill(ids)
+        for t in [4, 9, 2] + list(range(40)):
+            assert np.array_equal(np.asarray(x), np.asarray(y))
+            x, y = a.step([t], decode=True), b.step([t], decode=True)
+        assert np.array_equal(np.asarray(x), np.asarray(y))
+        assert a.fused_calls and not a.stream_calls and not b.stream_calls
+        x, y = a.step(list(range(20)), pipelined=True), b.step(list(range(20)), pipelined=True)
+        assert np.array_equal(np.asarray(x), np.asarray(y))

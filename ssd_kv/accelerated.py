@@ -79,7 +79,10 @@ def _spill(cache, index, state):
         cache.append(index, keys[:, i:i+cache.page], values[:, i:i+cache.page])
 
 
-def fused(q, k, v, history, scale):
+def fused(q, k, v, history, scale, *, wait=True, extra=()):
+    """wait=False starts the GPU work and returns: the caller overlaps the next
+    layer's reads and must not mutate the hot ring before evaluating `extra`.
+    Imported pages are copies (mx.array), so only the evaluation order changes."""
     keys, values = [], []
     for page in history:
         if isinstance(page, np.ndarray):
@@ -93,5 +96,8 @@ def fused(q, k, v, history, scale):
         q[None], k[None], v[None], scale=scale,
         mask="causal" if q.shape[1] > 1 else None)
     # Complete imports and consume the hot ring before its next mutation.
-    mx.eval(out)
+    if wait:
+        mx.eval(out, *extra)
+    else:
+        mx.async_eval(out, *extra)
     return out[0]

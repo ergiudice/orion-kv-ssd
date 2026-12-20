@@ -75,7 +75,7 @@ class Session:
             pending = experts.budget - experts.cached if experts is not None else 0
             workspace_bytes, spill = auto_workspace(
                 context, store.page_bytes // self.cache.page, hidden_bytes, reuse=reuse_bytes,
-                available=max(0, psutil.virtual_memory().available - pending))
+                available=max(0, psutil.virtual_memory().available - pending), lookahead=lookahead)
             self.workspace = workspace_bytes
             self.spill_hidden = spill_hidden or spill
             if reuse_bytes > workspace_bytes // 2:
@@ -160,6 +160,9 @@ class Session:
                 pipeline.predict(0)
             hidden = self.model.model.embed_tokens(mx.array([ids]))
             i = 0
+            # K/V of the previous full-attention layer, appended once this
+            # layer's reads are done: the GPU computes it meanwhile.
+            pending = None
             for number, layer in enumerate(self.model.layers):
                 if number in self.recurrent:
                     hidden = layer(hidden, cache=self.recurrent[number])
@@ -182,7 +185,9 @@ class Session:
                 k = a.rope(k.transpose(0, 2, 1, 3), offset=pos)[0]
                 guess = (self._next_query(number, hidden, pos)
                          if pipeline and decode and self.predictive and self.cache.fraction != 1 else None)
-                mx.eval(q, k, v, *([guess] if guess is not None else []))
+                if guess is not None or decode and self.cache.fraction != 1:
+                    # The selector and the read predictor need the query on the CPU.
+                    mx.eval(q, k, v, *([guess] if guess is not None else []))
                 selected = self.cache.selected(i, query=q if decode else None)
                 if guess is not None and i + 1 < len(self.cache.positions):
                     # InfiniGen: residual streams change little between layers,
@@ -200,12 +205,14 @@ class Session:
                 pages = (pipeline.blocks(i, selected, fast) if pipeline else
                          self.cache.blocks(i, pages=selected, lazy=fast))
                 if fast:
-                    out = fused(q, k, v, pages, a.scale)
+                    out = fused(q, k, v, pages, a.scale, wait=False, extra=(k, v))
                     self.fused_calls += 1
                 else:
                     out = exact(q, k, v, pages, a.scale, self.cache.queued)
                     self.stream_calls += 1
-                self.cache.append(i, np.asarray(k), np.asarray(v))
+                if pending is not None:
+                    self.cache.append(pending[0], np.asarray(pending[1]), np.asarray(pending[2]))
+                pending = (i, k, v)
                 i += 1
                 out = out.transpose(1, 0, 2).reshape(1, n, -1)
                 if gate is not None:
@@ -213,6 +220,9 @@ class Session:
                 hidden = hidden + a.o_proj(out)
                 hidden = hidden + layer.mlp(layer.post_attention_layernorm(hidden))
                 del k, v, q, out
+            if pending is not None:
+                self.cache.append(pending[0], np.asarray(pending[1]), np.asarray(pending[2]))
+                pending = None
             if not readout:
                 if not mx.all(mx.isfinite(hidden)).item():
                     raise FloatingPointError("Stato non finito")
