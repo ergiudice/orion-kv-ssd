@@ -1,0 +1,564 @@
+"""OpenAI-compatible HTTP server for one local Orion model.
+
+    .venv/bin/python -m ssd_kv.server --model defiant --context 32768
+
+Clients and agents (OpenCode, Unsloth Studio Connections, the OpenAI SDK)
+point their base URL at http://127.0.0.1:8080/v1. Endpoints:
+GET /v1/models, GET /health, POST /v1/chat/completions (streaming or not,
+tools, reasoning). One request runs at a time; every request reuses the part
+of the conversation already in the session (ssd_kv.conversation), so an
+agent that resends its whole history only pays for the new messages.
+
+Greedy by default (temperature 0): the same request gives the same answer,
+token for token. A temperature above 0 samples with MLX-LM's sampler.
+Prompts and answers are never logged. Reference for the wire format:
+MLX-LM's server (mlx_lm/server.py) and the OpenAI chat completions API.
+"""
+import argparse
+import json
+import queue
+import sys
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import mlx.core as mx
+
+from .conversation import Conversation
+
+PAGES = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32), "qwen3moe": (512, 64)}
+
+
+class RequestError(ValueError):
+    def __init__(self, message, status=400, code="invalid_request_error"):
+        super().__init__(message)
+        self.status, self.code = status, code
+
+
+class Stream:
+    """Turn generated token ids into content, reasoning and tool-call text.
+
+    Markers (think and tool-call tokens) can span several tokens: ids that
+    may still start a marker wait in `pending` and never reach the text."""
+
+    def __init__(self, tok, reasoning=False):
+        self.tok = tok
+        markers = {}
+        for state, start, end in (("reasoning", "think_start", "think_end"),
+                                  ("tool", "tool_call_start", "tool_call_end")):
+            a, b = getattr(tok, start, None), getattr(tok, end, None)
+            if a and b:
+                markers[tuple(tok.encode(a, add_special_tokens=False))] = ("open", state)
+                markers[tuple(tok.encode(b, add_special_tokens=False))] = ("close", state)
+        self.markers = markers
+        self.state = "reasoning" if reasoning else "content"
+        self.pending = []
+        self.detok = tok.detokenizer
+        self.tool = ""
+
+    def _flush(self, token):
+        self.detok.add_token(token)
+        return self._take()
+
+    def _take(self):
+        text = self.detok.last_segment
+        if not text:
+            return []
+        if self.state == "tool":
+            self.tool += text
+            return []
+        return [(self.state, text)]
+
+    def _switch(self, kind, state):
+        self.detok.finalize()
+        events = self._take()
+        self.detok = self.tok.detokenizer
+        if kind == "open":
+            self.state = state
+            self.tool = ""
+        elif state == self.state:
+            if state == "tool":
+                events.append(("tool", self.tool))
+                self.tool = ""
+            self.state = "content"
+        return events
+
+    def add(self, token):
+        self.pending.append(token)
+        events = []
+        while self.pending:
+            seq = tuple(self.pending)
+            hit = next(((m, v) for m, v in self.markers.items() if seq[-len(m):] == m), None)
+            if hit is not None:
+                marker, (kind, state) = hit
+                for t in self.pending[:-len(marker)]:
+                    events += self._flush(t)
+                self.pending = []
+                events += self._switch(kind, state)
+                break
+            if any(m[:len(seq)] == seq for m in self.markers):
+                break  # may still become a marker: wait
+            events += self._flush(self.pending.pop(0))
+        return events
+
+    def close(self):
+        events = []
+        for t in self.pending:
+            events += self._flush(t)
+        self.pending = []
+        self.detok.finalize()
+        events += self._take()
+        if self.state == "tool" and self.tool:
+            events.append(("tool", self.tool))  # truncated call: parser decides
+        return events
+
+
+def normalize(messages):
+    """OpenAI messages -> what chat templates expect (as MLX-LM's server)."""
+    out = []
+    for m in messages:
+        if not isinstance(m, dict) or "role" not in m:
+            raise RequestError("Messaggio non valido")
+        m = dict(m)
+        content = m.get("content")
+        if isinstance(content, list):
+            if any(p.get("type") != "text" for p in content):
+                raise RequestError("Solo contenuti di testo")
+            m["content"] = "".join(p["text"] for p in content)
+        elif content is None:
+            m["content"] = ""
+        calls = []
+        for call in m.get("tool_calls") or []:
+            call = dict(call)
+            func = dict(call.get("function") or {})
+            if isinstance(func.get("arguments"), str):
+                try:
+                    func["arguments"] = json.loads(func["arguments"] or "{}")
+                except json.JSONDecodeError as exc:
+                    raise RequestError(f"Argomenti dello strumento non JSON: {exc}")
+            call["function"] = func
+            calls.append(call)
+        if calls:
+            m["tool_calls"] = calls
+        out.append(m)
+    return out
+
+
+class Engine:
+    """Up to `slots` conversations, each a session on the same weights.
+
+    Agents interleave unrelated requests (OpenCode titles a session while
+    its agent works). Each request goes to the conversation that already
+    holds the longest prefix of it; a request that matches none opens a new
+    conversation or replaces the least recently used one. A failed step
+    rebuilds only its conversation.
+
+    MLX binds lazy work to the thread that created it, so every MLX call
+    runs on one worker thread; HTTP threads only exchange token ids."""
+
+    def __init__(self, build, tok, context, name, stop=(), slots=2):
+        self.build, self.tok, self.context, self.name = build, tok, context, name
+        self.stop = set(tok.eos_token_ids) | set(stop)
+        self.lock = threading.Lock()
+        self.slots, self.max_slots, self.clock = [], max(1, slots), 0
+        self.worker = ThreadPoolExecutor(1, thread_name_prefix="orion-mlx")
+        self.worker.submit(self._open).result()
+
+    @property
+    def conv(self):
+        return self.slots[0]["conv"]
+
+    @property
+    def session(self):
+        return self.slots[0]["session"]
+
+    def close(self):
+        def shut():
+            for slot in self.slots:
+                slot["session"].close()
+        self.worker.submit(shut).result()
+        self.worker.shutdown()
+
+    def _open(self, slot=None):
+        if slot is not None:
+            slot["session"].close()
+            self.slots.remove(slot)
+        session = self.build()
+        slot = dict(session=session, conv=Conversation(session), used=self.clock)
+        self.slots.insert(0, slot)
+        return slot
+
+    def _pick(self, ids):
+        """The conversation sharing the longest prefix; else an empty one, a
+        new one, or the least recently used. The chosen one goes first, so
+        self.conv is the one serving."""
+        best = max(self.slots, key=lambda sl: (sl["conv"].match(ids), sl["used"]))
+        if best["conv"].match(ids) <= 0:
+            empty = [sl for sl in self.slots if not sl["conv"].tokens]
+            if empty:
+                best = empty[0]
+            elif len(self.slots) < self.max_slots:
+                best = self._open()
+            else:
+                best = min(self.slots, key=lambda sl: sl["used"])
+        self.slots.remove(best)
+        self.slots.insert(0, best)
+        self.clock += 1
+        best["used"] = self.clock
+        return best
+
+    def render(self, body):
+        messages = normalize(body.get("messages") or [])
+        if not messages:
+            raise RequestError("Servono dei messaggi")
+        tools = body.get("tools") or None
+        if tools and not getattr(self.tok, "has_tool_calling", False):
+            raise RequestError("Questo modello non supporta le chiamate di strumenti")
+        kwargs = dict(body.get("chat_template_kwargs") or {})
+        if body.get("model") == self.name + "-nothink":
+            kwargs["enable_thinking"] = False
+        try:
+            text = self.tok.apply_chat_template(messages, tools=tools, tokenize=False,
+                                                add_generation_prompt=True, **kwargs)
+            bare = self.tok.apply_chat_template(messages, tools=tools, tokenize=False,
+                                                add_generation_prompt=False, **kwargs)
+        except Exception as exc:  # template errors are the client's input
+            raise RequestError(f"Template chat: {exc}")
+        ids = self.tok.encode(text, add_special_tokens=False)
+        # Where the messages end and the opening of the answer begins: the
+        # next request shares the history up to here (Conversation.prompt).
+        mark = None
+        if text.startswith(bare) and len(bare) < len(text):
+            head = self.tok.encode(bare, add_special_tokens=False)
+            if ids[:len(head)] == head:
+                mark = len(head)
+        return ids, tools, mark
+
+    def reasoning_open(self, ids):
+        """The prompt itself opened a reasoning block (thinking templates)."""
+        start, end = getattr(self.tok, "think_start", None), getattr(self.tok, "think_end", None)
+        if not start or not end:
+            return False
+        a = tuple(self.tok.encode(start, add_special_tokens=False))
+        b = tuple(self.tok.encode(end, add_special_tokens=False))
+        def last(seq):
+            n = len(seq)
+            return max((i for i in range(len(ids) - n + 1) if tuple(ids[i:i+n]) == seq), default=-1)
+        return last(a) > last(b)
+
+    def generate(self, ids, max_tokens, body, mark=None):
+        """Yield token ids; stops on end-of-turn tokens (not yielded) or length.
+        Closing the generator stops the worker after its current token."""
+        if len(ids) + 1 > self.context:
+            raise RequestError(f"Il prompt ({len(ids)} token) supera il contesto di "
+                               f"{self.context} token", code="context_length_exceeded")
+        max_tokens = min(max_tokens, self.context - len(ids))
+        out, cancel = queue.Queue(), threading.Event()
+
+        def work():
+            slot = None
+            try:
+                sampler = sampler_for(body)
+                slot = self._pick(ids)
+                conv = slot["conv"]
+                before = conv.reused
+                y = conv.prompt(ids, mark)
+                self.cached = conv.reused - before
+                for i in range(max_tokens):
+                    token = int(mx.argmax(y).item()) if sampler is None else int(
+                        sampler((y - mx.logsumexp(y))[None]).item())
+                    if token in self.stop:
+                        return out.put(("end", "stop"))
+                    out.put(("token", token))
+                    if cancel.is_set():
+                        return out.put(("end", "stop"))
+                    if i + 1 < max_tokens:
+                        y = conv.step(token)
+                out.put(("end", "length"))
+            except RequestError as exc:
+                out.put(("error", exc))
+            except BaseException as exc:
+                # A failed step closes the session: start a fresh one for the next request.
+                try:
+                    if slot is not None:
+                        self._open(slot)
+                finally:
+                    out.put(("error", exc))
+
+        self.worker.submit(work)
+        try:
+            while True:
+                kind, value = out.get()
+                if kind == "token":
+                    yield value
+                elif kind == "end":
+                    self.finish = value
+                    return
+                else:
+                    raise value
+        finally:
+            cancel.set()
+
+
+def sampler_for(body):
+    """Runs on the MLX worker: the seed and sampler state live there."""
+    temp = float(body.get("temperature") or 0.0)
+    if temp < 0:
+        raise RequestError("Temperatura negativa")
+    if temp == 0:
+        return None
+    if body.get("seed") is not None:
+        mx.random.seed(int(body["seed"]))
+    from mlx_lm.sample_utils import make_sampler
+    return make_sampler(temp, top_p=float(body.get("top_p") or 0.0),
+                        min_p=float(body.get("min_p") or 0.0), top_k=int(body.get("top_k") or 0))
+
+
+def parse_tools(tok, blocks, tools):
+    calls = []
+    for text in blocks:
+        try:
+            parsed = tok.tool_parser(text, tools)
+        except (ValueError, KeyError, json.JSONDecodeError):
+            continue  # truncated or malformed: dropped, as MLX-LM does
+        for call in parsed if isinstance(parsed, list) else [parsed]:
+            call = dict(call)
+            args = call.get("arguments", {})
+            calls.append(dict(id=call.pop("id", None) or f"call_{uuid.uuid4().hex[:24]}",
+                              type="function",
+                              function=dict(name=call.get("name"),
+                                            arguments=args if isinstance(args, str)
+                                            else json.dumps(args, ensure_ascii=False))))
+    return calls
+
+
+def make_handler(engine, api_key=None, stats=False):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "Orion"
+
+        def log_message(self, *args):
+            pass  # never log prompts, paths or clients
+
+        def _json(self, status, payload):
+            data = json.dumps(payload, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _error(self, status, message, code="invalid_request_error"):
+            self._json(status, dict(error=dict(message=message, type=code, code=code)))
+
+        def _authorized(self):
+            if api_key is None:
+                return True
+            if self.headers.get("Authorization") == f"Bearer {api_key}":
+                return True
+            self._error(401, "Chiave API non valida", "invalid_api_key")
+            return False
+
+        def do_GET(self):
+            if not self._authorized():
+                return
+            if self.path.rstrip("/") in ("/v1/models", "/models"):
+                names = [engine.name]
+                if getattr(engine.tok, "has_thinking", False):
+                    names.append(engine.name + "-nothink")  # same model, no reasoning
+                self._json(200, dict(object="list", data=[dict(
+                    id=n, object="model", created=0, owned_by="orion",
+                    context_length=engine.context) for n in names]))
+            elif self.path.rstrip("/") in ("/health", "/v1/health"):
+                self._json(200, dict(status="ok"))
+            else:
+                self._error(404, "Percorso sconosciuto", "not_found")
+
+        def do_POST(self):
+            if not self._authorized():
+                return
+            if self.path.rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
+                return self._error(404, "Percorso sconosciuto", "not_found")
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(body, dict):
+                    raise RequestError("Corpo JSON non valido")
+            except (ValueError, json.JSONDecodeError):
+                return self._error(400, "Corpo JSON non valido")
+            with engine.lock:
+                self.result = dict(error=None)
+                start = time.time()
+                try:
+                    self._chat(body)
+                except RequestError as exc:
+                    self.result["error"] = exc.code
+                    self._error(exc.status, str(exc), exc.code)
+                except (BrokenPipeError, ConnectionResetError):
+                    self.result["error"] = "client_closed"  # tokens so far stay in the conversation
+                except Exception as exc:
+                    self.result["error"] = type(exc).__name__
+                    self._error(500, "Errore interno del motore", "server_error")
+                finally:
+                    if stats:
+                        # Numbers only: never the prompt or the answer.
+                        print(json.dumps(dict(self.result, seconds=round(time.time() - start, 1),
+                                              slots=len(engine.slots))),
+                              file=sys.stderr, flush=True)
+
+        def _chat(self, body):
+            ids, tools, mark = engine.render(body)
+            if float(body.get("temperature") or 0.0) < 0:
+                raise RequestError("Temperatura negativa")
+            limit = body.get("max_completion_tokens") or body.get("max_tokens") or 4096
+            if int(limit) < 1:
+                raise RequestError("max_tokens deve essere positivo")
+            stops = body.get("stop") or []
+            stops = [stops] if isinstance(stops, str) else list(stops)
+            stream = bool(body.get("stream"))
+            usage_in_stream = bool((body.get("stream_options") or {}).get("include_usage"))
+            rid, created = f"chatcmpl-{uuid.uuid4().hex}", int(time.time())
+            parser = Stream(engine.tok, reasoning=engine.reasoning_open(ids))
+            self.result.update(prompt=len(ids), tools=len(tools or []))
+            tokens = engine.generate(ids, int(limit), body, mark)
+            content, reasoning, blocks, count = "", "", [], 0
+            finish = None
+
+            def chunk(delta, reason=None):
+                payload = dict(id=rid, object="chat.completion.chunk", created=created,
+                               model=engine.name, choices=[dict(index=0, delta=delta,
+                                                                finish_reason=reason)])
+                self.wfile.write(b"data: " + json.dumps(payload, ensure_ascii=False).encode()
+                                 + b"\n\n")
+                self.wfile.flush()
+
+            if stream:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                chunk(dict(role="assistant", content=""))
+            tool_index = 0
+
+            def emit(events):
+                nonlocal content, reasoning, tool_index, finish
+                for kind, text in events:
+                    if kind == "content":
+                        if stops:
+                            # Stop sequences end the answer; the text after them is dropped.
+                            joined = content + text
+                            cut = min((joined.find(s) for s in stops if s and s in joined), default=-1)
+                            if cut >= 0:
+                                text = joined[len(content):cut] if cut > len(content) else ""
+                                finish = "stop"
+                        content += text
+                        if stream and text:
+                            chunk(dict(content=text))
+                    elif kind == "reasoning":
+                        reasoning += text
+                        if stream:
+                            chunk(dict(reasoning_content=text, reasoning=text))
+                    else:
+                        blocks.append(text)
+                        if stream:
+                            for call in parse_tools(engine.tok, [text], tools):
+                                chunk(dict(tool_calls=[dict(call, index=tool_index)]))
+                                tool_index += 1
+                    if finish:
+                        return
+
+            for token in tokens:
+                count += 1
+                emit(parser.add(token))
+                if finish:
+                    tokens.close()
+                    break
+            if not finish:
+                emit(parser.close())
+                finish = getattr(engine, "finish", "stop")
+            calls = parse_tools(engine.tok, blocks, tools) if blocks else []
+            if calls and finish == "stop":
+                finish = "tool_calls"
+            self.result.update(cached=getattr(engine, "cached", 0), completion=count,
+                               finish=finish, tool_calls=len(calls))
+            usage = dict(prompt_tokens=len(ids), completion_tokens=count,
+                         total_tokens=len(ids) + count,
+                         prompt_tokens_details=dict(cached_tokens=getattr(engine, "cached", 0)))
+            if stream:
+                chunk({}, finish)
+                if usage_in_stream:
+                    payload = dict(id=rid, object="chat.completion.chunk", created=created,
+                                   model=engine.name, choices=[], usage=usage)
+                    self.wfile.write(b"data: " + json.dumps(payload).encode() + b"\n\n")
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+                return
+            message = dict(role="assistant", content=content or None)
+            if reasoning:
+                message["reasoning_content"] = message["reasoning"] = reasoning
+            if calls:
+                message["tool_calls"] = calls
+            self._json(200, dict(id=rid, object="chat.completion", created=created,
+                                 model=engine.name, usage=usage,
+                                 choices=[dict(index=0, message=message, finish_reason=finish)]))
+
+    return Handler
+
+
+def load(args):
+    from mlx_lm.utils import load_tokenizer
+    if args.model == "qwen4":
+        from .qwen4_run import Qwen4, find_local
+        tok = load_tokenizer(Path(".models/qwen-tokenizer"))
+        path = find_local()
+        build = lambda: Qwen4(path, args.context, memory_gib=args.memory_gib)
+        # Each Qwen4 conversation is a whole engine with its own expert cache: one only.
+        return Engine(build, tok, args.context, "orion-qwen4", stop=(248044, 248046), slots=1)
+    from .adapter import Session
+    from .model import load_local
+    model, tok = load_local(Path(".models") / args.model)
+    page, ram = PAGES[args.model]
+    context = min(args.context, model.args.max_position_embeddings)
+    build = lambda: Session(model, context_limit=context, page_tokens=page, ram_bytes=ram << 20,
+                            disk_bytes="auto", workspace_bytes="auto", lookahead=True,
+                            reuse_bytes="auto", spill_hidden=True, directory=args.directory)
+    return Engine(build, tok, context, f"orion-{args.model}", slots=args.slots)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--model", choices=("smol", "llama8", "defiant", "qwen3moe", "qwen4"),
+                        default="defiant")
+    parser.add_argument("--context", type=int, default=32768, help="token massimi per conversazione")
+    parser.add_argument("--host", default="127.0.0.1", help="solo questo Mac, predefinito")
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--api-key", help="richiedi 'Authorization: Bearer CHIAVE'")
+    parser.add_argument("--memory-gib", type=int, default=12, help="budget Qwen4")
+    parser.add_argument("--directory", default=".", help="volume per il file KV temporaneo")
+    parser.add_argument("--slots", type=int, default=2,
+                        help="conversazioni tenute aperte insieme (Qwen4: sempre 1)")
+    parser.add_argument("--stats", action="store_true",
+                        help="una riga di numeri per richiesta su stderr (mai testi)")
+    args = parser.parse_args()
+    if args.context < 256:
+        parser.error("Contesto troppo piccolo")
+    if args.host not in ("127.0.0.1", "localhost", "::1") and not args.api_key:
+        parser.error("Fuori da questo Mac serve --api-key")
+    mx.set_cache_limit(128 << 20)
+    engine = load(args)
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(engine, args.api_key, args.stats))
+    print(json.dumps(dict(model=engine.name, context=engine.context,
+                          url=f"http://{args.host}:{args.port}/v1")), file=sys.stderr, flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        engine.close()
+
+
+if __name__ == "__main__":
+    main()

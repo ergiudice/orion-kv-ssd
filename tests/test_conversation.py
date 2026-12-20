@@ -103,3 +103,17 @@ def test_document_start_and_points_are_bounded(tmp_path):
         with Session(m, **o) as ref:
             ref_doc = SharedPrefix(ref, doc_ids)
             assert np.array_equal(np.asarray(y), np.asarray(ref_doc.start(doc_ids + [42] * 10)))
+
+
+def test_mark_saves_the_point_the_next_request_shares(tmp_path):
+    m = small()
+    o = opts(tmp_path)
+    history, opening = list(range(30, 90)), [5, 6, 7]
+    with Session(m, **o) as s:
+        conv = Conversation(s)
+        y1 = conv.prompt(history + opening, mark=len(history))
+        # Next request: same history, the answer re-rendered without the opening.
+        y2 = conv.prompt(history + [9] * 40)
+        assert conv.reused == len(history)
+    assert np.array_equal(np.asarray(y1), replay(m, o, [history, opening])[-1])
+    assert np.array_equal(np.asarray(y2), replay(m, o, [history, [9] * 40])[-1])

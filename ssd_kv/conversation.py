@@ -17,7 +17,7 @@ from .prefix import SharedPrefix
 
 
 class Conversation:
-    def __init__(self, session, *, start=None, keep=3):
+    def __init__(self, session, *, start=None, keep=6):
         """start: a SharedPrefix (for example a document restored from disk)
         already loaded in the session. Without it the session must be fresh
         and the empty state becomes the first saved point."""
@@ -55,8 +55,20 @@ class Conversation:
             return s.prefill(list(ids))
         return s.prefill(list(ids)) if len(ids) > 1 else s.step(list(ids), decode=True)
 
-    def prompt(self, ids):
-        """Logits after `ids`, the full history. Saves a resume point there."""
+    def match(self, ids):
+        """How many leading tokens of `ids` prompt() would reuse."""
+        ids = list(ids)
+        n = len(self.tokens)
+        if ids[:n] == self.tokens and (len(ids) > n or self.logits is not None):
+            return n
+        return max((len(p.ids) for p in self.points if tuple(ids[:len(p.ids)]) == p.ids
+                    and (len(p.ids) < len(ids) or p.logits is not None)), default=-1)
+
+    def prompt(self, ids, mark=None):
+        """Logits after `ids`, the full history. Saves a resume point there,
+        and one at `mark` if given: chat clients re-render the opening of the
+        answer (the generation prompt) differently once it is history, so
+        the end of the messages is the point the next request still shares."""
         ids = list(ids)
         if not ids:
             raise ValueError("Prompt vuoto")
@@ -76,6 +88,12 @@ class Conversation:
             # Later points are gone with the pages the rewind truncated.
             self.points = [p for p in self.points if len(p.ids) <= start]
         self.reused += start
+        if mark is not None and start < mark < len(ids):
+            self.logits = self._run(ids[start:mark])
+            self.computed += mark - start
+            self.tokens = ids[:mark]
+            self._save()
+            start = mark
         if start < len(ids):
             self.logits = self._run(ids[start:])
             self.computed += len(ids) - start

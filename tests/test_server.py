@@ -1,0 +1,190 @@
+"""OpenAI-compatible server: wire format, streaming, tools, reuse between requests."""
+import json
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import pytest
+
+from ssd_kv.adapter import Session
+from ssd_kv.server import Engine, Stream, make_handler, normalize, parse_tools
+from test_adapter import small
+
+CHARS = "".join(chr(c) for c in range(32, 127))[:126] + "\n"   # 127 printable ids, 127 = eos
+
+
+class Detok:
+    def __init__(self, tok):
+        self.tok = tok
+        self.reset()
+
+    def reset(self):
+        self.tokens, self.offset = [], 0
+
+    def add_token(self, t):
+        self.tokens.append(t)
+
+    def finalize(self):
+        pass
+
+    @property
+    def text(self):
+        return self.tok.decode(self.tokens)
+
+    @property
+    def last_segment(self):
+        text = self.text
+        out, self.offset = text[self.offset:], len(text)
+        return out
+
+
+class CharTokenizer:
+    """One id per character; markers are several tokens long on purpose."""
+    eos_token_ids = {127}
+    has_tool_calling = True
+    tool_call_start, tool_call_end = "<t>", "</t>"
+    think_start, think_end = "<r>", "</r>"
+
+    def encode(self, text, add_special_tokens=False):
+        return [CHARS.index(c) if c in CHARS else 0 for c in text]
+
+    def decode(self, ids):
+        return "".join(CHARS[i] if i < len(CHARS) else "" for i in ids)
+
+    @property
+    def detokenizer(self):
+        return Detok(self)
+
+    @staticmethod
+    def tool_parser(text, tools):
+        return json.loads(text)
+
+    def apply_chat_template(self, messages, tools=None, tokenize=False,
+                            add_generation_prompt=True, **kwargs):
+        out = "".join(f"{m['role'][0]}:{m['content']}\n" for m in messages)
+        if tools:
+            out = f"tools:{len(tools)}\n" + out
+        # Like thinking templates: the opening of an answer differs from how
+        # the same answer is rendered once it is history.
+        return out + ("A>" if add_generation_prompt else "")
+
+
+def test_stream_splits_content_reasoning_and_tools():
+    tok = CharTokenizer()
+    s = Stream(tok)
+    text = 'ok <r>think</r>done<t>{"name": "f", "arguments": {"x": 1}}</t>end'
+    events = []
+    for t in tok.encode(text):
+        events += s.add(t)
+    events += s.close()
+    kinds = {}
+    for kind, value in events:
+        kinds[kind] = kinds.get(kind, "") + value
+    assert kinds == {"content": "ok doneend", "reasoning": "think",
+                     "tool": '{"name": "f", "arguments": {"x": 1}}'}
+    call = parse_tools(tok, [kinds["tool"]], None)[0]
+    assert call["type"] == "function" and call["function"]["name"] == "f"
+    assert json.loads(call["function"]["arguments"]) == {"x": 1}
+    # A prompt that opened a reasoning block starts there; a truncated
+    # tool call is handed to the parser, which drops it.
+    s = Stream(tok, reasoning=True)
+    events = sum((s.add(t) for t in tok.encode("plan</r>go<t>{\"na")), []) + s.close()
+    joined = {}
+    for kind, value in events:
+        joined[kind] = joined.get(kind, "") + value
+    assert joined == {"reasoning": "plan", "content": "go", "tool": '{"na'}
+    assert parse_tools(tok, [joined["tool"]], None) == []
+
+
+def test_normalize_parses_tool_arguments_and_text_parts():
+    out = normalize([dict(role="user", content=[dict(type="text", text="a"), dict(type="text", text="b")]),
+                     dict(role="assistant", content=None, tool_calls=[dict(
+                         id="1", type="function", function=dict(name="f", arguments='{"x": 2}'))])])
+    assert out[0]["content"] == "ab" and out[1]["content"] == ""
+    assert out[1]["tool_calls"][0]["function"]["arguments"] == {"x": 2}
+
+
+@pytest.fixture
+def server(tmp_path):
+    model = small()
+    build = lambda: Session(model, context_limit=512, page_tokens=32, ram_bytes="auto",
+                            disk_bytes="auto", workspace_bytes="auto", lookahead=True,
+                            reuse_bytes="auto", directory=tmp_path)
+    engine = Engine(build, CharTokenizer(), 512, "orion-test")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(engine, api_key="k"))
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}", engine
+    httpd.shutdown()
+    httpd.server_close()
+    engine.close()
+
+
+def call(url, path, body=None, key="k"):
+    req = urllib.request.Request(url + path, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Authorization": f"Bearer {key}",
+                                          "Content-Type": "application/json"})
+    with urllib.request.urlopen(req) as r:
+        return r.read().decode()
+
+
+def test_models_auth_and_errors(server):
+    url, engine = server
+    assert json.loads(call(url, "/v1/models"))["data"][0]["id"] == "orion-test"
+    with pytest.raises(urllib.error.HTTPError) as e:
+        call(url, "/v1/models", key="wrong")
+    assert e.value.code == 401
+    with pytest.raises(urllib.error.HTTPError) as e:
+        call(url, "/v1/chat/completions", dict(messages=[dict(role="user", content="x" * 600)]))
+    assert e.value.code == 400 and "context_length_exceeded" in e.value.read().decode()
+    # The engine still answers after a rejected request.
+    body = json.loads(call(url, "/v1/chat/completions",
+                           dict(messages=[dict(role="user", content="hi")], max_tokens=4)))
+    assert body["choices"][0]["finish_reason"] in ("length", "stop")
+
+
+def test_stream_matches_plain_answer_and_history_is_reused(server):
+    url, engine = server
+    msgs = [dict(role="system", content="be brief"), dict(role="user", content="hello there")]
+    plain = json.loads(call(url, "/v1/chat/completions", dict(messages=msgs, max_tokens=12)))
+    text = plain["choices"][0]["message"]["content"] or ""
+    assert plain["usage"]["completion_tokens"] <= 12
+    raw = call(url, "/v1/chat/completions", dict(messages=msgs, max_tokens=12, stream=True,
+                                                  stream_options=dict(include_usage=True)))
+    events = [json.loads(line[6:]) for line in raw.split("\n\n")
+              if line.startswith("data: ") and line != "data: [DONE]"]
+    assert raw.rstrip().endswith("data: [DONE]")
+    streamed = "".join(e["choices"][0]["delta"].get("content", "") for e in events if e["choices"])
+    assert streamed == text                      # greedy: same tokens, same text
+    assert events[-1]["usage"]["prompt_tokens"] == plain["usage"]["prompt_tokens"]
+    # Second turn: the client resends everything; the earlier prompt is reused.
+    msgs += [dict(role="assistant", content=text), dict(role="user", content="and now?")]
+    second = json.loads(call(url, "/v1/chat/completions", dict(messages=msgs, max_tokens=6)))
+    # Everything up to the opening of the first answer ("A>") is reused.
+    assert second["usage"]["prompt_tokens_details"]["cached_tokens"] == plain["usage"]["prompt_tokens"] - 2
+    names = [m["id"] for m in json.loads(call(url, "/v1/models"))["data"]]
+    assert names == ["orion-test"]  # no thinking: no -nothink alias
+
+
+def test_unrelated_requests_keep_separate_conversations(server):
+    url, engine = server
+    agent = [dict(role="system", content="agent " * 20), dict(role="user", content="task")]
+    title = [dict(role="user", content="title please")]
+    first = json.loads(call(url, "/v1/chat/completions", dict(messages=agent, max_tokens=4)))
+    json.loads(call(url, "/v1/chat/completions", dict(messages=title, max_tokens=4)))
+    agent += [dict(role="assistant", content=first["choices"][0]["message"]["content"] or ""),
+              dict(role="user", content="more")]
+    again = json.loads(call(url, "/v1/chat/completions", dict(messages=agent, max_tokens=4)))
+    # The title request went to a second conversation: the agent's stays.
+    assert len(engine.slots) == 2
+    assert again["usage"]["prompt_tokens_details"]["cached_tokens"] == first["usage"]["prompt_tokens"] - 2
+
+
+def test_sampling_with_seed_is_repeatable(server):
+    url, _ = server
+    body = dict(messages=[dict(role="user", content="sample")], max_tokens=10,
+                temperature=0.9, top_p=0.95, seed=3)
+    a = json.loads(call(url, "/v1/chat/completions", body))["choices"][0]["message"]["content"]
+    b = json.loads(call(url, "/v1/chat/completions", body))["choices"][0]["message"]["content"]
+    assert a == b

@@ -66,6 +66,42 @@ Riletti i dati salvati, senza rilanciare inferenze né modificare il motore. Esc
 - `results/dyn-ram-20dec/` Llama 32K. Logits identici nei confronti con e senza riuso anche sotto pressione. Tempo totale sotto pressione 93,5 → 76,4 s, peggior passo 18,6 → 22,2 s. Il risultato a RAM libera usa circa 4 GB aggiuntivi per le pagine.
 - `results/qwen4-ctx-19dec/` a 256K con KV mista. 2.070 s al primo token sulla revisione di allora. Il controllo verifica solo «orange». A 512K fa fede il BufferError nel log anche se progress.log indica exit 0. Prima di dichiarare utile un contesto più grande, verificare una risposta completa che colleghi dettagli lontani e gestisca una correzione, a parità di modello e vincolo di memoria, registrando picco del processo e swap.
 
+### 2026-12-20 · Claude Code completato — server compatibile OpenAI (OpenCode, Unsloth, agenti)
+
+Richiesta dell'utente: collegare Orion agli strumenti locali e agli agenti. Riferimenti: `mlx_lm/server.py` (formato, parser degli strumenti, `ToolCallFormatter`), [provider di OpenCode](https://opencode.ai/docs/providers/), [Connections di Unsloth](https://unsloth.ai/docs/integrations/connections). Dati in `results/server-20dec/` (log `--stats` solo numerici, `opencode.json` della prova).
+
+**Nuovo `ssd_kv/server.py`** (`python -m ssd_kv.server --model defiant|qwen3moe|llama8|smol|qwen4`), solo libreria standard:
+- endpoint `/v1/models`, `/health` e `/v1/chat/completions`, con streaming SSE e `include_usage`;
+- strumenti tramite `tok.tool_parser` di MLX-LM; il ragionamento esce in `reasoning_content` e `reasoning`;
+- parametri `stop`, `temperature`/`top_p`/`top_k`/`min_p`/`seed` (`make_sampler` di MLX-LM) e `chat_template_kwargs`; con temperatura 0, il valore predefinito, la ricerca è greedy;
+- alias `orion-<modello>-nothink`, che spegne il ragionamento;
+- ascolto su `127.0.0.1`; fuori da questo Mac servono `--api-key` e `Bearer`;
+- nessun registro dei testi; `--stats` scrive solo numeri.
+
+Interfacce nuove:
+- `Engine(build, tok, context, name, stop, slots)`: tutto il lavoro MLX gira su un unico thread. MLX lega il lavoro pigro al thread che lo crea: con un thread per richiesta la seconda chiamata falliva con "There is no Stream(gpu, 3) in current thread".
+- Fino a `--slots` conversazioni (2; con Qwen4 1, perché ogni istanza ha la sua cache esperti). Ogni richiesta va alla conversazione con il prefisso più lungo (`Conversation.match`), altrimenti a una vuota, a una nuova o alla meno recente.
+- `Conversation.prompt(ids, mark=None)`: salva un punto anche a `mark`, la fine dei messaggi prima del prompt di generazione. I template riscrivono `<think>` quando la risposta diventa storia, quindi il punto a fine prompt non coincideva più e la richiesta con il risultato dello strumento riusava 0 token. `keep` predefinito 6.
+
+**Prove reali.** Con `curl`, meteo con uno strumento: chiamata e risposta corrette su Defiant, Qwen3-MoE e Qwen4; la seconda richiesta riusa tutto il prompt precedente (307/340, 159/214, 307/340).
+
+**OpenCode 2.2** con `opencode run --standalone` e un `opencode.json` di progetto in una cartella di prova (la configurazione dell'utente non è stata toccata). Risposta corretta: "4 righe, l'ultima è kiwi".
+
+| richiesta | prima | dopo |
+|---|---:|---:|
+| titolo | 318,5 s (3.399 token di ragionamento) | 3,1 s con `small_model` `-nothink` |
+| agente | 63,9 s | 48,7 s (9.284 token di prompt) |
+| risultato dello strumento | 64,6 s, 0 riusati | 18,1 s, 9.279 riusati su 11.726 |
+| totale | 7 min 30 s | **1 min 10 s** |
+
+**Limiti:**
+- una richiesta alla volta;
+- Qwen4 continua un token alla volta (circa 0,2 s per token): il risultato di uno strumento di OpenCode (circa 2.400 token) costerebbe minuti. Serve un prefill a blocchi dopo il prefisso in `Qwen4.forward`;
+- Unsloth Studio Connections non è stato provato nell'app;
+- solo testo.
+
+168 test superati (`tests/test_server.py` nuovo: formato, streaming uguale alla risposta intera, strumenti con marcatori su più token, riuso fra le richieste, conversazioni separate, autenticazione, contesto superato, campionamento ripetibile). Prossimi passi proposti: prefill a blocchi per Qwen4 in continuazione; prompt di sistema dell'agente salvato su disco come i documenti (`persistence`), per evitare i 49 s al primo avvio; adattatore Muse-Glimmer 1.5.
+
 ### 2026-12-20 · Claude Code completato — conversazione a più turni e RAM divisa fra esperti e contesto
 
 Richiesta dell'utente: punti 1 (conversazione) e 5 (MoE) del riepilogo, più domande su GGUF, OpenCode, Unsloth e agenti. Dati in `results/conv-20dec/` e `results/moe-ram-20dec/`.
