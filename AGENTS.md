@@ -37,6 +37,15 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-20 · Codex — valutazione dei risultati disponibili a `aa130cd`
+
+Riletti i dati salvati, senza rilanciare inferenze né modificare il motore. Esclusi dal giudizio i lavori in corso sulla conversazione e sulla RAM MoE.
+
+- `results/qwen3moe-20dec/` a 2K, 16 passi. Confronto diretto dei file NPZ, esperti residenti contro esperti su SSD. Logits identici byte per byte entro ciascun motore. Tra Orion e MLX-LM coincidono i token greedy, ma i logits differiscono. Picco MLX 18,61 → 6,55 GB, picco del processo 18,68 → 7,20 GB (lo script esegue entrambi i motori nello stesso processo per modalità).
+- `results/bench-all-20dec/` a 32K. Per tutti e quattro i modelli il testo alla riapertura coincide con la prima risposta a freddo, tolti gli spazi esterni. Qwen4 impiega 0,16 s per ripristinare il prefisso **più** 13,51 s per il primo token della domanda, escluso l'avvio. `results/spec-native-19dec.L0PD3X/` conferma 20/20 coppie con stessi hash di input e output, 2.403 token per percorso sulla revisione di allora.
+- `results/dyn-ram-20dec/` Llama 32K. Logits identici nei confronti con e senza riuso anche sotto pressione. Tempo totale sotto pressione 93,5 → 76,4 s, peggior passo 18,6 → 22,2 s. Il risultato a RAM libera usa circa 4 GB aggiuntivi per le pagine.
+- `results/qwen4-ctx-19dec/` a 256K con KV mista. 2.070 s al primo token sulla revisione di allora. Il controllo verifica solo «orange». A 512K fa fede il BufferError nel log anche se progress.log indica exit 0. Prima di dichiarare utile un contesto più grande, verificare una risposta completa che colleghi dettagli lontani e gestisca una correzione, a parità di modello e vincolo di memoria, registrando picco del processo e swap.
+
 ### 2026-12-20 · Claude Code completato — RAM dinamica per le pagine KV, identica bit a bit
 
 Richiesta dell'utente: un sistema che usi la RAM in modo dinamico, in base al contesto che cresce e alla RAM disponibile. Dati in `results/dyn-ram-20dec/` (`bench.py`, `run.sh`, `compare.py`, `bench.jsonl`, `*.npz`).
