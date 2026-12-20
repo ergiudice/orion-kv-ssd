@@ -42,7 +42,8 @@ class SharedPrefix:
         if s.pipeline:
             if s.pipeline.pending is not None:
                 raise RuntimeError("Prefetch ancora attivo")
-            s.pipeline.reset_history()
+            # Pages of the shared prefix are unchanged by the rewind: keep them.
+            s.pipeline.reset_history(keep=self.cold)
         if c.store.written != self.end:
             c.store.rewind(self.end)
         c.positions[:] = [len(self.ids)] * len(c.positions)

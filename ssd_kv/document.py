@@ -73,6 +73,7 @@ def main():
         session = Session(model, context_limit=len(prefix)+args.suffix,
                           page_tokens=page, ram_bytes=ram<<20, disk_bytes="auto",
                           workspace_bytes=_bytes(args.workspace_mib), lookahead=True,
+                          reuse_bytes="auto",
                           spill_hidden=True)
     def experts():
         store = None if qwen else getattr(model, "expert_store", None)

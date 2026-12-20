@@ -40,8 +40,10 @@ def speed_options(parser):
     parser.add_argument("--fine", action="store_true", help="quota adattiva a singola pagina")
     parser.add_argument("--scratch-mib", type=int, default=0,
                         help="budget stimato dei temporanei MLX durante il prefill")
-    parser.add_argument("--reuse-mib", type=int, default=0,
-                        help="parte dello spazio temporaneo per le pagine frequenti, massimo 50%%")
+    parser.add_argument("--reuse-mib", type=mib, default="auto",
+                        help="pagine KV tenute in RAM; auto = quanto la RAM libera consente, "
+                             "ricontrollato a ogni passo; un numero = parte fissa dello spazio "
+                             "temporaneo, massimo 50%%")
     parser.add_argument("--lookahead", action="store_true",
                         help="anticipa la lettura del prossimo strato, implica --prefetch")
     parser.add_argument("--workspace-mib", type=mib, default="auto",
@@ -58,7 +60,7 @@ def options(args):
                 disk_bytes=_bytes(args.disk_mib), directory=args.directory,
                 prefetch=args.prefetch, nocache=not args.cached,
                 workspace_bytes=_bytes(getattr(args, "workspace_mib", 0)),
-                reuse_bytes=getattr(args, "reuse_mib", 0)*2**20,
+                reuse_bytes=_bytes(getattr(args, "reuse_mib", 0)),
                 lookahead=getattr(args, "lookahead", False),
                 ssd_bits=getattr(args, "ssd_bits", 16))
 
@@ -79,9 +81,10 @@ def main():
     parser.add_argument("--raw", action="store_true", help="non applicare il template chat")
     args = parser.parse_args()
     fixed = args.workspace_mib != "auto"
-    if fixed and not 0 <= args.reuse_mib <= args.workspace_mib // 2:
+    reuse = args.reuse_mib != "auto"
+    if fixed and reuse and not 0 <= args.reuse_mib <= args.workspace_mib // 2:
         parser.error("Il riuso non può superare metà dello spazio temporaneo")
-    if args.tokens < 1 or fixed and args.workspace_mib < 0 or args.reuse_mib < 0:
+    if args.tokens < 1 or fixed and args.workspace_mib < 0 or reuse and args.reuse_mib < 0:
         parser.error("Numero di token o spazio temporaneo non valido")
     if not 0 < args.fraction <= 1 or args.page <= 0:
         parser.error("Servono frazione in (0, 1] e pagina positiva")

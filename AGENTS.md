@@ -37,6 +37,35 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-20 · Claude Code completato — RAM dinamica per le pagine KV, identica bit a bit
+
+Richiesta dell'utente: un sistema che usi la RAM in modo dinamico, in base al contesto che cresce e alla RAM disponibile. Dati in `results/dyn-ram-20dec/` (`bench.py`, `run.sh`, `compare.py`, `bench.jsonl`, `*.npz`).
+
+**Ricerca:** nessuna fonte trovata adatta la residenza della KV alla RAM libera durante l'esecuzione. [DBudgetKV](https://arxiv.org/abs/2502.16886), [ARKV](https://arxiv.org/abs/2603.08727) e BaKlaVa variano il budget per input o per strato ma scartano o quantizzano, quindi cambiano i risultati. Sono esclusi per la regola dell'identità. Da MLX: la memoria liberata resta nel pool di MLX finché non si chiama `mx.clear_cache()` ([documentazione](https://ml-explore.github.io/mlx/build/html/python/_autosummary/mlx.core.set_cache_limit.html), [issue #3350](https://github.com/ml-explore/mlx/issues/3350)), quindi lo sfratto la chiama.
+
+**Cosa cambia (interfaccia):**
+- `Session(reuse_bytes="auto")`: le pagine KV lette restano in RAM come array MLX, fuori dallo spazio di lavoro. A ogni passo di decode `DecodePipeline.resize(Session.headroom())` adatta il numero di pagine per strato. Margine libero = RAM disponibile + pool MLX − margine di sistema (un ottavo della RAM, almeno 1,5 GiB) − workspace − parte non ancora riempita della cache esperti. Cresce solo oltre 256 MiB di margine e si riduce solo sotto zero, così piccole oscillazioni non causano riletture. Lo sfratto tiene la pagina 0 e le più usate, poi `mx.clear_cache()`.
+- Il controllo del percorso fuso non sottrae più il riuso automatico (`DecodePipeline.inside` = 0 in auto), quindi la RAM libera non cambia mai il percorso di calcolo. Le pagine residenti sono quelle lette dal file, anche con `--ssd-bits` compressi, quindi valori e ordine non cambiano.
+- `DecodePipeline.reset_history(keep=0)`: `SharedPrefix._rewind` tiene in RAM le pagine del documento (`keep=self.cold`), quindi una nuova domanda non le rilegge.
+- `--reuse-mib` ha ora predefinito `auto` (CLI, `benchmark`, `long_context`, `recall`). `ssd_kv.document` passa `reuse_bytes="auto"`. Le statistiche aggiungono `reuse_auto`, `reuse_peak`, `reuse_grown`, `reuse_shrunk` e `reuse_evicted`.
+
+**Misure** (lettura anticipata attiva, logits identici bit a bit al percorso fuso di `8e224da`, controllati con `compare.py`):
+
+| | prima (tok/s) | ora (tok/s) | pagine in RAM |
+|---|---:|---:|---:|
+| Llama 8B 1K | 16,6 | **18,8** (MLX-LM 19,5) | 0,1 GB |
+| Llama 8B 8K | 5,3 | **10,2** | 1,1 GB |
+| Defiant 8K | 8,2 | **9,9** | 0,3 GB |
+| Qwen3-MoE 1K | 6,1 | 5,5 | 0,05 GB |
+| Llama 8B 32K | 1,7 | **4,2** | 4,0 GB |
+
+- Llama a 32K: letture dal file per 16 passi 63,8 → 4,0 GB (solo il primo passo).
+- Qwen3-MoE a 1K non migliora: la KV è piccola e il passo è dominato dagli esperti. La differenza 6,1 → 5,5 è probabilmente dovuta alla cache esperti dimensionata sulla RAM libera all'avvio (non verificato).
+- Le misure a 32K sono state prese con circa 10 GB liberi.
+- Lo sfratto sotto pressione reale non è stato misurato su un modello grande, è coperto dai test con margine simulato.
+
+155 test superati (6 nuovi in `tests/test_pipeline.py`: identità con margine che cresce, scende sotto zero e risale, a 16 e 8 bit, exact e selettivo; banda morta; pagine del documento conservate dopo il ripristino). Possibili passi: arbitrare la RAM fra cache esperti e pagine KV in base al tempo risparmiato per byte, e misurare la riapertura del documento a 32K con le pagine già in RAM.
+
 ### 2026-12-20 · Claude Code completato — decode senza attese per strato, percorso fuso con lettura anticipata
 
 Richiesta dell'utente: ridurre le sincronizzazioni per strato nel decode, mantenendo i risultati identici. Dati in `results/sync-20dec/` (`bench.py`, `prof.py`, `run32k.sh`, `*.npz`, log a 32K). Riferimento: `generate_step` di [MLX-LM](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/generate.py), che usa `mx.async_eval` per sovrapporre CPU e GPU.

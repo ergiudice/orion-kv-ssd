@@ -19,16 +19,19 @@ class Session:
                  reuse_bytes=0, lookahead=False, scratch_bytes=0, spill_hidden=False,
                  predictive=None, **options):
         """workspace_bytes="auto" takes it from free RAM, disk_bytes="auto"
-        sizes the KV file to the context (see budget.auto_workspace)."""
+        sizes the KV file to the context (see budget.auto_workspace).
+        reuse_bytes="auto" keeps file pages resident in RAM as far as free
+        memory allows, checked at every decode step (DecodePipeline.resize)."""
         validate(model)
         self.auto_workspace = workspace_bytes == "auto"
+        auto_reuse = reuse_bytes == "auto"
         auto_disk = options.get("disk_bytes") == "auto"
         if auto_disk:
             options["disk_bytes"] = 1 << 62
         if not self.auto_workspace:
             if workspace_bytes < 0:
                 raise ValueError("Spazio temporaneo negativo")
-            if not 0 <= reuse_bytes <= workspace_bytes // 2:
+            if not auto_reuse and not 0 <= reuse_bytes <= workspace_bytes // 2:
                 raise ValueError("Il riuso non può superare metà dello spazio temporaneo")
         if lookahead:
             options["prefetch"] = True
@@ -74,14 +77,20 @@ class Session:
             experts = getattr(model, "expert_store", None)
             pending = experts.budget - experts.cached if experts is not None else 0
             workspace_bytes, spill = auto_workspace(
-                context, store.page_bytes // self.cache.page, hidden_bytes, reuse=reuse_bytes,
+                context, store.page_bytes // self.cache.page, hidden_bytes,
+                reuse=0 if auto_reuse else reuse_bytes,
                 available=max(0, psutil.virtual_memory().available - pending), lookahead=lookahead)
             self.workspace = workspace_bytes
             self.spill_hidden = spill_hidden or spill
-            if reuse_bytes > workspace_bytes // 2:
+            if not auto_reuse and reuse_bytes > workspace_bytes // 2:
                 reuse_bytes = workspace_bytes // 2
+        if auto_reuse:
+            import psutil
+            # Kept free for the system and other programs, as auto_workspace does.
+            self.margin = max(3 << 29, psutil.virtual_memory().total // 8)
         # A quarter of the free workspace holds the next layer's prefetched pages.
-        ahead = (workspace_bytes - reuse_bytes) // 4 if lookahead else 0
+        inside = 0 if auto_reuse else reuse_bytes
+        ahead = (workspace_bytes - inside) // 4 if lookahead else 0
         self.pipeline = (DecodePipeline(self.cache, reuse_bytes, lookahead, ahead)
                          if reuse_bytes or lookahead else None)
         self.closed = False
@@ -157,6 +166,8 @@ class Session:
                 raise ValueError("Pipeline multi-token solo per passaggi exact")
             pipeline = self.pipeline if decode or pipelined else None
             if pipeline:
+                if pipeline.auto:
+                    pipeline.resize(self.headroom())
                 pipeline.predict(0)
             hidden = self.model.model.embed_tokens(mx.array([ids]))
             i = 0
@@ -199,7 +210,8 @@ class Session:
                 # Allow space for imports, decompression and concatenation.
                 needed = 3 * tokens * (self.cache.store.page_bytes // self.cache.page)
                 # The retained pages share the workspace with fused attention.
-                available = self.workspace - (self.pipeline.budget + self.pipeline.lookahead_bytes
+                # Automatic reuse lives outside the workspace and never changes this choice.
+                available = self.workspace - (self.pipeline.inside + self.pipeline.lookahead_bytes
                                               if self.pipeline else 0)
                 fast = needed <= available
                 pages = (pipeline.blocks(i, selected, fast) if pipeline else
@@ -237,6 +249,16 @@ class Session:
             # A partial step cannot be resumed with a different layer offset.
             self.close()
             raise
+
+    def headroom(self):
+        """Free RAM left for resident KV pages after the system margin, the
+        workspace and the share of the expert cache not yet filled. MLX's
+        pool of freed buffers counts as free: it is reused before new memory."""
+        import psutil
+        experts = getattr(self.model, "expert_store", None)
+        pending = experts.budget - experts.cached if experts is not None else 0
+        free = psutil.virtual_memory().available + mx.get_cache_memory()
+        return free - self.margin - self.workspace - pending
 
     def _next_query(self, number, hidden, pos):
         """Approximate query of the next full-attention layer, or None."""

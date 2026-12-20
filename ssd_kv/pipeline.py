@@ -12,9 +12,13 @@ class DecodePipeline:
         self.cache = cache
         self.store = cache.store
         self.pool = cache.pool if lookahead else None
-        self.slots = min(reuse_bytes // (self.store.page_bytes * self.store.layers),
-                         cache.cold_count(cache.context))
-        self.budget = self.slots * self.store.page_bytes * self.store.layers
+        self.row = self.store.page_bytes * self.store.layers
+        # "auto": resident pages follow free RAM step by step (see resize),
+        # outside the workspace. A number: a fixed share of the workspace.
+        self.auto = reuse_bytes == "auto"
+        self.slots = 0 if self.auto else min(reuse_bytes // self.row, cache.cold_count(cache.context))
+        self.budget = self.slots * self.row
+        self.grown = self.shrunk = self.evicted = self.peak = 0
         # Exact decode: read the next layer's pages while this layer computes
         # (layer-wise pipelining as in InfiniGen / HiSparse). Bounded in bytes.
         self.ahead = max(1, lookahead_bytes // self.store.record_bytes) if lookahead else 0
@@ -27,9 +31,54 @@ class DecodePipeline:
         self.requests = self.hits = self.prefetched = self.useful = self.ready = 0
         self.reset_history()
 
-    def reset_history(self):
-        # Rewound benchmark continuations should not warm one another.
-        self.resident = [{} for _ in self.cache.positions]
+    @property
+    def inside(self):
+        """Bytes of retained pages that come out of the workspace."""
+        return 0 if self.auto else self.budget
+
+    def held(self):
+        return sum(len(x) for x in self.resident) * self.store.page_bytes
+
+    def resize(self, headroom, slack=256 << 20):
+        """Auto reuse: follow `headroom`, the free RAM beyond every other
+        reservation, as the context grows and other programs take or release
+        memory. Grows only past `slack` and shrinks only below zero, so small
+        fluctuations do not evict and re-read pages. Residency only decides
+        which pages are read again from the file: values, order and the
+        attention path never change, so the output stays bit-identical."""
+        if not self.auto:
+            return
+        held = self.held()
+        cap = self.cache.cold_count(self.cache.context)
+        if headroom < 0:
+            slots = max(0, (held + headroom - slack) // self.row)
+        elif headroom >= slack + self.row:
+            slots = max(self.slots, (held + headroom - slack) // self.row)
+        else:
+            return
+        slots = min(cap, slots)
+        if slots == self.slots:
+            return
+        if slots > self.slots:
+            self.grown += 1
+        else:
+            self.shrunk += 1
+            for layer, pages in enumerate(self.resident):
+                if len(pages) > slots:
+                    counts = self.counts[layer]
+                    keep = sorted(pages, key=lambda p: (p != 0, -counts[p], p))[:slots]
+                    self.evicted += len(pages) - len(keep)
+                    self.resident[layer] = {p: pages[p] for p in keep}
+            # Return the freed buffers to the system, not to MLX's pool.
+            mx.clear_cache()
+        self.slots = slots
+        self.budget = slots * self.row
+
+    def reset_history(self, keep=0):
+        """Forget access history. Resident pages below `keep` stay: a rewind
+        to a shared prefix leaves those file pages unchanged."""
+        old = getattr(self, "resident", None) or [{} for _ in self.cache.positions]
+        self.resident = [{p: x for p, x in pages.items() if p < keep} for pages in old]
         self.counts = [Counter() for _ in self.cache.positions]
         self.previous = [() for _ in self.cache.positions]
         self.stable = [() for _ in self.cache.positions]
@@ -158,6 +207,7 @@ class DecodePipeline:
                 new[p] = kv
             yield kv if fast else np.asarray(kv)
         self.resident[layer] = new
+        self.peak = max(self.peak, self.held())
         yield from source
         # All reads for this layer have finished. The next positional read runs
         # during this layer's fused attention, MLP and the next QKV projection.
@@ -165,7 +215,8 @@ class DecodePipeline:
 
     def stats(self):
         return dict(reuse_budget=self.budget,
-                    reuse_bytes=sum(len(x) for x in self.resident)*self.store.page_bytes,
+                    reuse_bytes=self.held(), reuse_auto=self.auto, reuse_peak=self.peak,
+                    reuse_grown=self.grown, reuse_shrunk=self.shrunk, reuse_evicted=self.evicted,
                     requests=self.requests, hits=self.hits,
                     prefetched=self.prefetched, useful=self.useful, ready=self.ready,
                     hinted_layers=self.hinted,

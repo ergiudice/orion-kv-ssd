@@ -237,3 +237,79 @@ def test_predicted_reads_never_change_selection_or_logits(fraction):
         assert out.cache.store.read_bytes == (
             ref.cache.store.read_bytes - ref.pipeline_stats()["wasted_bytes"]
             + stats["wasted_bytes"])
+
+
+@pytest.mark.parametrize("bits", [16, 8])
+@pytest.mark.parametrize("fraction", [1.0, None])
+def test_auto_reuse_follows_free_ram_and_stays_bit_identical(tmp_path, bits, fraction):
+    # Free RAM rises, falls below zero and recovers while the context grows:
+    # pages are admitted, evicted and read again, logits never change.
+    from mlx_lm.models.llama import Model, ModelArgs
+    mx.random.seed(7)
+    m = Model(ModelArgs(model_type="llama", hidden_size=128, num_hidden_layers=2,
+                        intermediate_size=256, num_attention_heads=2,
+                        num_key_value_heads=1, rms_norm_eps=1e-5, vocab_size=128,
+                        max_position_embeddings=512))
+    m.set_dtype(mx.float16)
+    m.eval()
+    opts = dict(page_tokens=32, ram_bytes="auto", context_limit=512, directory=tmp_path,
+                disk_bytes="auto", workspace_bytes="auto", lookahead=True,
+                ssd_bits=bits, fraction=fraction)
+    with Session(m, **opts) as ref, Session(m, **opts, reuse_bytes="auto") as out:
+        row = out.pipeline.row
+        free = iter([0, 10**9, 10**9, -(1 << 30), 0, 10**9] * 20)
+        out.headroom = lambda: next(free)
+        ids = list(range(32))*5 + [3]
+        x, y = ref.prefill(ids), out.prefill(ids)
+        for t in range(100):
+            assert np.array_equal(np.asarray(x), np.asarray(y))
+            x, y = ref.step([t % 50], decode=True), out.step([t % 50], decode=True)
+            stats = out.pipeline_stats()
+            assert stats["reuse_bytes"] <= max(stats["reuse_budget"], row)
+        assert np.array_equal(np.asarray(x), np.asarray(y))
+        assert stats["reuse_grown"] and stats["reuse_shrunk"] and stats["reuse_evicted"]
+        assert stats["hits"] and out.cache.store.read_bytes < ref.cache.store.read_bytes
+        assert out.fused_calls == ref.fused_calls and not out.stream_calls
+        assert out.pipeline.inside == 0
+
+
+def test_auto_reuse_resize_has_a_dead_band():
+    with PagedKV(2, 1, 8, 32, 30000, 2**20, 1024, prefetch=True, fraction=1.0) as cache:
+        pipe = DecodePipeline(cache, "auto", True)
+        row, slack = pipe.row, 256 << 20
+        pipe.resize(slack)                      # inside the band: unchanged
+        assert pipe.slots == 0
+        pipe.resize(slack + 3*row)
+        assert pipe.slots == 3 and pipe.grown == 1
+        pipe.resize(slack + 2*row)              # never shrinks while headroom >= 0
+        assert pipe.slots == 3
+        for layer in range(2):
+            pipe.resident[layer] = {p: None for p in range(3)}
+        pipe.resize(-1)                         # below zero: frees the slack too
+        assert pipe.slots == 0 and pipe.evicted == 6 and pipe.held() == 0
+        pipe.resize(10**15)                     # capped by the pages the context can have
+        assert pipe.slots == cache.cold_count(1024)
+
+
+def test_shared_prefix_keeps_resident_prefix_pages(tmp_path):
+    m = small()
+    opts = dict(page_tokens=32, ram_bytes="auto", context_limit=512, directory=tmp_path,
+                disk_bytes="auto", workspace_bytes="auto", lookahead=True)
+    from ssd_kv.prefix import SharedPrefix
+    prefix = list(range(32))*6 + [1]
+    with Session(m, **opts, reuse_bytes="auto") as s, Session(m, **opts) as ref:
+        s.headroom = lambda: 10**12
+        doc, other = SharedPrefix(s, prefix), SharedPrefix(ref, prefix)
+        def run(d, session, tail):
+            y = d.start(prefix + tail)
+            out = [np.asarray(y)]
+            for t in range(40):
+                out.append(np.asarray(session.step([t], decode=True)))
+            return np.stack(out)
+        np.testing.assert_array_equal(run(doc, s, [5]), run(other, ref, [5]))
+        first = s.cache.store.read_bytes
+        doc.start(prefix)
+        # Only the pages of the shared prefix survive the rewind.
+        assert all(pages and max(pages) < doc.cold for pages in s.pipeline.resident)
+        np.testing.assert_array_equal(run(doc, s, [9, 4]), run(other, ref, [9, 4]))
+        assert s.cache.store.read_bytes - first < first
