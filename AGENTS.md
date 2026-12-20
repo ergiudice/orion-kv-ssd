@@ -37,6 +37,14 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-20 · Codex — obiettivo confermato per la chat, solo discussione
+
+L'utente vuole iniziare senza dimensionare il contesto, adattarlo alla richiesta e alla crescita della conversazione, conservare lo storico su SSD nei limiti dello spazio disponibile e bilanciare automaticamente la memoria veloce tra pesi, esperti, lavoro temporaneo e KV. Distinguere archivio, finestra nativa del modello e pagine residenti. Il limite di 8.192 token aggiuntivi di `document` è ancora presente a `37abb62`.
+
+Ipotesi da discutere, nessuna implementazione decisa. Un grafo con fonti, date e correzioni può aiutare a recuperare lo storico o anticipare letture. La pertinenza semantica da sola non certifica che si possano omettere pagine in exact. Cambiare il testo fornito al modello richiede una valutazione separata della qualità e del costo di ricalcolo del prefisso. Riferimenti consultati [Graphify](https://github.com/Graphify-Labs/graphify), [Zep](https://arxiv.org/abs/2501.13956), [PagedAttention](https://arxiv.org/abs/2309.06180).
+
+Verificati sui file salvati i logits Qwen4 a/b/c di `results/conv-20dec` rispetto alle rispettive riesecuzioni, e quelli di Qwen3 a 32K nelle tre configurazioni di `results/moe-ram-20dec`. Identità byte per byte nei confronti eseguiti. Nessun nuovo benchmark.
+
 ### 2026-12-20 · Codex — valutazione dei risultati disponibili a `aa130cd`
 
 Riletti i dati salvati, senza rilanciare inferenze né modificare il motore. Esclusi dal giudizio i lavori in corso sulla conversazione e sulla RAM MoE.
