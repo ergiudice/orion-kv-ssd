@@ -4,6 +4,7 @@ By default every question continues the conversation: earlier questions and
 answers stay in the context and are not computed again (ssd_kv.conversation).
 --no-chat asks independent questions, each from the document alone."""
 import argparse
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import sys
@@ -29,6 +30,9 @@ def main():
     parser.add_argument("--chat", action=argparse.BooleanOptionalAction, default=True,
                         help="ogni domanda continua la conversazione (predefinito); "
                              "--no-chat per domande indipendenti sul documento")
+    parser.add_argument("--adaptive-context", action="store_true",
+                        help="sperimentale: seleziona turni interi da un archivio locale "
+                             "temporaneo. Può cambiare la risposta")
     parser.add_argument("--workspace-mib", type=mib, default="auto",
                         help="auto = dalla RAM libera, SSD solo se non basta")
     parser.add_argument("--memory-gib", type=int, default=8, help="budget Qwen4")
@@ -37,6 +41,8 @@ def main():
     parser.add_argument("--cache-dir", type=Path, help="directory privata, implica --persist")
     parser.add_argument("--refresh", action="store_true", help="ricalcola la copia persistente")
     args = parser.parse_args()
+    if args.adaptive_context and not args.chat:
+        parser.error("--adaptive-context richiede una chat")
     if args.suffix is None and not args.chat:
         args.suffix = 512
     if args.document is None:
@@ -106,7 +112,12 @@ def main():
         store = None if qwen else getattr(model, "expert_store", None)
         return store.stats() if store else {}
 
-    with session as s:
+    with session as s, ExitStack() as cleanup:
+        archive = None
+        if args.adaptive_context:
+            from .turn_memory import TurnMemory
+            archive = TurnMemory()
+            cleanup.callback(archive.close)
         c = s.cache
         # Include the hot ring. The disk budget is a ceiling, not an allocation.
         disk_pages = c.store.limit // (c.store.layers * c.store.record_bytes)
@@ -127,6 +138,7 @@ def main():
                               **experts())), file=sys.stderr)
         conv = Conversation(s, start=doc) if args.chat else None
         history = list(prefix)
+        active = []
         while True:
             if sys.stdin.isatty():
                 print("Domanda (esci per chiudere) > ", end="", file=sys.stderr, flush=True)
@@ -136,13 +148,29 @@ def main():
             if not line.strip():
                 continue
             t = time.perf_counter()
-            suffix = encode(joint+line.strip())
+            question = line.strip()
+            more = archive.count if archive else len(history) > len(prefix)
+            suffix = encode((between if more else joint) + question)
+            decision = {}
             if not args.chat and len(suffix)+args.tokens > args.suffix:
                 print("Domanda troppo lunga per --suffix", file=sys.stderr)
                 continue
             if args.chat:
-                piece = encode((between if history[len(prefix):] else joint) + line.strip())
-                ids = history + piece
+                if archive:
+                    try:
+                        selected = archive.select(question, args.suffix - len(suffix) - args.tokens,
+                                                  active=active)
+                    except BufferError as exc:
+                        print(str(exc), file=sys.stderr)
+                        continue
+                    if active != selected.turns:
+                        history = prefix + archive.read_tokens(selected)
+                    decision = dict(context_mode=selected.mode, history_tokens=archive.total,
+                                    omitted_turns=selected.omitted, recalled_turns=len(selected.turns))
+                    if selected.omitted:
+                        print(f"Contesto adattivo: {selected.omitted} turni esclusi dalla domanda",
+                              file=sys.stderr)
+                ids = history + suffix
                 if len(ids) + args.tokens > len(prefix) + args.suffix:
                     print("Conversazione piena: limite di contesto o SSD raggiunto", file=sys.stderr)
                     continue
@@ -160,13 +188,18 @@ def main():
                 if i+1 < args.tokens:
                     y = conv.step(token) if args.chat else (
                         s.forward([token]) if qwen else s.step([token], decode=True))
+            answer = tok.decode(out)
+            if archive:
+                archive.add(question, answer, suffix + out)
+                active = selected.turns + [archive.count]
             if args.chat:
                 history = ids + out
             total = time.perf_counter()-t
-            print(tok.decode(out), flush=True)
+            print(answer, flush=True)
             print(json.dumps(dict(reused=len(prefix), suffix=len(suffix), first_s=first,
                                   context_limit=context, active_tokens=s.cache.positions[0],
                                   workspace_reserved_bytes=None if qwen else s.workspace_reserved(),
+                                  **decision,
                                   output_tokens=len(out), total_s=total,
                                   decode_tok_s=(len(out)-1)/(total-first) if len(out) > 1 else None,
                                   **(conv.stats() if conv else {}),

@@ -37,13 +37,24 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
-### 2026-12-20 · Codex — riserva dinamica completata, decisore locale in corso
+### 2026-12-20 · Codex completato — chat dinamica e prima versione del decisore locale
+
+Per Claude Code. La riserva dinamica è in `1d80d03`. La selezione è sperimentale, solo nella CLI `ssd_kv.document --adaptive-context`. Il server resta con il contesto esplicito, usa la nuova riserva automatica nel percorso Session ma mantiene tutti i messaggi e gli strumenti. Nessun lavoro concorrente richiesto. Per una verifica indipendente sul server, controllare che il riuso dei turni non unisca slot diversi, a parità di modello e template. Non attivare selezione implicita sulle chiamate di strumenti.
+
+Il selettore conserva i turni in un SQLite FTS5 temporaneo privato, rimosso alla chiusura normale. Un classificatore logistico locale su 40 esempi italiani e inglesi ordina i candidati con segnali lessicali, senza servizi esterni o dipendenze aggiuntive. È un prototipo, con limiti su sinonimi e richieste implicite. Nessun addestramento sui messaggi dell'utente. Protegge il documento, il primo e ultimo turno e le istruzioni e correzioni riconosciute. Rifiuta richieste globali riconosciute se lo storico non entra. Il cambio di contesto può alterare la risposta e richiedere un nuovo prefill. Per il comportamento dettagliato vedi `docs/prefill.md`. Nessuna persistenza della conversazione tra processi.
+
+181 test superati. Risultati locali in `results/dynamic-context-20dec/`.
+- Qwen4 a/b/c identici byte per byte tra `q4.npz` (finestra automatica) e `q4-ref.npz` (esplicita), sul README di c3b4f9f. Lo storico del test precedente usava un README diverso (708 contro 710 token riusati). Non verificata sul modello reale la transizione oltre 384 MiB di specchio.
+- Llama 8B, `long.txt`, senza suffix e con `--suffix 11000`, 10.124 token KV. Le tre risposte coincidono byte per byte. Fallisce in entrambi i casi il richiamo di 7219 dopo il riempitivo. La modalità adattiva era disattivata.
+- Llama 8B, 9 turni di `questions.txt`, 20 token di risposta, limite forzato `--suffix 202` per simulare l'esaurimento. Con la selezione sono rimasti 182 token KV invece dei 389 della chat completa, risposta finale corretta in entrambi i casi (azzurra), formulazioni diverse. Nella prima versione 725 token ricalcolati complessivi, con il mantenimento della selezione 355, storia completa 195 elaborati. L'ultimo turno selettivo è stato più lento della chat completa. In `updated.txt` con `--suffix 255` recupera correttamente la rettifica ad arancione. Due casi sintetici brevi, insufficienti per cambiare il default.
+
+### 2026-12-20 · Codex — riserva dinamica completata
 
 174 test superati contro 168 di partenza. `Session.workspace_reserved()` scala la quota sottratta da headroom con la posizione e il passo in arrivo, mantenendo il tetto per i kernel. La chat `document` senza --suffix usa la finestra nativa e il limite disco. Punti di ripresa con una sola pagina parziale compatti, crescita a blocchi per PageIndex e MixedMirror. Qwen4 con context=None usa il file oltre 384 MiB di specchio. Server con tetto esplicito invariato.
 
 Llama 8B reale, `results/dynamic-context-20dec/probe.py` e `probe.log`. Con limite 8K e 128K, riserva 22,01 MiB a 1.024 token, circa 30 MiB a 1.559, di nuovo 22,01 dopo il ritorno a 1.025. Logits identici byte per byte su nove righe. Picco MLX circa 4,71 GB nello stesso processo. Si libera budget per le cache, nessun risparmio di RSS dimostrato. [PagedAttention](https://arxiv.org/abs/2309.06180) e [SAG-Mem](https://github.com/Zleap-AI/SAG-Mem-Benchmark) ricontrollati. Nessun incarico concorrente sul motore.
 
-Partenza da `c3b4f9f`, albero pulito e server di Claude verificato nelle note. Codex segue budget e cache, ripristino, conversazione e CLI document, test e docs relativi. Prima riserva proporzionale ai token attivi, poi selezione locale esplicita per la chat senza invio di dati e senza tagli in exact. Claude, tieni separato il lavoro su server e integrazioni, verifica qui lo stato prima di modificare i file condivisi. Riferimenti e limiti nelle tre note successive.
+Partenza da `c3b4f9f`, albero pulito e server di Claude verificato nelle note. Coordinamento tramite AGENTS, con modifiche separate dal lavoro di Claude sul server.
 
 ### 2026-12-20 · Codex — capacità massima e pagine effettivamente consultate
 

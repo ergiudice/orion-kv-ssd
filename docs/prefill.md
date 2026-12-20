@@ -22,6 +22,23 @@ In modalità automatica il tetto del workspace resta stabile per la scelta dei k
 
 Gli indici selettivi crescono per blocchi. Il layout delle pagine recenti resta stabile. Nella chat Qwen4 automatica la copia compressa cresce fino a 384 MiB. Oltre quella soglia l’attenzione recupera le pagine selezionate dal file. La selezione delle chiavi è nativa del modello. Il server conserva il proprio tetto `--context`.
 
+## Recupero adattivo sperimentale
+
+```sh
+.venv/bin/python -m ssd_kv.document --model llama8 --adaptive-context
+```
+
+Il comportamento predefinito della chat conserva ogni turno e rifiuta il superamento del limite. Con `--adaptive-context` il limite riguarda la sequenza presentata al modello. Il documento originale resta sempre nel prefisso. Il server e `--no-chat` non usano il selettore.
+
+Il comando conserva i token degli scambi completi e un indice SQLite FTS5 in una directory temporanea privata, in chiaro. La chiusura normale rimuove l'archivio. Una terminazione anomala può lasciare file temporanei. Non c'è invio di testo o download di modelli. La persistenza tra processi continua a riguardare solo il documento.
+
+1. Finché la cronologia entra nello spazio disponibile, fino a 4.096 token o tre turni viene conservata integralmente. Il motore sottrae prima il documento, la domanda e la riserva di risposta.
+2. Nelle chat lunghe, o se il turno non entra, la ricerca lessicale propone fino a 32 scambi. Una regressione logistica locale classifica la pertinenza con sei coefficienti, usando copertura dei termini, coppie consecutive e identificativi numerici. Il modello si addestra una volta su 20 coppie positive e 20 negative incluse in `decision.py`. È un primo modello lessicale distinto da Jev. La soglia 0,5 è sperimentale. Sinonimi, negazioni e riferimenti impliciti possono sfuggire.
+3. Restano il primo e l'ultimo turno, le istruzioni permanenti riconosciute da espressioni regolari e le correzioni riconosciute con il turno precedente. I turni scelti tornano in ordine cronologico. Se possibile si mantiene la selezione già attiva per riusare i calcoli. Per una richiesta generale riconosciuta si ripristina lo storico completo oppure si segnala il superamento del limite.
+4. Quando manca spazio per i turni richiesti o un rimando ambiguo non si risolve, la domanda viene rifiutata. Per un cambio di argomento senza corrispondenze forti si può usare solo la parte recente con gli scambi protetti. Controllare l'avviso sulle omissioni. L'uscita può cambiare e il ricalcolo dopo una modifica può rallentare la risposta, soprattutto su Qwen4.
+
+Le statistiche su stderr riportano `history_tokens` (escluso il documento), `recalled_turns`, `omitted_turns` e `context_mode`. I valori sono `full` per tutta la storia, `recent` per i turni recenti e protetti, `selected` per la selezione e `reuse` per una selezione stabile. Il recupero dei turni non elimina pagine KV interne al calcolo dell'attenzione.
+
 ## Attivazioni temporanee
 
 Nel percorso MLX standard, la modalità documento permette di conservare su file le attivazioni fra strati. In `python -m ssd_kv` serve `--spill-hidden`. Se entra l'intero prefisso si usa il percorso in memoria. Se entra una singola KV di strato più i buffer per un blocco ma mancano le attivazioni complete, si usa un file temporaneo privato nella stessa directory della KV con verifica CRC. Se il budget SSD combinato o lo spazio di lavoro non bastano si torna al prefill parziale. Le scritture logiche aggiuntive sono circa `2 × token × hidden_size × (strati - 1)` byte, con altrettante letture. La cache del filesystem può usare RAM. Lo spazio di lavoro non limita il picco dell'intero processo.
