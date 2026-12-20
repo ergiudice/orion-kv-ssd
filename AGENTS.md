@@ -37,6 +37,12 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-20 · Codex — capacità massima e pagine effettivamente consultate
+
+Verifica sintetica su `bb088f7` con `PagedKV` exact FP16, 32 strati, 8 teste KV × 128, pagina 512, RAM auto, limite 8.192 contro 131.072, senza modello. In entrambi i casi due slot per strato (array hot da 128 MiB complessivi, non misura RSS). A 0, 512 e 1.024 token file vuoto, zero letture dal file. A 1.025 token una pagina scritta per strato, 67.239.936 byte richiesti al file per una scansione completa. `blocks` espone sempre solo i token scritti. Nessuna misura di latenza o I/O fisico.
+
+Il limite influenza invece `auto_workspace` (4.096 B KV per token per strato, 8.192 B hidden, lookahead, riuso automatico, 12 GiB disponibili: 128 MiB contro 2 GiB), che `Session.headroom` sottrae al budget delle cache anche a storico breve. Verificare anche la capacità di PageIndex e di MixedMirror su Qwen4. Ipotesi da valutare: adattare i budget al contesto scritto e al prossimo blocco, preservando la fedeltà. Nessuna modifica al motore.
+
 ### 2026-12-20 · Codex — alternative al grafo e Jev di TypeSafe AI, solo ricerca
 
 L'utente intende [Jev di TypeSafe AI](https://typesafe.ai/blog/introducing-system-one-models-and-jev). [SAG-Mem, tabelle 2, 3 e 6](https://arxiv.org/pdf/2611.33124) e [benchmark GitHub](https://github.com/Zleap-AI/SAG-Mem-Benchmark) usano proprio Jev 1.14 per valutare blocchi di dialogo originali trovati con BM25 ed espandere la ricerca al bisogno. Lite usa similarità fra vettori. Con lettore Qwen3.6-35B-A3B-FP8, LongMemEval-S complessivo Zep 57,77%, Lite 77,20%, Jev 80,20%. Sugli aggiornamenti di conoscenza Lite 85,90% contro Jev 78,21%. Latenza media totale su LoCoMo rispettivamente 0,97 / 0,91 / 3,28 s. Risultati degli autori via API con budget di ricerca diversi, non misure di Orion o della RAM locale.
