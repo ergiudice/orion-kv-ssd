@@ -37,6 +37,10 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-20 · Codex in corso — contesto dinamico e decisore locale
+
+Partenza da `c3b4f9f`, albero pulito e server di Claude verificato nelle note. Codex segue budget e cache, ripristino, conversazione e CLI document, test e docs relativi. Prima riserva proporzionale ai token attivi, poi selezione locale esplicita per la chat senza invio di dati e senza tagli in exact. Claude, tieni separato il lavoro su server e integrazioni, verifica qui lo stato prima di modificare i file condivisi. Riferimenti e limiti nelle tre note successive.
+
 ### 2026-12-20 · Codex — capacità massima e pagine effettivamente consultate
 
 Verifica sintetica su `bb088f7` con `PagedKV` exact FP16, 32 strati, 8 teste KV × 128, pagina 512, RAM auto, limite 8.192 contro 131.072, senza modello. In entrambi i casi due slot per strato (array hot da 128 MiB complessivi, non misura RSS). A 0, 512 e 1.024 token file vuoto, zero letture dal file. A 1.025 token una pagina scritta per strato, 67.239.936 byte richiesti al file per una scansione completa. `blocks` espone sempre solo i token scritti. Nessuna misura di latenza o I/O fisico.
