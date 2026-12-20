@@ -94,3 +94,51 @@ def test_orion_session_on_streamed_qwen3_moe(tmp_path, workspace):
             outs.append(np.stack([np.asarray(y) for y in ys]))
             assert s.layer_first == (workspace == "auto")
     assert np.array_equal(*outs)
+
+
+def test_kv_pages_come_before_expert_cache(tmp_path, monkeypatch):
+    # With little RAM the expert cache gives way to the KV pages of the
+    # context so far: they save a read at every step. Outputs never change.
+    import types
+    import psutil
+    import ssd_kv.adapter as adapter
+    from ssd_kv.adapter import Session
+    path = saved(tmp_path, True)
+    def model(stream):
+        m, _ = load_model(path, lazy=True)
+        store = stream_experts(m, path, 1 << 20, cast=mx.float16) if stream else None
+        m.set_dtype(mx.float16)
+        mx.eval(m.parameters())
+        if store:
+            m.expert_store = store
+        return m
+    opts = dict(page_tokens=16, ram_bytes="auto", disk_bytes="auto", directory=tmp_path,
+                context_limit=256, workspace_bytes="auto", lookahead=True)
+    ids = list(range(3, 90))
+    outs, extra = [], [0]
+    monkeypatch.setattr(adapter, "EXPERT_FLOOR", 0)
+    monkeypatch.setattr(adapter, "pressure_level", lambda: 1)
+    monkeypatch.setattr(mx, "get_cache_memory", lambda: 0)
+    for stream in (False, True):
+        with Session(model(stream), **opts, reuse_bytes="auto") as s:
+            if stream:
+                store = s.model.expert_store
+                total = psutil.virtual_memory().total
+                # Free memory: the margin, the workspace and `extra` bytes.
+                monkeypatch.setattr(psutil, "virtual_memory", lambda: types.SimpleNamespace(
+                    available=s.margin + s.workspace + extra[0], total=total))
+            s.pipeline.slack = 0
+            ys = [s.prefill(ids)]
+            for step in range(60):
+                if stream:
+                    # Room for the KV pages plus a little: the experts shrink.
+                    want = s.cache.cold_count(s.cache.positions[0]) * s.pipeline.row
+                    extra[0] = want + (64 << 10) - s.pipeline.held() - store.cached
+                ys.append(s.step([int(mx.argmax(ys[-1]).item())], decode=True))
+            outs.append(np.stack([np.asarray(y) for y in ys]))
+            if stream:
+                assert s.pipeline.held() > 0 and s.pipeline.stats()["hits"] > 0
+                assert store.budget < 1 << 20 and store.resized
+                assert store.cached <= store.budget
+                monkeypatch.undo()
+    assert np.array_equal(*outs)

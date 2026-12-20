@@ -39,7 +39,10 @@ class DecodePipeline:
     def held(self):
         return sum(len(x) for x in self.resident) * self.store.page_bytes
 
-    def resize(self, headroom, slack=256 << 20):
+    # Hysteresis of resize, in bytes.
+    slack = 256 << 20
+
+    def resize(self, headroom, slack=None):
         """Auto reuse: follow `headroom`, the free RAM beyond every other
         reservation, as the context grows and other programs take or release
         memory. Grows only past `slack` and shrinks only below zero, so small
@@ -48,6 +51,7 @@ class DecodePipeline:
         attention path never change, so the output stays bit-identical."""
         if not self.auto:
             return
+        slack = self.slack if slack is None else slack
         held = self.held()
         cap = self.cache.cold_count(self.cache.context)
         if headroom < 0:

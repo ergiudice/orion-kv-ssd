@@ -1,0 +1,105 @@
+"""Multi-turn reuse: same pieces in the same order give the same bits."""
+import mlx.core as mx
+import numpy as np
+import pytest
+
+from ssd_kv.adapter import Session
+from ssd_kv.conversation import Conversation
+from ssd_kv.prefix import SharedPrefix
+from test_adapter import small
+
+
+def hybrid():
+    from mlx_lm.models.qwen3_5 import TextModel, TextModelArgs
+    mx.random.seed(18)
+    m = TextModel(TextModelArgs(model_type="qwen3_5", hidden_size=128, intermediate_size=256,
+                                num_hidden_layers=4, full_attention_interval=2,
+                                num_attention_heads=2, num_key_value_heads=1, head_dim=64,
+                                linear_num_value_heads=2, linear_num_key_heads=1,
+                                linear_key_head_dim=128, linear_value_head_dim=128,
+                                vocab_size=256, max_position_embeddings=512))
+    m.set_dtype(mx.float16)
+    m.eval()
+    return m
+
+
+def opts(tmp_path, **extra):
+    return dict(page_tokens=32, ram_bytes="auto", context_limit=512, directory=tmp_path,
+                disk_bytes="auto", workspace_bytes="auto", lookahead=True,
+                reuse_bytes="auto", **extra)
+
+
+def replay(model, o, pieces):
+    """Reference: a fresh session that runs the same pieces in order."""
+    out = []
+    with Session(model, **o) as s:
+        for i, piece in enumerate(pieces):
+            y = (s.prefill(piece) if i == 0 or len(piece) > 1
+                 else s.step(piece, decode=True))
+            out.append(np.asarray(y))
+    return out
+
+
+def generate(conv, logits, n):
+    tokens = []
+    for _ in range(n):
+        t = int(mx.argmax(logits).item())
+        tokens.append(t)
+        logits = conv.step(t)
+    return tokens, logits
+
+
+@pytest.mark.parametrize("make", [small, hybrid])
+def test_turns_continue_in_place_and_resume_after_rewrites(tmp_path, make):
+    m = make()
+    o = opts(tmp_path)
+    first = list(range(40)) * 3                      # 120 tokens, crosses pages
+    with Session(m, **o) as s:
+        conv = Conversation(s)
+        y1 = conv.prompt(first)
+        answer, y = generate(conv, y1, 12)
+        # Turn 2 sends the whole history: answer included, nothing recomputed.
+        second = first + answer + [7, 8, 9] * 15
+        y2 = conv.prompt(second)
+        assert conv.reused == len(first) + len(answer)
+        expected = replay(m, o, [first, *[[t] for t in answer], [7, 8, 9] * 15])
+        assert np.array_equal(np.asarray(y1), expected[0])
+        assert np.array_equal(np.asarray(y2), expected[-1])
+        # The client re-rendered the earlier answer: resume from the end of
+        # turn 1's prompt, compute only the rest.
+        rewritten = first + [3] * 50
+        before = conv.reused
+        y3 = conv.prompt(rewritten)
+        assert conv.reused - before == len(first)
+        assert np.array_equal(np.asarray(y3), replay(m, o, [first, [3] * 50])[-1])
+        # A different conversation falls back to the empty state.
+        other = list(range(90, 10, -1))
+        assert np.array_equal(np.asarray(conv.prompt(other)), replay(m, o, [other])[0])
+        # Asking again for the same prompt returns its logits without work.
+        computed = conv.computed
+        assert np.array_equal(np.asarray(conv.prompt(other)), replay(m, o, [other])[0])
+        assert conv.computed == computed
+
+
+def test_document_start_and_points_are_bounded(tmp_path):
+    m = small()
+    o = opts(tmp_path)
+    doc_ids = list(range(64)) * 3
+    with Session(m, **o) as s:
+        doc = SharedPrefix(s, doc_ids)
+        conv = Conversation(s, start=doc, keep=2)
+        history = list(doc_ids)
+        y = None
+        for turn in range(4):
+            history += [turn + 1] * 20
+            y = conv.prompt(history)
+            answer, y = generate(conv, y, 5)
+            history += answer
+            assert len(conv.points) <= 3 and conv.points[0] is doc
+        with pytest.raises(ValueError, match="non continua"):
+            conv.prompt([1, 2, 3])
+        # Back to the document alone, then a new question: as a fresh branch.
+        y = conv.prompt(doc_ids + [42] * 10)
+        with Session(m, **o) as ref:
+            ref_doc = SharedPrefix(ref, doc_ids)
+            assert np.array_equal(np.asarray(y), np.asarray(ref_doc.start(doc_ids + [42] * 10)))

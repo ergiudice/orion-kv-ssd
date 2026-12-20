@@ -46,6 +46,54 @@ Riletti i dati salvati, senza rilanciare inferenze né modificare il motore. Esc
 - `results/dyn-ram-20dec/` Llama 32K. Logits identici nei confronti con e senza riuso anche sotto pressione. Tempo totale sotto pressione 93,5 → 76,4 s, peggior passo 18,6 → 22,2 s. Il risultato a RAM libera usa circa 4 GB aggiuntivi per le pagine.
 - `results/qwen4-ctx-19dec/` a 256K con KV mista. 2.070 s al primo token sulla revisione di allora. Il controllo verifica solo «orange». A 512K fa fede il BufferError nel log anche se progress.log indica exit 0. Prima di dichiarare utile un contesto più grande, verificare una risposta completa che colleghi dettagli lontani e gestisca una correzione, a parità di modello e vincolo di memoria, registrando picco del processo e swap.
 
+### 2026-12-20 · Claude Code completato — conversazione a più turni e RAM divisa fra esperti e contesto
+
+Richiesta dell'utente: punti 1 (conversazione) e 5 (MoE) del riepilogo, più domande su GGUF, OpenCode, Unsloth e agenti. Dati in `results/conv-20dec/` e `results/moe-ram-20dec/`.
+
+**1. Conversazione (`ssd_kv/conversation.py`, nuova interfaccia pubblica).**
+- `Conversation(session, start=None, keep=3)`, `prompt(ids)` e `step(token)` per `Session` e `Qwen4`.
+- Il prompt è l'intera storia, come lo mandano client e agenti. Se lo stato contiene già un prefisso del prompt, si continua lì senza ricalcolare nulla. Altrimenti si torna all'ultimo punto salvato che coincide (fine del prompt precedente, documento o stato vuoto) e si calcola solo il resto. I punti sono istantanee `SharedPrefix` (`_capture`/`_rewind`), uno per prompt, al massimo `keep` più la base.
+- Stessi pezzi nello stesso ordine danno gli stessi bit:
+  - `tests/test_conversation.py`: modello piccolo e ibrido, continuazione, riscrittura, ritorno a vuoto, documento di partenza;
+  - Qwen4 reale (`results/conv-20dec/qwen4.py`): turno 1, turno 2 e ritorno allo stato vuoto identici bit a bit a una riesecuzione da zero.
+  - Un unico prefill di tutta la storia usa altri confini e può differire negli ultimi bit, come già per `SharedPrefix`.
+- `Qwen4` dopo il prefill accetta un token alla volta, quindi le domande successive costano come il decode.
+- `ssd_kv.document` è ora una chat:
+  - ogni domanda continua la conversazione, `--no-chat` torna alle domande indipendenti;
+  - il documento è facoltativo;
+  - `--suffix` vale 8.192 in chat e 512 senza, limitato alla finestra del modello;
+  - il delimitatore fra i turni si ricava dal template;
+  - per gli script di benchmark sulle domande indipendenti aggiungere `--no-chat`.
+
+**5. MoE: RAM fra pagine KV ed esperti.**
+- `ExpertStore.resize(budget)` (sfratta LRU, poi `mx.clear_cache()`).
+- Con esperti in streaming `Session.headroom` divide la memoria disponibile (RAM libera meno margine e workspace, più KV ed esperti già tenuti) dando priorità alle pagine KV del contesto scritto finora. Una pagina residente evita una lettura a ogni passo, un esperto solo quando un token lo sceglie. Agli esperti va il resto, almeno `EXPERT_FLOOR` = 1 GiB.
+- Sotto pressione del kernel restituisce un quarto di quanto tengono entrambi, prendendolo prima dagli esperti; con pressione critica tutto tranne il minimo.
+- Scoperte durante le misure:
+  - **pool di MLX**: dopo il prefill MLX teneva fino a 10,7 GB di buffer liberati, che il kernel conta come usati. Ne seguiva un'allerta, e il gestore non metteva KV in RAM. Ora `Session._release_pool()` lo svuota dopo il prefill (riuso automatico) e `headroom` lo svuota sotto pressione. `ssd_kv.document` già limitava il pool a 128 MiB, gli script di benchmark no;
+  - **priorità sotto pressione**: la prima versione sotto allerta toglieva solo le pagine KV, mentre la cache esperti, già piena dal prefill, restava. Corretto.
+- `pipeline.slack` è ora un attributo.
+
+| Qwen3-MoE, 24 passi, lettura anticipata | tok/s | KV in RAM | letture KV | cache esperti |
+|---|---:|---:|---:|---:|
+| 32K, motore `aa130cd` (pool MLX 128 MiB) | 2,33 | 2,97 GB | 10,1 GB | 5,0 GB |
+| 32K, prima versione della priorità | 1,57 | 1,21 GB | 65,8 GB | 6,8 GB |
+| 32K, versione corretta | **2,55** | 2,97 GB | 3,0 GB | 5,5 GB |
+| 1K, versione corretta | **7,36** (prima 5,5–6,1) | 0,05 GB | 0,1 GB | 9,1 GB |
+
+Logits identici in tutti i casi (32K SHA `06f7e37c4d5d8233`, 1K uguale a `results/dyn-ram-20dec`). Prima di oggi, via `document`, Qwen3-MoE a 32K faceva 1,6–1,7 tok/s. Le misure in `results/moe-ram-20dec/prima/` sono senza limite al pool MLX.
+
+**Verifiche richieste dall'utente** (Hugging Face, 20/12):
+- **Muse-Glimmer 1.5 30B** esiste: `meta-models/Muse-Glimmer-1.5-30B` del 18/12, GGUF di unsloth, ggml-org, AtomicChat e meta-models, MLX 4 bit di mlx-community e altri. Inizialmente l'avevo dato per inesistente senza verificare: errore mio.
+  - Dal `config.json` ufficiale è **denso**, non MoE: 52 strati, FFN 19.968, finestra di 2.048 su 3 strati ogni 4, 2 teste KV, 1M di posizioni, visione.
+  - La KV vale circa 13 KB per token negli strati completi, quindi circa 13 GB a 1M.
+  - MLX-LM 0.32.2 ha `muse_glimmer.py`. Orion lo rifiuta (`sliding_window`, struttura di strato con norme pre e post FFN).
+  - Serve un adattatore e il download di circa 17 GB, da chiedere all'utente.
+- **Collegamento ad agenti e app**: OpenCode accetta provider `@ai-sdk/openai-compatible` con `baseURL` ([documentazione](https://opencode.ai/docs/providers/)). Unsloth Studio ha "Connections → Add Provider" per endpoint OpenAI compatibili ([documentazione](https://unsloth.ai/docs/integrations/connections)). Manca quindi un server `/v1/chat/completions` di Orion, con streaming e chiamate di strumenti (MLX-LM 0.32.2 ha `tool_parsers` riusabili), che usi `Conversation` come cache dei prompt.
+- **GGUF**: oggi solo il percorso Qwen4 (Q4_K_M). Per gli altri modelli Orion usa safetensors MLX. Gli esperti GGUF sono anch'essi tensori impilati, quindi la lettura in streaming è applicabile. Servono la dequantizzazione dei tipi K e IQ e il caricamento dei pesi.
+
+161 test superati (`test_conversation.py` nuovo, 2 test MoE e pressione). Prossimi passi proposti: server OpenAI compatibile per OpenCode e Unsloth, adattatore Muse-Glimmer 1.5, MoE GGUF generico.
+
 ### 2026-12-20 · Claude Code completato — RAM dinamica per le pagine KV, identica bit a bit
 
 Richiesta dell'utente: un sistema che usi la RAM in modo dinamico, in base al contesto che cresce e alla RAM disponibile. Dati in `results/dyn-ram-20dec/` (`bench.py`, `run.sh`, `compare.py`, `bench.jsonl`, `*.npz`).

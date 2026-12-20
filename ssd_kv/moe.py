@@ -62,7 +62,7 @@ class ExpertStore:
         self.files = {}
         self.cache = OrderedDict()
         self.cached = 0
-        self.read_bytes = self.read_calls = self.hits = self.misses = 0
+        self.read_bytes = self.read_calls = self.hits = self.misses = self.resized = 0
         self.lock = threading.Lock()
         # pread releases the GIL: missing experts are read concurrently, which
         # the SSD serves several times faster than one read after another.
@@ -156,8 +156,23 @@ class ExpertStore:
             _, old = self.cache.popitem(last=False)
             self.cached -= old.nbytes
 
+    def resize(self, budget):
+        """Change the byte budget; shrinking evicts least recently used rows.
+        Only which experts are read again changes, never the outputs."""
+        budget = max(0, int(budget))
+        if budget == self.budget:
+            return
+        shrink = budget < self.cached
+        self.budget = budget
+        while self.cached > self.budget:
+            _, old = self.cache.popitem(last=False)
+            self.cached -= old.nbytes
+        self.resized += 1
+        if shrink:
+            mx.clear_cache()
+
     def stats(self):
-        return dict(expert_read_bytes=self.read_bytes, expert_read_calls=self.read_calls,
+        return dict(expert_read_bytes=self.read_bytes, expert_resized=self.resized, expert_read_calls=self.read_calls,
                     expert_hits=self.hits, expert_misses=self.misses,
                     expert_cache_bytes=self.cached, expert_budget=self.budget)
 

@@ -1,4 +1,8 @@
-"""Ask independent questions about one UTF-8 document in a local session."""
+"""Chat about one UTF-8 document (or none) in a local session.
+
+By default every question continues the conversation: earlier questions and
+answers stay in the context and are not computed again (ssd_kv.conversation).
+--no-chat asks independent questions, each from the document alone."""
 import argparse
 import json
 from pathlib import Path
@@ -10,15 +14,21 @@ import mlx.core as mx
 from .__main__ import _bytes, mib
 from .adapter import Session
 from .model import load_local
+from .conversation import Conversation
 from .prefix import SharedPrefix
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("document", type=Path)
+    parser.add_argument("document", type=Path, nargs="?",
+                        help="testo UTF-8; senza documento è una chat semplice")
     parser.add_argument("--model", choices=("smol", "llama8", "defiant", "qwen4", "qwen3moe"), default="smol")
     parser.add_argument("--tokens", type=int, default=32)
-    parser.add_argument("--suffix", type=int, default=512, help="spazio per domanda e risposta")
+    parser.add_argument("--suffix", type=int, help="spazio per domande e risposte "
+                        "(predefinito 8192 in chat, 512 con --no-chat)")
+    parser.add_argument("--chat", action=argparse.BooleanOptionalAction, default=True,
+                        help="ogni domanda continua la conversazione (predefinito); "
+                             "--no-chat per domande indipendenti sul documento")
     parser.add_argument("--workspace-mib", type=mib, default="auto",
                         help="auto = dalla RAM libera, SSD solo se non basta")
     parser.add_argument("--memory-gib", type=int, default=8, help="budget Qwen4")
@@ -27,16 +37,24 @@ def main():
     parser.add_argument("--cache-dir", type=Path, help="directory privata, implica --persist")
     parser.add_argument("--refresh", action="store_true", help="ricalcola la copia persistente")
     args = parser.parse_args()
+    if args.suffix is None:
+        args.suffix = 8192 if args.chat else 512
+    if args.document is None:
+        args.persist = args.refresh = False
     if args.persist or args.refresh:
         args.cache_dir = args.cache_dir or Path.home() / "Library/Caches/Orion/prefixes"
     if not 0 < args.tokens < args.suffix or args.workspace_mib != "auto" and args.workspace_mib < 0:
         parser.error("Budget di generazione o workspace non valido")
-    try:
-        text = args.document.read_text(encoding="utf-8").rstrip()
-    except (OSError, UnicodeError) as exc:
-        parser.error(str(exc))
-    if not text:
-        parser.error("Documento vuoto")
+    text = ""
+    if args.document is not None:
+        try:
+            text = args.document.read_text(encoding="utf-8").rstrip()
+        except (OSError, UnicodeError) as exc:
+            parser.error(str(exc))
+        if not text:
+            parser.error("Documento vuoto")
+    # Joins the document and the first question in one user message.
+    joint = "\n\n" if text else ""
     mx.set_cache_limit(128 << 20)
     qwen = args.model == "qwen4"
     if qwen:
@@ -47,6 +65,8 @@ def main():
         def encode(t):
             return tok.encode(t+"<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
                               add_special_tokens=False).ids
+        # After an answer: close it and open the next user message.
+        between = "<|im_end|>\n<|im_start|>user\n"
         stop = (248044, 248046)
         model_path = find_local()
         session = Qwen4(model_path, len(prefix)+args.suffix, memory_gib=args.memory_gib)
@@ -67,10 +87,18 @@ def main():
         prefix = tok.encode(header, add_special_tokens=False)
         def encode(t):
             return tok.encode(t+footer, add_special_tokens=False)
+        between = _between(tok)
+        if between is None:
+            parser.error("Template chat senza turni successivi")
         stop = tok.eos_token_ids
         page, ram = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32),
                      "qwen3moe": (512, 64)}[args.model]
-        session = Session(model, context_limit=len(prefix)+args.suffix,
+        # The chat default may exceed a small model's window: stay inside it.
+        limit = min(len(prefix)+args.suffix, model.args.max_position_embeddings)
+        if limit <= len(prefix) + args.tokens:
+            parser.error("Documento troppo lungo per la finestra del modello")
+        args.suffix = limit - len(prefix)
+        session = Session(model, context_limit=limit,
                           page_tokens=page, ram_bytes=ram<<20, disk_bytes="auto",
                           workspace_bytes=_bytes(args.workspace_mib), lookahead=True,
                           reuse_bytes="auto",
@@ -91,6 +119,8 @@ def main():
                               hot_copy_bytes=doc.hot.nbytes,
                               hidden_writes=getattr(s, "hidden_writes", 0),
                               **experts())), file=sys.stderr)
+        conv = Conversation(s, start=doc) if args.chat else None
+        history = list(prefix)
         while True:
             if sys.stdin.isatty():
                 print("Domanda (esci per chiudere) > ", end="", file=sys.stderr, flush=True)
@@ -100,11 +130,19 @@ def main():
             if not line.strip():
                 continue
             t = time.perf_counter()
-            suffix = encode("\n\n"+line.strip())
-            if len(suffix)+args.tokens > args.suffix:
+            suffix = encode(joint+line.strip())
+            if not args.chat and len(suffix)+args.tokens > args.suffix:
                 print("Domanda troppo lunga per --suffix", file=sys.stderr)
                 continue
-            y = doc.start(prefix+suffix)
+            if args.chat:
+                piece = encode((between if history[len(prefix):] else joint) + line.strip())
+                ids = history + piece
+                if len(ids) + args.tokens > len(prefix) + args.suffix:
+                    print("Conversazione piena: aumenta --suffix o riparti", file=sys.stderr)
+                    continue
+                y = conv.prompt(ids)
+            else:
+                y = doc.start(prefix+suffix)
             out = []
             for i in range(args.tokens):
                 token = mx.argmax(y).item()
@@ -114,14 +152,33 @@ def main():
                     break
                 out.append(token)
                 if i+1 < args.tokens:
-                    y = s.forward([token]) if qwen else s.step([token], decode=True)
+                    y = conv.step(token) if args.chat else (
+                        s.forward([token]) if qwen else s.step([token], decode=True))
+            if args.chat:
+                history = ids + out
             total = time.perf_counter()-t
             print(tok.decode(out), flush=True)
             print(json.dumps(dict(reused=len(prefix), suffix=len(suffix), first_s=first,
                                   output_tokens=len(out), total_s=total,
                                   decode_tok_s=(len(out)-1)/(total-first) if len(out) > 1 else None,
+                                  **(conv.stats() if conv else {}),
                                   **experts())),
                   file=sys.stderr)
+
+
+def _between(tok):
+    """Template text from the end of an answer to the start of the next question."""
+    marks = ["__ORION_A__", "__ORION_B__", "__ORION_C__"]
+    try:
+        text = tok.apply_chat_template(
+            [dict(role="user", content=marks[0]), dict(role="assistant", content=marks[1]),
+             dict(role="user", content=marks[2])], tokenize=False,
+            add_generation_prompt=True, enable_thinking=False)
+    except Exception:
+        return None
+    if any(text.count(m) != 1 for m in marks):
+        return None
+    return text[text.index(marks[1]) + len(marks[1]):text.index(marks[2])]
 
 
 if __name__ == "__main__":

@@ -14,6 +14,13 @@ from .model import full_layers, head_dim, logits, validate
 from .pipeline import DecodePipeline
 
 
+GIB = 1 << 30
+# Streamed experts keep at least this cache when KV pages compete for RAM.
+EXPERT_FLOOR = 1 << 30
+# MLX's pool of freed buffers left after a prefill, beyond which it is returned.
+POOL_LIMIT = 256 << 20
+
+
 class Session:
     def __init__(self, model, context_limit=None, workspace_bytes=0,
                  reuse_bytes=0, lookahead=False, scratch_bytes=0, spill_hidden=False,
@@ -142,13 +149,22 @@ class Session:
                 self.layer_first_tokens = initial
                 y = layer_prefill(self, ids[:initial], readout=initial == last, spill=spill)
                 if initial == last:
+                    self._release_pool()
                     return y
             except BaseException:
                 self.close()
                 raise
         for start in range(initial, last, p):
             y = self.step(ids[start:start+p], readout=start+p >= last)
+        self._release_pool()
         return y
+
+    def _release_pool(self):
+        """After a prefill MLX's pool of freed buffers (tiles, expert stacks)
+        can hold gigabytes. With automatic reuse that RAM belongs to the KV
+        pages and the experts, so return it to the system."""
+        if self.pipeline and self.pipeline.auto and mx.get_cache_memory() > POOL_LIMIT:
+            mx.clear_cache()
 
     def step(self, ids, *, decode=False, readout=True, pipelined=False, native_logits=False):
         """Use pipelined for multi-token exact passes, native_logits for ULP checks."""
@@ -251,24 +267,49 @@ class Session:
             raise
 
     def headroom(self):
-        """Free RAM left for resident KV pages after the system margin, the
-        workspace and the share of the expert cache not yet filled. MLX's
-        pool of freed buffers counts as free: it is reused before new memory.
-        Negative under kernel memory pressure (budget.pressure_level)."""
+        """Free RAM left for resident KV pages after the system margin and the
+        workspace. MLX's pool of freed buffers counts as free: it is reused
+        before new memory. Negative under kernel memory pressure
+        (budget.pressure_level).
+
+        With streamed MoE experts the KV pages come first: each resident page
+        saves a read at every step, while each cached expert saves one only
+        when a token routes to it (8 of 128 experts per layer in Qwen3-MoE).
+        So the expert cache gets what the KV pages of the context so far
+        leave, never less than EXPERT_FLOOR, and is resized here."""
         import psutil
         experts = getattr(self.model, "expert_store", None)
-        pending = experts.budget - experts.cached if experts is not None else 0
-        free = psutil.virtual_memory().available + mx.get_cache_memory()
-        room = free - self.margin - self.workspace - pending
-        # The kernel's pressure level sees compression and swap that
-        # available memory hides: release half on a warning, all when critical.
-        level = pressure_level()
         held = self.pipeline.held()
-        if level >= 4:
-            return min(room, -held)
+        level = pressure_level()
+        if level >= 2 and mx.get_cache_memory() > POOL_LIMIT:
+            # MLX keeps freed buffers for reuse, which the kernel counts as
+            # used: after a prefill this pool can hold gigabytes. Return it
+            # before taking anything from the KV pages or the experts.
+            mx.clear_cache()
+            level = pressure_level()
+        free = psutil.virtual_memory().available + mx.get_cache_memory()
+        if experts is None:
+            room = free - self.margin - self.workspace
+            # The kernel's pressure level sees compression and swap that
+            # available memory hides: release half on a warning, all when critical.
+            if level >= 4:
+                return min(room, -held)
+            if level >= 2:
+                return min(room, -(held // 2))
+            return room
+        # Memory to share between KV pages and experts, both counted in.
+        pool = free - self.margin - self.workspace + held + experts.cached
         if level >= 2:
-            return min(room, -(held // 2))
-        return room
+            # Under pressure give back a quarter of what both hold (all but
+            # the floor when critical), taken from the experts first.
+            used = held + experts.cached
+            pool = min(pool, EXPERT_FLOOR if level >= 4 else used - max(GIB, used // 4))
+        want = self.cache.cold_count(self.cache.positions[0]) * self.pipeline.row
+        kv = max(0, min(want, pool - EXPERT_FLOOR))
+        experts.resize(max(0, pool - kv))
+        # held never exceeds the pages written so far (want), so letting
+        # the slots run ahead of the context takes nothing from the experts.
+        return (kv - held) if level >= 2 else pool - EXPERT_FLOOR - held
 
     def _next_query(self, number, hidden, pos):
         """Approximate query of the next full-attention layer, or None."""

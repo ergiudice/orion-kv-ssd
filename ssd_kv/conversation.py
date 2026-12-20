@@ -1,0 +1,102 @@
+"""Multi-turn reuse for one Session or Qwen4: resume from the longest saved
+point that is a prefix of the new prompt instead of reading it again.
+
+A chat client (or an agent) sends the whole history every time. The part
+already in the session is reused as it is: nothing is recomputed, the KV
+pages on file and in RAM stay. When the history was rendered differently
+(for example a template that drops the reasoning of earlier answers), the
+session goes back to the last saved point that still matches, usually the
+end of the previous prompt, and computes only the rest.
+
+Same chunk boundaries give the same bits: a fresh session that processes
+the same pieces in the same order produces identical logits. Processing the
+whole history in a single prefill uses other boundaries, so it can differ
+in the last bits, as for SharedPrefix.
+"""
+from .prefix import SharedPrefix
+
+
+class Conversation:
+    def __init__(self, session, *, start=None, keep=3):
+        """start: a SharedPrefix (for example a document restored from disk)
+        already loaded in the session. Without it the session must be fresh
+        and the empty state becomes the first saved point."""
+        if keep < 1:
+            raise ValueError("Serve almeno un punto di ripresa")
+        self.session = session
+        self.qwen = hasattr(session, "sparse")
+        self.keep = keep
+        if start is None:
+            if any(session.cache.positions):
+                raise ValueError("Serve una sessione nuova o un prefisso di partenza")
+            start = self._point((), None)
+        self.base = start
+        self.points = [start]
+        self.tokens = list(start.ids)
+        self.logits = start.logits
+        self.reused = self.computed = 0
+
+    def _point(self, ids, logits):
+        point = SharedPrefix.__new__(SharedPrefix)
+        point._capture(self.session, ids, logits)
+        point.used = True
+        return point
+
+    def _run(self, ids):
+        s = self.session
+        if self.qwen:
+            # Qwen4 continues one token at a time after its prefill.
+            if not self.tokens:
+                return s.forward(list(ids))
+            for token in ids:
+                y = s.forward([token])
+            return y
+        if not self.tokens:
+            return s.prefill(list(ids))
+        return s.prefill(list(ids)) if len(ids) > 1 else s.step(list(ids), decode=True)
+
+    def prompt(self, ids):
+        """Logits after `ids`, the full history. Saves a resume point there."""
+        ids = list(ids)
+        if not ids:
+            raise ValueError("Prompt vuoto")
+        n = len(self.tokens)
+        if ids[:n] == self.tokens and (len(ids) > n or self.logits is not None):
+            start = n  # Continue in place: the state already holds this prefix.
+        else:
+            match = [p for p in self.points if tuple(ids[:len(p.ids)]) == p.ids
+                     and (len(p.ids) < len(ids) or p.logits is not None)]
+            if not match:
+                raise ValueError("Il prompt non continua la conversazione né il documento")
+            point = max(match, key=lambda p: len(p.ids))
+            point._rewind()
+            self.tokens = list(point.ids)
+            self.logits = point.logits
+            start = len(point.ids)
+            # Later points are gone with the pages the rewind truncated.
+            self.points = [p for p in self.points if len(p.ids) <= start]
+        self.reused += start
+        if start < len(ids):
+            self.logits = self._run(ids[start:])
+            self.computed += len(ids) - start
+            self.tokens = ids
+        self._save()
+        return self.logits
+
+    def step(self, token):
+        """Feed one generated token and return the next logits."""
+        self.logits = self._run([token])
+        self.tokens.append(token)
+        return self.logits
+
+    def _save(self):
+        if self.points[-1].ids == tuple(self.tokens):
+            return
+        self.points.append(self._point(self.tokens, self.logits))
+        # The base (document or empty state) always stays: it is the fallback.
+        while len(self.points) > self.keep + 1:
+            del self.points[1]
+
+    def stats(self):
+        return dict(reused_tokens=self.reused, computed_tokens=self.computed,
+                    resume_points=len(self.points))

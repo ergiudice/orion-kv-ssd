@@ -341,3 +341,40 @@ def test_auto_reuse_yields_to_kernel_memory_pressure(tmp_path, monkeypatch):
         # Small pages: half minus the 256 MiB slack is already nothing.
         assert held[3] > 0 and held[4] < held[3] and held[7] == 0 and held[-1] > 0
         assert out.pipeline.shrunk and out.pipeline.grown >= 2 and not out.stream_calls
+
+
+def test_pressure_takes_from_experts_before_kv_pages(tmp_path, monkeypatch):
+    import types
+    import psutil
+    import ssd_kv.adapter as adapter
+
+    class Experts:
+        budget = cached = 64 << 30
+
+        def resize(self, budget):
+            self.budget = budget
+            self.cached = min(self.cached, budget)
+
+    m = small()
+    m.expert_store = Experts()
+    opts = dict(page_tokens=32, ram_bytes="auto", context_limit=512, directory=tmp_path,
+                disk_bytes="auto", workspace_bytes=1 << 20, lookahead=True)
+    level = [1]
+    monkeypatch.setattr(adapter, "pressure_level", lambda: level[0])
+    with Session(m, **opts, reuse_bytes="auto") as s:
+        total = psutil.virtual_memory().total
+        monkeypatch.setattr(psutil, "virtual_memory",
+                            lambda: types.SimpleNamespace(available=s.margin, total=total))
+        y = s.prefill(list(range(32))*8 + [3])
+        for t in range(3):
+            y = s.step([t], decode=True)
+        held, experts = s.pipeline.held(), m.expert_store.cached
+        assert held > 0
+        level[0] = 2
+        y = s.step([5], decode=True)
+        # A quarter of what both hold goes back, all of it from the experts.
+        assert s.pipeline.held() == held
+        assert m.expert_store.budget == experts - (held + experts) // 4
+        level[0] = 4
+        y = s.step([6], decode=True)
+        assert m.expert_store.budget == adapter.EXPERT_FLOOR and s.pipeline.held() == 0
