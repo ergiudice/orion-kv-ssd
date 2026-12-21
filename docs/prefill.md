@@ -39,6 +39,27 @@ Il comando conserva i token degli scambi completi e un indice SQLite FTS5 in una
 
 Le statistiche su stderr riportano `history_tokens` (escluso il documento), `recalled_turns`, `omitted_turns` e `context_mode`. I valori sono `full` per tutta la storia, `recent` per i turni recenti e protetti, `selected` per la selezione e `reuse` per una selezione stabile. Il recupero dei turni non elimina pagine KV interne al calcolo dell'attenzione.
 
+### MiniLM e JevStyle
+
+Per una chat con recupero semantico su Apple Silicon usa `.venv/bin/python -m ssd_kv.document --model llama8 --semantic-context`. La modalità è sperimentale, vale anche senza documento e include il recupero adattivo. Il server e le domande indipendenti sono esclusi. La configurazione provata su questo Mac usa i pesi pubblicati, senza addestramento sui dialoghi.
+
+Su un nuovo Mac prepara dalla radice del progetto un ambiente dedicato con Python 3.11 e `uv`. Il download iniziale richiede la rete. L'ambiente con i due modelli occupa circa 1,7 GiB sotto `.models/context`, esclusa da Git. JevStyle usa una versione di MLX-LM diversa da Orion e carica il proprio runtime dal pacchetto del modello.
+
+```sh
+uv venv --python .venv/bin/python .models/context/env
+uv pip install --python .models/context/env/bin/python 'jev-style[mlx]==0.6.3' 'onnxruntime==1.32.0'
+HF_HOME="$PWD/.models/context/hf" .models/context/env/bin/jev-style download --backend mlx --precision 8bit --release 0.8b-v3
+HF_HOME="$PWD/.models/context/hf" .models/context/env/bin/hf download cross-encoder/mmarco-mMiniLMv2-L12-H384-v1 --revision 1427fd652930e4ba29e8149678df786c240d8825 tokenizer.json onnx/model.onnx
+ORION_TEST_SEMANTIC=1 .venv/bin/python -m pytest tests/test_semantic_context.py -q
+```
+
+1. Finché entra tutto, anche oltre 4.096 token e dopo una selezione precedente, la chat usa lo storico completo. Puoi provare un limite ridotto con `--suffix`. L'archivio temporaneo in chiaro contiene anche il testo originale delle domande e delle risposte.
+2. Quando lo spazio manca, Orion mantiene i vincoli del recupero lessicale e protegge le corrispondenze esatte dei termini contenenti cifre anche oltre i 32 risultati di FTS. Un processo locale apre l'archivio in sola lettura. [MiniLM mMARCO](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1) su CPU valuta uno scambio per volta in finestre sovrapposte di 512 token inclusa la domanda. Oltre 384 caratteri prova anche le singole frasi. Conserva i due migliori turni e il primo per ogni parte di una domanda composta riconosciuta in italiano o inglese.
+3. [JevStyle 0.8B v3](https://github.com/lawrence3699/jev-style) su MLX a 8 bit sceglie fra i quattro migliori estratti per la domanda completa, in due ordini opposti. Entrambi i voti aggiungono fonti. Nessun voto può togliere un turno obbligatorio. Al modello principale arrivano gli scambi originali interi in ordine cronologico. Se lo spazio manca per questi scambi, se la domanda supera 384 token MiniLM o quattro parti, oppure se il processo fallisce o supera 180 secondi, Orion rifiuta la domanda e conserva l'archivio.
+4. Le fonti possono essere incomplete. Le regole per riconoscere correzioni, riferimenti e domande multiple sono euristiche. Una domanda priva di risposta può comunque produrre candidati. Le omissioni non garantiscono lo stesso risultato dello storico completo. I modelli ausiliari vengono ricaricati a ogni ricerca e rilasciati prima del prefill. La memoria di picco può crescere mentre il modello principale resta caricato. Il costo della scansione cresce con la cronologia.
+
+Durante il recupero, `context_mode` vale `semantic` oppure `reuse`. I campi `semantic_scanned`, `semantic_parts`, `jev_agreed`, `jev_added` e `semantic_s` indicano turni esaminati, sottodomande, accordo dei voti, turni votati oltre quelli di MiniLM e secondi complessivi del recupero semantico. Su macOS `semantic_peak_rss_bytes` è il picco di memoria residente del solo processo ausiliario. Non misura la memoria unificata complessiva né tutta la memoria Metal.
+
 ## Attivazioni temporanee
 
 Nel percorso MLX standard, la modalità documento permette di conservare su file le attivazioni fra strati. In `python -m ssd_kv` serve `--spill-hidden`. Se entra l'intero prefisso si usa il percorso in memoria. Se entra una singola KV di strato più i buffer per un blocco ma mancano le attivazioni complete, si usa un file temporaneo privato nella stessa directory della KV con verifica CRC. Se il budget SSD combinato o lo spazio di lavoro non bastano si torna al prefill parziale. Le scritture logiche aggiuntive sono circa `2 × token × hidden_size × (strati - 1)` byte, con altrettante letture. La cache del filesystem può usare RAM. Lo spazio di lavoro non limita il picco dell'intero processo.

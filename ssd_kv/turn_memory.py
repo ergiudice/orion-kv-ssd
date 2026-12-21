@@ -1,5 +1,5 @@
 """Private, temporary SSD archive for opt-in adaptive document chat."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 import sqlite3
@@ -26,6 +26,7 @@ class Selection:
     turns: list
     omitted: int
     mode: str
+    stats: dict = field(default_factory=dict)
 
 
 class TurnMemory:
@@ -34,12 +35,14 @@ class TurnMemory:
     The first turn owns the document separator. Every later turn starts with
     the normal end-of-answer/user separator, so whole turns can be skipped.
     """
-    def __init__(self):
+    def __init__(self, *, semantic=False):
+        self.semantic = semantic
         self.directory = TemporaryDirectory(prefix="orion-chat-")
-        self.db = sqlite3.connect(Path(self.directory.name) / "turns.sqlite")
+        self.path = Path(self.directory.name) / "turns.sqlite"
+        self.db = sqlite3.connect(self.path)
         try:
             self.db.execute("PRAGMA cache_size=-1024")
-            self.db.execute("CREATE TABLE turns(id INTEGER PRIMARY KEY, ids BLOB, pinned INT)")
+            self.db.execute("CREATE TABLE turns(id INTEGER PRIMARY KEY, ids BLOB, pinned INT, source TEXT)")
             self.db.execute("CREATE INDEX required ON turns(pinned) WHERE pinned=1")
             self.db.execute("CREATE VIRTUAL TABLE search USING fts5(words)")
         except BaseException:
@@ -58,8 +61,9 @@ class TurnMemory:
         with self.db:
             if update and self.count:
                 self.db.execute("UPDATE turns SET pinned=1 WHERE id=?", (self.count,))
-            row = self.db.execute("INSERT INTO turns(ids,pinned) VALUES (?,?)",
-                                  (np.asarray(tokens, dtype="<i4").tobytes(), pin))
+            source = f"Utente: {question}\nAssistente: {answer}" if self.semantic else None
+            row = self.db.execute("INSERT INTO turns(ids,pinned,source) VALUES (?,?,?)",
+                                  (np.asarray(tokens, dtype="<i4").tobytes(), pin, source))
             self.db.execute("INSERT INTO search(rowid,words) VALUES (?,?)", (row.lastrowid, words))
         self.count += 1
         self.total += len(tokens)
@@ -84,7 +88,7 @@ class TurnMemory:
         full = self.total <= room
         # Avoid invalidating an inexpensive, reusable KV prefix on short chats.
         compressed = active and len(active) < self.count
-        if full and not compressed and (self.total <= 4096 or self.count <= 3):
+        if full and (self.semantic or not compressed and (self.total <= 4096 or self.count <= 3)):
             return self._all()
         if _ALL.search(question):
             if full:
@@ -94,7 +98,10 @@ class TurnMemory:
         query = terms(question)
         ranked = self._rank(query)
         confident = bool(ranked and ranked[0][0] >= .5)
-        if not confident:
+        if self.semantic:
+            if not query or (_REFERENCE.search(question) and not confident):
+                raise BufferError("Contesto pieno e riferimenti incerti. Specifica l'argomento da recuperare")
+        elif not confident:
             if full and (not compressed or ranked or len(query) < 3 or _REFERENCE.search(question)):
                 return self._all()
             # A self-contained change of topic can continue on the recent
@@ -112,15 +119,30 @@ class TurnMemory:
             left -= size
             if left < 0:
                 raise BufferError("Istruzioni e turni necessari superano il contesto disponibile")
-        for score, i in ranked:
-            if score < .5:
-                break
-            if i not in chosen:
+
+        def reserve(required):
+            nonlocal left
+            for i in required:
+                if i in chosen:
+                    continue
                 size, = self.db.execute("SELECT length(ids)/4 FROM turns WHERE id=?", (i,)).fetchone()
                 if size > left:
                     raise BufferError("Le fonti pertinenti superano il contesto disponibile")
                 chosen.add(i)
                 left -= size
+
+        reserve(i for score, i in ranked if score >= .5)
+        stats = {}
+        if self.semantic:
+            from .semantic import recall
+            # Identifier matches must survive the FTS candidate cap as well.
+            for word in query:
+                if any(c.isdigit() for c in word):
+                    rows = self.db.execute("SELECT rowid FROM search WHERE search MATCH ?",
+                                           (f'"{word}"',))
+                    reserve(i for i, in rows)
+            extra, stats = recall(self.path, question, self.count)
+            reserve(extra)
 
         # A stable subset is cheaper than continually replaying the suffix.
         # Only reuse a compressed view if it contains all required sources.
@@ -128,7 +150,7 @@ class TurnMemory:
             size = sum(self.db.execute("SELECT length(ids)/4 FROM turns WHERE id=?", (i,))
                        .fetchone()[0] for i in active)
             if size <= min(room, max(4096, room-left)):
-                return Selection(active, self.count - len(active), "reuse")
+                return Selection(active, self.count - len(active), "reuse", stats)
 
         # Leave space for several more turns after a forced rebuild.
         target = max(min(2048, room * 2 // 3), room - left)
@@ -143,8 +165,8 @@ class TurnMemory:
         # Avoid re-prefilling most of a long reusable prefix for a small saving.
         if full and room - left > self.total * .75:
             return self._all()
-        return Selection(sorted(chosen), self.count - len(chosen),
-                         "selected" if confident else "recent")
+        mode = "semantic" if self.semantic else "selected" if confident else "recent"
+        return Selection(sorted(chosen), self.count - len(chosen), mode, stats)
 
     def read_tokens(self, selection):
         """Only read archived token payloads when the live prefix changes."""

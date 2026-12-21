@@ -33,6 +33,9 @@ def main():
     parser.add_argument("--adaptive-context", action="store_true",
                         help="sperimentale: seleziona turni interi da un archivio locale "
                              "temporaneo. Può cambiare la risposta")
+    parser.add_argument("--semantic-context", action="store_true",
+                        help="chat sperimentale con MiniLM e JevStyle locali. Mantiene "
+                             "lo storico completo finché entra, poi recupera turni interi")
     parser.add_argument("--workspace-mib", type=mib, default="auto",
                         help="auto = dalla RAM libera, SSD solo se non basta")
     parser.add_argument("--memory-gib", type=int, default=8, help="budget Qwen4")
@@ -41,8 +44,16 @@ def main():
     parser.add_argument("--cache-dir", type=Path, help="directory privata, implica --persist")
     parser.add_argument("--refresh", action="store_true", help="ricalcola la copia persistente")
     args = parser.parse_args()
+    if args.semantic_context:
+        args.adaptive_context = True
     if args.adaptive_context and not args.chat:
-        parser.error("--adaptive-context richiede una chat")
+        parser.error("Il recupero dei turni richiede una chat")
+    if args.semantic_context:
+        from .semantic import check_install
+        try:
+            check_install()
+        except FileNotFoundError as exc:
+            parser.error(str(exc))
     if args.suffix is None and not args.chat:
         args.suffix = 512
     if args.document is None:
@@ -116,7 +127,7 @@ def main():
         archive = None
         if args.adaptive_context:
             from .turn_memory import TurnMemory
-            archive = TurnMemory()
+            archive = TurnMemory(semantic=args.semantic_context)
             cleanup.callback(archive.close)
         c = s.cache
         # Include the hot ring. The disk budget is a ceiling, not an allocation.
@@ -166,7 +177,8 @@ def main():
                     if active != selected.turns:
                         history = prefix + archive.read_tokens(selected)
                     decision = dict(context_mode=selected.mode, history_tokens=archive.total,
-                                    omitted_turns=selected.omitted, recalled_turns=len(selected.turns))
+                                    omitted_turns=selected.omitted, recalled_turns=len(selected.turns),
+                                    **selected.stats)
                     if selected.omitted:
                         print(f"Contesto adattivo: {selected.omitted} turni esclusi dalla domanda",
                               file=sys.stderr)
