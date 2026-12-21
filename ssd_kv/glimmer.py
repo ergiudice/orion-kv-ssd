@@ -1,0 +1,249 @@
+"""Muse-Glimmer 1.5 (dense, 52 layers) read directly from a Q4_K_M GGUF.
+
+Reference: llama.cpp src/models/muse-glimmer.cpp (b1b770d90) and MLX-LM
+muse_glimmer.py. In the GGUF the "+1" of the centered norms and Q's
+qk_scale_factor are already folded into the norm weights.
+
+Block: x -> rms(attn_norm) -> q,k,v,gate -> q/k rms over head_dim -> RoPE on
+sliding layers only (global layers are NoPE) -> SDPA (sliding window 2048 on
+3 layers of 4) -> * sigmoid(gate) -> o -> rms(post, eps 1e-8) -> + x, then
+the same sandwich around a SwiGLU FFN. Logits: rms(output_norm) -> output *
+logit_scale -> tanh softcap 20.
+
+Only the 13 global layers keep a KV that grows with the context (2 heads x
+128, about 1 KB per token per layer); the 39 sliding layers keep at most
+2,048 tokens.
+"""
+from concurrent.futures import ThreadPoolExecutor
+
+import gguf
+import mlx.core as mx
+import numpy as np
+import psutil
+
+from .budget import GIB, pressure_level
+
+from .gguf_weights import Weights
+
+POST_EPS = 1e-8
+TILE = 512
+
+
+class Glimmer:
+    def __init__(self, path, memory_gib="auto"):
+        """memory_gib: packed weights kept in RAM for decode; the remaining
+        layers are read from the GGUF at each step, the next layer while the
+        current one computes. "auto" takes what is available now, less a
+        margin. Residency never changes results: the same bytes go through
+        the same kernel either way."""
+        reader = gguf.GGUFReader(str(path), mode="r")
+        meta = {k: v.contents() for k, v in reader.fields.items()
+                if k.startswith("muse-glimmer.") or k == "general.architecture"}
+        if meta.get("general.architecture") != "muse-glimmer":
+            raise ValueError("Serve un GGUF muse-glimmer")
+        g = lambda k: meta["muse-glimmer." + k]
+        self.layers = int(g("block_count"))
+        self.dim = int(g("embedding_length"))
+        self.heads = int(g("attention.head_count"))
+        self.kv_heads = int(g("attention.head_count_kv"))
+        self.head_dim = int(g("attention.key_length"))
+        self.window = int(g("attention.sliding_window"))
+        self.sliding = [bool(s) for s in g("attention.sliding_window_pattern")]
+        self.eps = float(g("attention.layer_norm_rms_epsilon"))
+        self.base = float(g("rope.freq_base"))
+        self.logit_scale = float(g("logit_scale"))
+        self.softcap = float(g("final_logit_softcapping"))
+        self.context = int(g("context_length"))
+        del reader
+        self.weights = Weights(path)
+        # gguf pads shapes to four dimensions: drop the leading ones.
+        def squeeze(shape):
+            while len(shape) > 1 and shape[0] == 1:
+                shape = shape[1:]
+            return shape
+        self.weights.tensors = {k: (squeeze(v[0]), *v[1:]) for k, v in self.weights.tensors.items()}
+        # llama.cpp ropes this architecture with the interleaved (GPT-J) layout.
+        self.traditional = True
+        if memory_gib == "auto":
+            vm = psutil.virtual_memory()
+            margin = max(1.5 * GIB, vm.total / 8) + 1 * GIB  # system, KV and work buffers
+            self.budget = max(0, int(vm.available - margin))
+        else:
+            self.budget = int(memory_gib * GIB)
+        self.reader = ThreadPoolExecutor(1, thread_name_prefix="glimmer-read")
+        self.read_bytes = 0
+        self.packed, self.packed_bytes = {}, 0
+        self.vectors = {}
+        self.reset()
+
+    def reset(self):
+        self.position = 0
+        self.kv = [None] * self.layers  # (k, v), each (1, kv_heads, n, head_dim) float16
+
+    def close(self):
+        self.reader.shutdown()
+        self.weights.close()
+
+    # -- weights -----------------------------------------------------------
+    def _dense(self, key):
+        return self.weights._matrix(key)
+
+    def _packed(self, key):
+        shape, kind, offset, length = self.weights.tensors[key]
+        raw = self.weights._read(key, offset, length, "dense")
+        return mx.array(np.frombuffer(raw, np.uint8)), kind.name, shape
+
+    def _head(self, x):
+        """Output projection on the packed Q6_K bytes: 1.1 GB instead of 2.7 GB in FP16."""
+        from .qmv import qmv
+        if not hasattr(self, "head"):
+            self.head = self._packed("output")
+        packed, kind, (height, width) = self.head
+        return qmv(x, (packed,), kind, height, width)[0].astype(mx.float32)
+
+    def _vector(self, key):
+        if key not in self.vectors:
+            self.vectors[key] = self.weights._matrix(key).astype(mx.float32)
+        return self.vectors[key]
+
+    def _load(self, i):
+        """Packed matrices of layer i: resident, or read now (worker thread)."""
+        out = {}
+        for part in self.PARTS:
+            key = f"blk.{i}.{part}"
+            entry = self.packed.get(key)
+            if entry is None:
+                entry = self._packed(key)
+                self.read_bytes += entry[0].nbytes
+                if self.packed_bytes + entry[0].nbytes <= self.budget:
+                    self.packed[key] = entry
+                    self.packed_bytes += entry[0].nbytes
+            out[part] = entry
+        return out
+
+    def _shrink(self):
+        """Under kernel memory pressure give back resident layers, last first."""
+        level = pressure_level()
+        if not level or not self.packed:
+            return
+        target = self.packed_bytes // (2 if level == 1 else 4)
+        for key in sorted(self.packed, key=lambda k: int(k.split(".")[1]), reverse=True):
+            if self.packed_bytes <= target:
+                break
+            self.packed_bytes -= self.packed.pop(key)[0].nbytes
+        self.budget = min(self.budget, self.packed_bytes)
+        mx.clear_cache()
+
+    # -- one layer over a tile of positions ----------------------------------
+    def _attention(self, i, x, mm, start):
+        """x: (T, dim) float32, normalized. Returns (T, heads*head_dim) float32."""
+        T = x.shape[0]
+        b = f"blk.{i}."
+        xh = x.astype(mx.float16)
+        q = mm("attn_q", xh).reshape(T, self.heads, self.head_dim)
+        k = mm("attn_k", xh).reshape(T, self.kv_heads, self.head_dim)
+        v = mm("attn_v", xh).reshape(T, self.kv_heads, self.head_dim)
+        gate = mm("attn_gate", xh)
+        q = mx.fast.rms_norm(q.astype(mx.float32), self._vector(b + "attn_q_norm"), self.eps)
+        k = mx.fast.rms_norm(k.astype(mx.float32), self._vector(b + "attn_k_norm"), self.eps)
+        q = q.transpose(1, 0, 2)[None]
+        k = k.transpose(1, 0, 2)[None]
+        v = v.astype(mx.float32).transpose(1, 0, 2)[None]
+        if self.sliding[i]:
+            q = mx.fast.rope(q, self.head_dim, traditional=self.traditional, base=self.base, scale=1.0,
+                             offset=start)
+            k = mx.fast.rope(k, self.head_dim, traditional=self.traditional, base=self.base, scale=1.0,
+                             offset=start)
+        q, k, v = q.astype(mx.float16), k.astype(mx.float16), v.astype(mx.float16)
+        if self.kv[i] is None:
+            keys, values = k, v
+        else:
+            keys = mx.concatenate([self.kv[i][0], k], axis=2)
+            values = mx.concatenate([self.kv[i][1], v], axis=2)
+        first = start + T - keys.shape[2]  # absolute position of keys[0]
+        if self.sliding[i]:
+            # Keep what the next tile can still see: the last window-1 positions.
+            keep = min(keys.shape[2], self.window - 1)
+            self.kv[i] = (keys[:, :, -keep:], values[:, :, -keep:])
+        else:
+            self.kv[i] = (keys, values)
+        qpos = mx.arange(start, start + T)[:, None]
+        kpos = mx.arange(first, first + keys.shape[2])[None]
+        allowed = kpos <= qpos
+        if self.sliding[i]:
+            allowed = allowed & (qpos - kpos < self.window)
+        mask = mx.where(allowed, 0.0, -mx.inf).astype(mx.float16)
+        out = mx.fast.scaled_dot_product_attention(q, keys, values, scale=self.head_dim ** -0.5,
+                                                   mask=mask)
+        out = out[0].transpose(1, 0, 2).reshape(T, -1).astype(mx.float32)
+        return out * mx.sigmoid(gate.astype(mx.float32))
+
+    def _layer(self, i, h, mm, start):
+        b = f"blk.{i}."
+        x = mx.fast.rms_norm(h, self._vector(b + "attn_norm"), self.eps)
+        a = self._attention(i, x, mm, start)
+        a = mm("attn_output", a.astype(mx.float16)).astype(mx.float32)
+        h = h + mx.fast.rms_norm(a, self._vector(b + "post_attention_norm"), POST_EPS)
+        x = mx.fast.rms_norm(h, self._vector(b + "ffn_norm"), self.eps).astype(mx.float16)
+        gate = mm("ffn_gate", x).astype(mx.float32)
+        up = mm("ffn_up", x).astype(mx.float32)
+        f = (gate * mx.sigmoid(gate) * up).astype(mx.float16)
+        f = mm("ffn_down", f).astype(mx.float32)
+        return h + mx.fast.rms_norm(f, self._vector(b + "post_ffw_norm"), POST_EPS)
+
+    PARTS = ("attn_q", "attn_k", "attn_v", "attn_gate", "attn_output",
+             "ffn_gate", "ffn_up", "ffn_down")
+
+    def _expanded(self, i):
+        """Prefill: the layer's matrices expanded to FP16, dropped after the layer."""
+        w = {part: self._dense(f"blk.{i}.{part}") for part in self.PARTS}
+        return lambda part, x: x @ w[part].T
+
+    @staticmethod
+    def _compressed(entries):
+        """Decode: matrix-vector products on the packed GGUF bytes."""
+        from .qmv import qmv
+
+        def mm(part, x):
+            packed, kind, (height, width) = entries[part]
+            return qmv(x[0], (packed,), kind, height, width)
+        return mm
+
+    # -- public --------------------------------------------------------------
+    def forward(self, tokens, every=False):
+        """Process `tokens` after the current position, layer by layer.
+        Returns float32 logits of the last token (all rows with `every`)."""
+        ids = np.asarray(tokens, dtype=np.int64)
+        start = self.position
+        h = self.weights.embedding("token_embd", ids).astype(mx.float32)
+        h = mx.fast.rms_norm(h, None, self.eps)
+        mx.eval(h)
+        decode = len(ids) == 1 and start > 0
+        if decode:
+            self._shrink()
+            ahead = self.reader.submit(self._load, 0)
+        for i in range(self.layers):
+            if decode:
+                entries = ahead.result()
+                if i + 1 < self.layers:
+                    ahead = self.reader.submit(self._load, i + 1)
+                h = self._layer(i, h, self._compressed(entries), start)
+                mx.async_eval(h)
+                continue
+            mm = self._expanded(i)
+            tiles = []
+            for s in range(0, len(ids), TILE):
+                t = self._layer(i, h[s:s + TILE], mm, start + s)
+                mx.eval(t, *self.kv[i])
+                tiles.append(t)
+            h = mx.concatenate(tiles) if len(tiles) > 1 else tiles[0]
+            del mm
+            mx.eval(h)
+        self.position += len(ids)
+        rows = h if every else h[-1:]
+        rows = mx.fast.rms_norm(rows, self._vector("output_norm"), self.eps).astype(mx.float16)
+        out = []
+        for r in range(rows.shape[0]):
+            logits = self._head(rows[r]) * self.logit_scale
+            out.append(mx.tanh(logits / self.softcap) * self.softcap)
+        return mx.stack(out) if every else out[0]
