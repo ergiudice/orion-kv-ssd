@@ -580,7 +580,8 @@ def load(args):
             # Conversations share the weights and the expert cache; each has its own KV.
             live[:] = [m for m in live if m.cache is not None]
             m = (live[0].sibling(args.context) if live else
-                 Qwen4(path, args.context, memory_gib=args.memory_gib))
+                 Qwen4(path, args.context, memory_gib=args.memory_gib,
+                       packed_reuse=args.packed_reuse))
             live.append(m)
             return m
         return Engine(build, tok, args.context, "orion-qwen4", stop=(248044, 248046),
@@ -609,6 +610,8 @@ def main():
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--api-key", help="richiedi 'Authorization: Bearer CHIAVE'")
     parser.add_argument("--memory-gib", type=int, default=12, help="budget Qwen4")
+    parser.add_argument("--packed-reuse", action="store_true",
+                        help="Qwen4, riuso delle pagine miste compresse fuori dal mirror")
     parser.add_argument("--directory", default=".", help="volume per il file KV temporaneo")
     parser.add_argument("--slots", type=int, default=2,
                         help="conversazioni tenute aperte insieme (Qwen4: sempre 1)")
@@ -622,6 +625,8 @@ def main():
     parser.add_argument("--stats", action="store_true",
                         help="una riga di numeri per richiesta su stderr (mai testi)")
     args = parser.parse_args()
+    if args.packed_reuse and args.model != "qwen4":
+        parser.error("--packed-reuse richiede --model qwen4")
     if args.context < 256:
         parser.error("Contesto troppo piccolo")
     if args.host not in ("127.0.0.1", "localhost", "::1") and not args.api_key:

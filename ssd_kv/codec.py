@@ -92,3 +92,35 @@ class MixedCodec:
             raise ValueError("Indice fuori pagina")
         v[mx.array(indices)] = groups(self.promote, 8)
         return mx.stack([k, v]).reshape(self.shape)
+
+    def decode_pages(self, payloads):
+        """Decode a QSA selection in one batch, in the supplied page order.
+
+        Same affine operations as decode(). Promotion indices are local to
+        each page, so check them before translating to rows in the batch.
+        """
+        count = len(payloads)
+        data = np.frombuffer(b"".join(payloads), np.uint8).reshape(count, self.size)
+        pos = 0
+
+        def take(n, dtype):
+            nonlocal pos
+            start = pos
+            pos += n * np.dtype(dtype).itemsize
+            return data[:, start:pos].view(dtype)
+
+        def groups(n, bits):
+            w = mx.array(take(n*bits*2, np.uint32).reshape(count*n, -1))
+            s, b = [mx.array(take(n, np.float16).reshape(count*n, 1)) for _ in range(2)]
+            return mx.dequantize(w, s, b, group_size=64, bits=bits)
+
+        k = groups(self.groups, 4)
+        v = groups(self.groups, 2)
+        indices = take(self.promote, np.uint32)
+        if int(indices.max()) >= self.groups:
+            raise ValueError("Indice fuori pagina")
+        rows = indices + np.arange(count, dtype=np.uint32)[:, None] * self.groups
+        v[mx.array(rows.ravel())] = groups(self.promote, 8)
+        _, heads, page, dim = self.shape
+        kv = mx.stack([k, v]).reshape(2, count, heads, page, dim)
+        return kv.swapaxes(1, 2).reshape(2, heads, count*page, dim)

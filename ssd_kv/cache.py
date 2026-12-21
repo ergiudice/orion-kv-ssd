@@ -97,17 +97,20 @@ class PagedKV:
         return pages
 
     def blocks(self, layer, query=None, *, pages=None, lazy=False):
-        end = self.positions[layer]
-        cold = self.cold_count(end)
         if pages is None:
             pages = self.selected(layer, query)
-        spans = self.store.spans(pages, merge=lazy)
+        for payload in self.payloads(layer, pages, merge=lazy):
+            kv = self.store.unpack(payload)
+            yield kv if lazy else np.asarray(kv)
+            del payload, kv
+        yield from self.hot_blocks(layer)
+
+    def payloads(self, layer, pages, *, merge):
+        """Verified views into read spans, in page order. Copy before retaining."""
+        spans = self.store.spans(pages, merge=merge)
         if self.pool is None:
             for span in spans:
-                for payload in self.store.read_span(layer, *span):
-                    kv = self.store.unpack(payload)
-                    yield kv if lazy else np.asarray(kv)
-                    del payload, kv
+                yield from self.store.read_span(layer, *span)
         else:
             # Keep up to `depth` positional reads in flight, consumed in order.
             window = deque(self.pool.submit(self.store.read_span, layer, *span)
@@ -118,10 +121,7 @@ class PagedKV:
                     span = next(spans, None)
                     if span is not None:
                         window.append(self.pool.submit(self.store.read_span, layer, *span))
-                    for payload in payloads:
-                        kv = self.store.unpack(payload)
-                        yield kv if lazy else np.asarray(kv)
-                        del payload, kv
+                    yield from payloads
                     del payloads
             finally:
                 # Abandoned or failed iteration: never leave reads running
@@ -129,7 +129,10 @@ class PagedKV:
                 for future in window:
                     future.cancel()
                 wait(window)
-        for p in range(cold, (end+self.page-1)//self.page):
+
+    def hot_blocks(self, layer):
+        end = self.positions[layer]
+        for p in range(self.cold_count(end), (end+self.page-1)//self.page):
             yield self.hot[layer, p % self.slots, :, :, :min(self.page, end-p*self.page), :]
 
     def append(self, layer, k, v):

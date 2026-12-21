@@ -39,11 +39,15 @@ def main():
     parser.add_argument("--workspace-mib", type=mib, default="auto",
                         help="auto = dalla RAM libera, SSD solo se non basta")
     parser.add_argument("--memory-gib", type=int, default=8, help="budget Qwen4")
+    parser.add_argument("--packed-reuse", action="store_true",
+                        help="Qwen4, riuso delle pagine miste compresse fuori dal mirror")
     parser.add_argument("--persist", action=argparse.BooleanOptionalAction, default=True,
                         help="riusa il documento tra sessioni (predefinito); --no-persist per disattivare")
     parser.add_argument("--cache-dir", type=Path, help="directory privata, implica --persist")
     parser.add_argument("--refresh", action="store_true", help="ricalcola la copia persistente")
     args = parser.parse_args()
+    if args.packed_reuse and args.model != "qwen4":
+        parser.error("--packed-reuse richiede --model qwen4")
     if args.semantic_context:
         args.adaptive_context = True
     if args.adaptive_context and not args.chat:
@@ -88,7 +92,8 @@ def main():
         stop = (248044, 248046)
         model_path = find_local()
         limit = None if args.suffix is None else len(prefix) + args.suffix
-        session = Qwen4(model_path, limit, memory_gib=args.memory_gib)
+        session = Qwen4(model_path, limit, memory_gib=args.memory_gib,
+                        packed_reuse=args.packed_reuse)
     else:
         model_path = Path(".models") / args.model
         model, tok = load_local(model_path)

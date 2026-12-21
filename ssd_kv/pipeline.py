@@ -8,11 +8,15 @@ import numpy as np
 class DecodePipeline:
     """All policy and MLX work runs on the caller. The worker only reads bytes."""
 
-    def __init__(self, cache, reuse_bytes, lookahead, lookahead_bytes=0):
+    def __init__(self, cache, reuse_bytes, lookahead, lookahead_bytes=0, *, packed=False):
         self.cache = cache
         self.store = cache.store
         self.pool = cache.pool if lookahead else None
-        self.row = self.store.page_bytes * self.store.layers
+        if packed and (lookahead or self.store.bits != "mixed"):
+            raise ValueError("Il riuso compresso richiede pagine miste senza lookahead")
+        self.packed = packed
+        self.unit = self.store.payload_bytes if packed else self.store.page_bytes
+        self.row = self.unit * self.store.layers
         # "auto": resident pages follow free RAM step by step (see resize),
         # outside the workspace. A number: a fixed share of the workspace.
         self.auto = reuse_bytes == "auto"
@@ -37,7 +41,7 @@ class DecodePipeline:
         return 0 if self.auto else self.budget
 
     def held(self):
-        return sum(len(x) for x in self.resident) * self.store.page_bytes
+        return sum(len(x) for x in self.resident) * self.unit
 
     # Hysteresis of resize, in bytes.
     slack = 256 << 20
@@ -195,6 +199,21 @@ class DecodePipeline:
         self.hits += len(selected_set.intersection(old))
         admit = self._rank(layer, selected_set)
         missing = [p for p in selected if p not in old and p not in predicted]
+        if self.packed:
+            # Only QSA uses this path. Its compact gather concatenates along
+            # the token axis, so all cold pages can be decoded in one block.
+            pages = dict(old)
+            source = self.cache.payloads(layer, missing, merge=True)
+            for p, payload in zip(missing, source, strict=True):
+                # Never pin the entire merged read behind a single page.
+                pages[p] = bytes(payload) if p in admit else payload
+            self.resident[layer] = {p: pages[p] for p in admit}
+            self.peak = max(self.peak, self.held())
+            if selected:
+                kv = self.store.codec.decode_pages([pages[p] for p in selected])
+                yield kv if fast else np.asarray(kv)
+            yield from self.cache.hot_blocks(layer)
+            return
         # The underlying iterator appends the hot ring after the requested pages.
         source = self.cache.blocks(layer, pages=missing, lazy=fast)
         new = {p: x for p, x in old.items() if p in admit}
@@ -218,7 +237,7 @@ class DecodePipeline:
         self.predict(layer + 1)
 
     def stats(self):
-        return dict(reuse_budget=self.budget,
+        return dict(reuse_budget=self.budget, reuse_packed=self.packed,
                     reuse_bytes=self.held(), reuse_auto=self.auto, reuse_peak=self.peak,
                     reuse_grown=self.grown, reuse_shrunk=self.shrunk, reuse_evicted=self.evicted,
                     requests=self.requests, hits=self.hits,

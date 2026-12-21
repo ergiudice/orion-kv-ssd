@@ -4,6 +4,8 @@
 
 Prototipo locale per Mac Apple Silicon. Durante l’elaborazione del prompt e la generazione, il modello rilegge le pagine KV precedenti da un file temporaneo. Il percorso exact consulta tutto il prefisso. Nel percorso standard i pesi rimangono nel modello MLX caricato. Il percorso [Qwen4 35B A3B](docs/qwen4.md) legge gli esperti selezionati e le righe di embedding dal GGUF locale.
 
+Qwen4 supporta l'opzione `--packed-reuse` per le pagine KV miste quando il mirror GPU non copre il contesto. Con 32 MiB dedicati al riuso, ciascuno dei dieci livelli sparsi può trattenere 216 pagine compresse anziché 51 decodificate. Il [confronto a 128K](docs/qwen4-riuso-128k.md) verifica risposte, letture KV e tempi.
+
 ## Più domande sullo stesso documento
 
 ```sh

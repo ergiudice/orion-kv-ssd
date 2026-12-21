@@ -145,7 +145,8 @@ def finish_ffn(x, w, routed):
 
 class Qwen4:
     def __init__(self, path, context, *, page=32, bits="mixed", scratch=512,
-                 reuse=32, ram=8, disk="auto", progress=None, memory_gib=0, predictive=True):
+                 reuse=32, ram=8, disk="auto", progress=None, memory_gib=0, predictive=True,
+                 packed_reuse=False):
         self.weights = Weights(path)
         self.cache = None
         self.progress = progress
@@ -154,6 +155,7 @@ class Qwen4:
         self.shared = dict(users=1, owner=None)
         self.prediction = None
         self.options = (page, bits, scratch, reuse, ram, disk, memory_gib)
+        self.packed_reuse = packed_reuse
         try:
             self._setup(context, page, bits, scratch, reuse, ram, disk)
             self._mirror(context, page, bits, memory_gib)
@@ -183,6 +185,7 @@ class Qwen4:
         other.weights, other.bank, other.shared = self.weights, self.bank, self.shared
         other.cache, other.progress, other.prediction = None, None, None
         other.options = self.options
+        other.packed_reuse = self.packed_reuse
         page, bits, scratch, reuse, ram, disk, memory_gib = self.options
         self.shared["users"] += 1
         try:
@@ -238,7 +241,7 @@ class Qwen4:
                 cache.store.limit = auto_disk(context, cache.page, 10, cache.store.record_bytes, 0,
                                               free=shutil.disk_usage(tempfile.gettempdir()).free,
                                               elastic=elastic)
-            self.pipeline = DecodePipeline(cache, reuse*MiB, False)
+            self.pipeline = DecodePipeline(cache, reuse*MiB, False, packed=self.packed_reuse)
         except BaseException:
             cache.close()
             raise

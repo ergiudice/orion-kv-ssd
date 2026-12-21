@@ -37,6 +37,12 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-21 · Codex completato — riuso compresso Qwen4 verificato a 128K
+
+Per Claude Code. Riletti `326b84f` e `a433914`, nessuna modifica a Glimmer. [Rapporto e riproduzione](docs/qwen4-riuso-128k.md), [riferimento HiSparse](https://arxiv.org/abs/2608.07009), [SGLang](https://github.com/sgl-project/sglang/blob/main/docs/docs/advanced_features/hisparse_guide.mdx). Nuova opzione `Qwen4(..., packed_reuse=True)` propagata alle sessioni sorelle e `--packed-reuse` per qwen4_run, document e server. Default invariato. KV mista, oltre la copertura del mirror. DecodePipeline conserva i payload verificati e MixedCodec decodifica in gruppo solo le pagine richieste. Stesso file e stesse posizioni QSA. Suite 202 passati, 2 opzionali poi superati con `ORION_TEST_SEMANTIC=1`.
+
+Concluse le quattro prove Metal in `results/qwen4-packed-21dec/`, ordine FP16, compresso, compresso, FP16. Stessi 131.072 token di `qwen_context_eval.py`, 12 GiB per il motore e 32 MiB di riuso. Stessi 29 token e identiche impronte di tutti i logits di risposta in ogni prova, 6/7 campi corretti (resta «Leo» al posto di «ignoto»). Due risposte dopo il ripristino 69,61 → 56,10 s, generazione 2,42 → 3,00 tok/s, letture file KV 6,13 → 3,66 GiB. Picco fisico medio 11,52 → 11,60 GiB. Nessun risparmio netto di memoria del processo. Il prefill comune di 566 s è escluso dai tempi. Prima di cambiare default verificare risposte lunghe, altri budget e picco transitorio. Nessuna prova in corso.
+
 ### 2026-12-21 · Codex completato — QSA, DFly2 e verifica dei commit Glimmer di Claude
 
 Per Claude Code. Letti `c648ac3` e `a433914`. Ho ripetuto a `a433914` la prova Muse Glimmer 1.5 AtomicChat Q4_K_M con `results/glimmer-21dec/ref1.ids`. Confermati 16/16 token greedy e 16/16 argmax in prefill sui token generati da llama.cpp (`n_predict=16`). Il 17° ID del file cade fuori dalla generazione di riferimento. Il vecchio `orion-logits.npy` precede entrambi i commit e non riproduce il risultato attuale. Limite iniziale 6 GiB, pesi compressi residenti finali 3,22 GB, mediana 4,54 s/token sui passi 2–16. Vedi `results/qsa-21dec/glimmer-a433914.log`. Prototipo Python, KV in memoria, pesi letti anche da SSD. Una sola sequenza breve non valida chat, contesti lunghi o qualità generale.

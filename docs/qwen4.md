@@ -32,6 +32,18 @@ Con un budget positivo si attivano quattro ottimizzazioni.
 
 `expert_cache` espone i byte in cache, il picco, la capacità finale, le richieste e i successi. `predicted`, `useful`, `ready`, `pauses` e `wasted_bytes` descrivono le letture anticipate. I contatori assenti valgono zero. `kv_mirror_bytes` misura la copia compressa e `kv_mirror_calls` conta gli accessi. `steps_s` esclude il primo token, già incluso in `first_s`. Un confronto corretto include anche la latenza del primo token, il picco fisico e la verifica della risposta.
 
+## Riuso delle pagine compresse
+
+L'opzione sperimentale `--packed-reuse` è disponibile in `ssd_kv.qwen4_run`, `ssd_kv.document --model qwen4` e `ssd_kv.server --model qwen4`. Richiede la KV mista. La modalità standard conserva le pagine riutilizzate in FP16. Attivando l'opzione, Orion conserva direttamente i dati compressi già letti dal file e decodifica insieme le pagine richieste per ogni livello. Il formato del file e i prefissi persistenti restano compatibili. Il selettore QSA mantiene tutti i gruppi che avrebbe scelto prima.
+
+Con pagine da 32 token, 10 livelli e 32 MiB disponibili entrano fino a **216 pagine per livello** da 15.488 byte, contro 51 da 65.536 byte in FP16. Il limite riguarda i dati trattenuti. Metadati, memoria temporanea di decodifica e pesi contribuiscono separatamente al picco. Se lo spazio finisce, le pagine meno richieste possono uscire dalla cache e vengono lette di nuovo dal file quando servono. La scelta non riduce il lavoro di prefill. Quando il mirror serve tutte le pagine, il percorso resta quello del mirror.
+
+```sh
+.venv/bin/python -m ssd_kv.qwen4_run --benchmark 131072 --tokens 33 --memory-gib 12 --reuse-mib 32 --packed-reuse
+```
+
+Il test qui sopra usa il prompt sintetico sul colore. Per ripetere il confronto sulle domande della chat italiana vedi [prova a 128K](qwen4-riuso-128k.md). Nelle metriche della CLI, `kv_pipeline.reuse_packed` indica la configurazione, `requests` e `hits` contano le richieste di pagine e i riusi, `reuse_peak` indica i byte massimi trattenuti. Un valore nullo di `requests` può indicare che il mirror copre la sequenza.
+
 ## Cosa passa tra SSD e memoria unificata
 
 - Il router seleziona otto esperti su 256 per token in ciascuno dei 40 strati. Durante il prefill si leggono una volta per strato gli esperti distinti richiesti. Il prefill usa matrici FP16 temporanee. In generazione la baseline rilegge le sole matrici selezionate. Il profilo adattivo riutilizza le matrici compresse e può leggere in anticipo alcuni esperti.

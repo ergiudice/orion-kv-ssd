@@ -88,6 +88,8 @@ def main():
     parser.add_argument("--ssd-bits", choices=["mixed", "4", "8", "16"], default="mixed")
     parser.add_argument("--scratch-mib", type=int, default=512)
     parser.add_argument("--reuse-mib", type=int, default=32)
+    parser.add_argument("--packed-reuse", action="store_true",
+                        help="mantieni le pagine miste compresse nella cache di riuso QSA")
     parser.add_argument("--ram-mib", type=int, default=8)
     parser.add_argument("--disk-mib", type=lambda v: v if v == "auto" else int(v), default="auto",
                         help="limite del file KV, auto = quanto serve al contesto se c'è spazio")
@@ -95,6 +97,8 @@ def main():
                         help="Budget indicativo del processo in GiB, 8–64. Zero per la baseline")
     parser.add_argument("--no-expert-prefetch", action="store_true")
     args = parser.parse_args()
+    if args.packed_reuse and args.ssd_bits != "mixed":
+        parser.error("--packed-reuse richiede --ssd-bits mixed")
     if args.memory_gib and not 8 <= args.memory_gib <= 64:
         parser.error("Budget richiesto tra 8 e 64 GiB oppure 0")
     if args.gguf is None:
@@ -118,7 +122,7 @@ def main():
             print(f"Prefill {i+1}/40", file=sys.stderr, flush=True)
 
     with Qwen4(args.gguf, len(ids)+args.tokens, page=args.page, bits=bits,
-               scratch=args.scratch_mib, reuse=args.reuse_mib,
+               scratch=args.scratch_mib, reuse=args.reuse_mib, packed_reuse=args.packed_reuse,
                ram=args.ram_mib, disk=args.disk_mib, progress=progress,
                memory_gib=args.memory_gib, predictive=not args.no_expert_prefetch) as model:
         out, stats = run(model, tok, ids, args.tokens)

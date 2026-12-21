@@ -8,6 +8,8 @@ Orion KV-SSD keeps recent keys and values in a fixed-size ring and streams older
 
 This is a research prototype for single-request, text-only inference. The standard path keeps the model weights resident. An experimental [Qwen4 35B A3B path](docs/qwen4.md) streams routed experts and individual embedding rows directly from a local Q4_K_M GGUF, with a paged KV cache and native four-token group selection. Use `--memory-gib 8`, `12` or `16` to enable adaptive expert caching, predictive reads and Metal matvecs on packed weights. These are process memory targets. The CLI defaults to the baseline (`0`).
 
+Qwen4 supports optional `--packed-reuse` for mixed KV pages outside the full GPU mirror. At a 32 MiB reuse budget, each of the ten sparse layers can retain 216 compressed pages instead of 51 decoded pages. See the [128K comparison](docs/qwen4-riuso-128k.md) for answer checks, KV reads and latency.
+
 ## Ask several questions about one document
 
 ```sh
