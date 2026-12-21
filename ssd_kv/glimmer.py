@@ -123,10 +123,10 @@ class Glimmer:
 
     def _shrink(self):
         """Under kernel memory pressure give back resident layers, last first."""
-        level = pressure_level()
-        if not level or not self.packed:
+        level = pressure_level()  # 1 normal, 2 warning, 4 critical
+        if level < 2 or not self.packed:
             return
-        target = self.packed_bytes // (2 if level == 1 else 4)
+        target = self.packed_bytes // (2 if level == 2 else 4)
         for key in sorted(self.packed, key=lambda k: int(k.split(".")[1]), reverse=True):
             if self.packed_bytes <= target:
                 break
