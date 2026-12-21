@@ -513,9 +513,17 @@ def load(args):
         from .qwen4_run import Qwen4, find_local
         tok = load_tokenizer(Path(".models/qwen-tokenizer"))
         path = find_local()
-        build = lambda: Qwen4(path, args.context, memory_gib=args.memory_gib)
-        # Each Qwen4 conversation is a whole engine with its own expert cache: one only.
-        return Engine(build, tok, args.context, "orion-qwen4", stop=(248044, 248046), slots=1)
+        live = []
+
+        def build():
+            # Conversations share the weights and the expert cache; each has its own KV.
+            live[:] = [m for m in live if m.cache is not None]
+            m = (live[0].sibling(args.context) if live else
+                 Qwen4(path, args.context, memory_gib=args.memory_gib))
+            live.append(m)
+            return m
+        return Engine(build, tok, args.context, "orion-qwen4", stop=(248044, 248046),
+                      slots=args.slots)
     from .adapter import Session
     from .model import load_local
     model, tok = load_local(Path(".models") / args.model)

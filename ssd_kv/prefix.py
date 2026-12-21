@@ -65,6 +65,8 @@ class SharedPrefix:
             for i, layer in s.sparse.items():
                 layer.bank, layer.tail = self.index[i]
                 layer.pending = None
+            if hasattr(s, "_claim"):
+                s._claim()  # the expert cache may be shared with another conversation
             if s.bank:
                 # The expert rows are immutable model weights. Retain them but
                 # realign the predictor's token offsets to the original prefix.

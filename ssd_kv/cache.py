@@ -75,9 +75,10 @@ class PagedKV:
     def cold_count(self, end):
         return max(0, (end+self.page-1)//self.page - self.slots)
 
-    def check_step(self, n, *, initial=False):
+    def check_step(self, n, *, initial=False, span=False):
+        # span: a multi-page continuation written page by page (Qwen4).
         if (n < 1 or len(set(self.positions)) != 1 or
-                (self.positions[0] != 0 if initial else n > self.page)):
+                (self.positions[0] != 0 if initial else n > self.page and not span)):
             raise ValueError("Chunk non valido o layer disallineati")
         end = self.positions[0] + n
         if end > self.context:

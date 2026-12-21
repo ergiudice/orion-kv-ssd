@@ -188,6 +188,18 @@ def compact(cache, pipeline, layer, k, v, indices):
     return k, v, mx.array(local.astype(np.int32))
 
 
+def write_held(cache, layers):
+    """Write the rows a continuation held back, page by page across layers,
+    in the order the KV file interleaves them past the prefix."""
+    rows = [tuple(np.concatenate(z) for z in zip(*layer.held)) for layer in layers]
+    for layer in layers:
+        layer.held = None
+    page = cache.page
+    for j in range(0, len(rows[0][0]), page):
+        for number, (k, v) in enumerate(rows):
+            cache.append(number, k[j:j+page].swapaxes(0, 1), v[j:j+page].swapaxes(0, 1))
+
+
 class SparseLayer:
     def __init__(self, number, weight, cache, pipeline):
         self.w = weight
@@ -197,6 +209,7 @@ class SparseLayer:
         self.tail = None
         self.bank = None
         self.pending = None
+        self.held = None
 
     def index(self, x, offset):
         raw = x @ self.w("indexer.k_proj").T
@@ -240,7 +253,18 @@ class SparseLayer:
         if not decode:
             # Build the layer once. Each tile sees only its causal prefix.
             parts = []
-            offset = 0
+            offset = pos
+            self.held = [] if pos else None
+            if pos:
+                # A continuation: the history comes back from the cache exactly
+                # as the decode path reads it (cold pages, then the hot ring).
+                history = [b if isinstance(b, mx.array) else mx.array(b) for b in
+                           self.cache.blocks(self.layer, pages=list(range(self.cache.cold_count(pos))),
+                                             lazy=True)]
+                history = mx.concatenate(history, axis=2)
+                parts.append((history[0].swapaxes(0, 1), history[1].swapaxes(0, 1)))
+                mx.eval(*parts[-1])
+                del history
             for x in tiles:
                 parts.append(kv(x, offset))
                 mx.eval(*parts[-1])
@@ -291,6 +315,12 @@ class SparseLayer:
             mx.eval(y, k, v)
             page = self.cache.page
             host_k, host_v = np.asarray(k), np.asarray(v)
+            if self.held is not None:
+                # Continuation: past the prefix the file interleaves layers page
+                # by page, so Qwen4.forward writes every layer's rows at the end.
+                self.held.append((host_k, host_v))
+                pos += len(x)
+                continue
             for j in range(0, len(x), page):
                 self.cache.append(self.layer, host_k[j:j+page].swapaxes(0, 1),
                                   host_v[j:j+page].swapaxes(0, 1))

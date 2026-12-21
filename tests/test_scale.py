@@ -229,3 +229,38 @@ def test_batched_routed_experts_match_single_tiles():
     batched = routed_experts(xs, ids, experts)
     for x, i, b in zip(xs, ids, batched):
         assert np.array_equal(np.asarray(routed_experts([x], [i], experts)[0]), np.asarray(b))
+
+
+@pytest.mark.parametrize("first,total", [(500, 900), (2000, 2100)])
+def test_qsa_continuation_matches_single_prefill(first, total):
+    # A continuation reads the history back from the cache and writes its
+    # rows after the pass. Dense causal rows and selected rows past 2048 agree
+    # with one prefill up to rounding, and the cache holds the same keys.
+    from ssd_kv.qsa import SparseLayer, write_held
+    rng = np.random.default_rng(7)
+    d = 64
+    shapes = {"indexer.k_proj": (128, d), "indexer.q_proj": (512, d), "attn_k": (512, d),
+              "attn_v": (512, d), "attn_q": (8192, d), "attn_output": (d, 4096)}
+    weights = {k: mx.array((rng.standard_normal(s) / np.sqrt(s[1])).astype('f2'))
+               for k, s in shapes.items()}
+    def w(name):
+        return weights[name] if name in weights else mx.ones(256 if name.startswith("attn") else 128,
+                                                            dtype=mx.float16)
+    x = mx.array(rng.standard_normal((total, d)).astype('f2'))
+    opts = dict(layers=1, heads=2, dim=256, page_tokens=32, ram_bytes=1 << 20,
+                disk_bytes=64 << 20, context=4096)
+    with PagedKV(**opts) as one, PagedKV(**opts) as two:
+        whole = SparseLayer(3, w, one, DecodePipeline(one, 0, False))
+        ref = whole([x], False)[0]
+        split = SparseLayer(3, w, two, DecodePipeline(two, 0, False))
+        head = split([x[:first]], False)[0]
+        tail = split([x[first:first+37], x[first+37:]], False)
+        assert split.held is not None and two.positions[0] == first
+        write_held(two, [split])
+        assert two.positions[0] == total and split.held is None
+        got = mx.concatenate([head, *tail])
+        np.testing.assert_allclose(np.asarray(got, np.float32), np.asarray(ref, np.float32),
+                                   atol=2e-2, rtol=2e-2)
+        a = np.concatenate([np.asarray(b) for b in one.blocks(0, pages=list(range(one.cold_count(total))))], 2)
+        b = np.concatenate([np.asarray(b) for b in two.blocks(0, pages=list(range(two.cold_count(total))))], 2)
+        np.testing.assert_allclose(a.astype(np.float32), b.astype(np.float32), atol=1e-2)

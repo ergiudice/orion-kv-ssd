@@ -21,7 +21,7 @@ Indirizzo predefinito: `http://127.0.0.1:8080/v1` (`--port` per cambiarlo). Mode
 
 ## Riuso tra le richieste
 
-Gli agenti rimandano tutta la conversazione a ogni richiesta. Il server tiene aperte fino a `--slots` conversazioni (2 per impostazione predefinita, 1 con Qwen4) e manda ogni richiesta a quella che ha già il prefisso più lungo. Così la parte già vista non viene ricalcolata (`ssd_kv/conversation.py`). Le richieste non collegate, come il titolo di una sessione, vanno in un'altra conversazione e non cancellano quella dell'agente.
+Gli agenti rimandano tutta la conversazione a ogni richiesta. Il server tiene aperte fino a `--slots` conversazioni (2 per impostazione predefinita; con Qwen4 le conversazioni condividono pesi e cache esperti, ognuna con la sua KV) e manda ogni richiesta a quella che ha già il prefisso più lungo. Così la parte già vista non viene ricalcolata (`ssd_kv/conversation.py`). Le richieste non collegate, come il titolo di una sessione, vanno in un'altra conversazione e non cancellano quella dell'agente.
 
 I template riscrivono l'apertura della risposta, per esempio `<think>`, quando la risposta diventa storia. Per questo il server salva un punto di ripresa anche alla fine dei messaggi, prima dell'apertura. `usage.prompt_tokens_details.cached_tokens` riporta i token riusati.
 
@@ -73,9 +73,22 @@ OpenCode 2.2 in un progetto di prova, con il compito "Leggi il file frutta.txt e
 
 Chiamata di strumento diretta (meteo con un parametro): Defiant 3,9 s, Qwen3-MoE 12,1 s, Qwen4 16,2 s. La risposta dopo il risultato riusa tutto il prompt precedente.
 
+**Qwen4 35B (21/12/2026, `--memory-gib 12`)**, stesso compito, risposta corretta. Dati in `results/server-20dec/stats-qwen4-oc*.log`.
+
+| | una conversazione, un token alla volta | due conversazioni, continuazione a blocchi |
+|---|---:|---:|
+| richiesta dell'agente (9.287 token) | 68,8 s | 66,4 s |
+| titolo (`small_model` `-nothink`) | 12,4 s, cancella la conversazione dell'agente | 12,4 s, in un'altra conversazione |
+| risultato dello strumento (11.729 token) | 76,3 s, rilettura da zero | **39,2 s**, 9.282 riusati |
+| **totale** | **2 min 38 s** | **1 min 59 s** |
+
+Con un token alla volta i 2.447 token nuovi sarebbero costati circa 8 minuti (0,2 s per token).
+
+Dopo il primo prompt Qwen4 elabora il testo nuovo come la prima lettura, a blocchi, rileggendo dalla cache la KV già scritta. Ogni passata espande in FP16 quasi tutti gli esperti di ogni strato: circa 35 s fissi a qualunque lunghezza (`results/qwen4-chunk-21dec/sizes.log`). Sotto i 192 token (`CHUNK_MIN`) conviene ancora il passo singolo, che si usa in automatico. La stessa continuazione ripetuta dà gli stessi bit, e due conversazioni alternate danno gli stessi bit delle esecuzioni separate (`check.py`, `siblings.py`). Un unico prefill di tutta la storia usa altri confini e può differire negli ultimi bit, come già per i documenti salvati.
+
 ## Limiti
 
 - Una richiesta alla volta: le altre aspettano in coda.
-- Qwen4 dopo la prima lettura elabora il testo nuovo un token alla volta, circa 0,2 s per token. Il risultato di uno strumento di OpenCode, circa 2.400 token, costerebbe quindi minuti. Per gli agenti oggi conviene usare Defiant o Qwen3-MoE.
-- Il primo prompt di un agente viene letto per intero. Per OpenCode con Defiant sono circa 9.000 token, cioè 49 s.
+- Qwen4 paga circa 35 s fissi per ogni messaggio nuovo di almeno 192 token, per espandere gli esperti. Defiant resta il più rapido per gli agenti.
+- Il primo prompt di un agente viene letto per intero. Per OpenCode sono circa 9.000 token: 49 s con Defiant, 66 s con Qwen4.
 - Solo contenuti di testo, niente immagini.

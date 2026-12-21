@@ -11,7 +11,7 @@ from .cache import PagedKV
 from .gguf_weights import Weights
 from .experts import ExpertCache
 from .pipeline import DecodePipeline
-from .qsa import SparseLayer, norm
+from .qsa import SparseLayer, norm, write_held
 
 MiB = 1 << 20
 
@@ -99,6 +99,10 @@ def route(x, w):
 
 # About 1 GiB of transient rows and activations per batch.
 EXPERT_BATCH = 8192
+# A continuation shorter than this decodes token by token: the prefill path
+# expands nearly every expert of every layer, about 40 s at any length
+# (results/qwen4-chunk-21dec/sizes.log), against about 0.2 s per decode step.
+CHUNK_MIN = 192
 
 
 def routed_experts(xs, ids_list, experts):
@@ -146,19 +150,58 @@ class Qwen4:
         self.cache = None
         self.progress = progress
         self.bank = None
+        # Weights and the expert cache, shared with sibling conversations.
+        self.shared = dict(users=1, owner=None)
+        self.prediction = None
+        self.options = (page, bits, scratch, reuse, ram, disk, memory_gib)
         try:
             self._setup(context, page, bits, scratch, reuse, ram, disk)
+            self._mirror(context, page, bits, memory_gib)
             if memory_gib:
-                cold = self.cache.cold_count(self.cache.context)
-                if (page == 32 and bits == "mixed" and cold
-                        and (context is None or cold*10*15488 <= 384*MiB)):
-                    from .qsa_mirror import MixedMirror
-                    self.cache.store.mirror = MixedMirror(self.cache)
                 self.weights.pack_dense = True
                 self.bank = ExpertCache(self.weights, memory_gib, predictive=predictive)
         except BaseException:
             self.close()
             raise
+
+    def _mirror(self, context, page, bits, memory_gib):
+        if memory_gib:
+            cold = self.cache.cold_count(self.cache.context)
+            if (page == 32 and bits == "mixed" and cold
+                    and (context is None or cold*10*15488 <= 384*MiB)):
+                from .qsa_mirror import MixedMirror
+                self.cache.store.mirror = MixedMirror(self.cache)
+
+    def sibling(self, context):
+        """Another conversation on the same weights and expert cache, with its
+        own KV, recurrent states and expert prediction history. Experts come
+        from the same file bytes either way, so outputs do not depend on which
+        conversation loaded them."""
+        if not self.cache:
+            raise RuntimeError("Sessione chiusa")
+        other = Qwen4.__new__(Qwen4)
+        other.weights, other.bank, other.shared = self.weights, self.bank, self.shared
+        other.cache, other.progress, other.prediction = None, None, None
+        other.options = self.options
+        page, bits, scratch, reuse, ram, disk, memory_gib = self.options
+        self.shared["users"] += 1
+        try:
+            other._setup(context, page, bits, scratch, reuse, ram, disk)
+            other._mirror(context, page, bits, memory_gib)
+        except BaseException:
+            other.close()
+            raise
+        return other
+
+    def _claim(self):
+        # The expert cache predicts from one conversation's history at a time.
+        owner = self.shared["owner"]
+        if self.bank and owner is not self:
+            saved = self.bank.prediction(self.prediction)
+            if owner is not None:
+                owner.prediction = saved
+            self.prediction = None
+            self.shared["owner"] = self
 
     def _setup(self, context, page, bits, scratch, reuse, ram, disk):
         self.meta = {k.removeprefix('qwen4exp.'): v for k, v in self.weights.meta.items()}
@@ -301,12 +344,19 @@ class Qwen4:
     def forward(self, tokens):
         if not self.cache:
             raise RuntimeError("Sessione chiusa")
-        decode = bool(self.tokens)
-        if not tokens or (decode and len(tokens) != 1) or min(tokens) < 0 or max(tokens) >= 248320:
+        self._claim()
+        if self.tokens and 1 < len(tokens) < CHUNK_MIN:
+            for token in tokens:
+                y = self.forward([token])
+            return y
+        # After the prefix, one token decodes; several tokens (a new message,
+        # a tool result) run the prefill path on top of the cached history.
+        decode = len(tokens) == 1 and bool(self.tokens)
+        if not tokens or min(tokens) < 0 or max(tokens) >= 248320:
             raise ValueError("Richiesto un prefisso iniziale o un token successivo")
-        self.cache.check_step(len(tokens), initial=not decode)
+        self.cache.check_step(len(tokens), initial=not self.tokens, span=True)
         try:
-            if not decode:
+            if not self.tokens:
                 self.cache.store.prefix_pages = self.cache.cold_count(len(tokens))
                 self.tile = prefill_tile(self.scratch, 2048, streams=4)
             self.tokens.extend(tokens)
@@ -324,14 +374,17 @@ class Qwen4:
                 if decode and self.bank:
                     tiles[0] = self.decode_layer(i,tiles[0],hashes[0])
                 else:
-                    if not decode and i+1 < 40 and len(tokens) >= 1024:
-                        # Long prompts use nearly all 256 experts of every layer.
+                    if not decode and i+1 < 40 and len(tokens) >= CHUNK_MIN:
+                        # Prompts this long use nearly all 256 experts of every layer.
                         self.weights.warm_experts(i+1)
                     self.layer(i, tiles, hashes, decode)
                 if self.bank and not decode:
                     self.weights.finish_dense()
                 if self.progress and not decode:
                     self.progress(i, self)
+            layers = [self.sparse[i] for i in sorted(self.sparse)]
+            if not decode and layers[0].held is not None:
+                write_held(self.cache, layers)
             h = mix(tiles[-1][-1:], self.weights.dense, 'output_hc')
             y = self.weights.matvec('output',h)[0].astype(mx.float32)
             if not mx.all(mx.isfinite(y)).item():
@@ -344,8 +397,6 @@ class Qwen4:
             raise
 
     def close(self):
-        if self.bank:
-            self.bank.close()
         if self.cache is not None:
             self.pipeline.close()
             self.cache.close()
@@ -353,7 +404,16 @@ class Qwen4:
             self.sparse.clear()
             self.states.clear()
             self.ple_state = None
-        self.weights.close()
+        shared, self.shared = getattr(self, "shared", None), None
+        if shared is None:
+            return
+        if shared["owner"] is self:
+            shared["owner"] = None
+        shared["users"] -= 1
+        if shared["users"] == 0:
+            if self.bank:
+                self.bank.close()
+            self.weights.close()
 
     def __enter__(self):
         return self

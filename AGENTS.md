@@ -37,6 +37,28 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-21 · Claude Code completato — Qwen4 per gli agenti: continuazione a blocchi e conversazioni con pesi condivisi
+
+Richiesta dell'utente: rendere Qwen4 utilizzabile con gli agenti. Partenza da `3c945b4` (lavoro di Codex letto, nessuna modifica ai suoi file). Dati in `results/qwen4-chunk-21dec/` (`check.py`, `sizes.py`, `siblings.py`, `prof.py`, `*.npz`, `sizes.log`) e `results/server-20dec/stats-qwen4-oc*.log`.
+
+**Interfacce cambiate:**
+- `Qwen4.forward(tokens)` accetta più token anche dopo il prefisso. Da `CHUNK_MIN` = 192 token usa il percorso di prefill: `SparseLayer` rilegge la storia dello strato dalla cache (pagine fredde e anello caldo, come il decode con `compact`) e la mette davanti alle K/V nuove. Le righe nuove restano in `SparseLayer.held` e `qsa.write_held` le scrive alla fine della passata, pagina per pagina alternando gli strati, perché oltre il prefisso il file KV è ordinato per pagina. Sotto 192 token, passo singolo come prima. `PagedKV.check_step(..., span=True)` ammette blocchi oltre una pagina.
+- `Conversation._run` passa a Qwen4 il blocco intero.
+- `Qwen4.sibling(context)`: un'altra conversazione con gli stessi `Weights` ed `ExpertCache`, KV propria, conteggio dei riferimenti in `close()`. `ExpertCache.prediction(state)` scambia la storia per le previsioni fra conversazioni (`Qwen4._claim`, chiamato anche da `SharedPrefix._rewind`). `ExpertCache.observe` azzera `step` all'inizio di ogni prompt, così le previsioni del decode si allineano anche dopo una continuazione.
+- Server: Qwen4 usa `--slots` (2) con conversazioni sorelle.
+- Lettura anticipata degli esperti in prefill da 192 token invece di 1.024.
+
+**Fedeltà** (Qwen4 reale, 1.655 token di prefisso più 954 di risultato dello strumento):
+- la stessa continuazione dopo un ramo diverso e il ritorno al punto: logits identici bit a bit;
+- due conversazioni sorelle alternate: logits e 24 token greedy identici bit a bit alle esecuzioni separate;
+- continuazione a blocchi, un token alla volta e prefill unico sono tre arrotondamenti diversi (scarto massimo dei logits 3,4 / 2,8 / 3,8 fra coppie, stesso primo token, testi corretti e diversi). Fra loro nessuno è più vicino agli altri. Il riferimento resta "stessi pezzi, stessi bit", come per `SharedPrefix`.
+
+**Velocità:** 954 token 196,0 s a token singolo → **39,6 s** a blocchi. Costo fisso circa 35 s a qualunque lunghezza (64 token 40,9 s prima della lettura anticipata), dovuto all'espansione FP16 di quasi tutti gli esperti e dei pesi densi (cProfile in `prof.py`). Per ridurlo servirebbe un GEMM su pesi Q4_K compressi per più righe, che cambierebbe i bit rispetto al percorso attuale.
+
+**OpenCode con Qwen4** ("frutta.txt", risposta corretta): 2 min 38 s con una conversazione (il titolo cancellava quella dell'agente, risultato dello strumento riletto da zero in 76,3 s) → **1 min 59 s**: agente 66,4 s, titolo 12,4 s, risultato dello strumento 39,2 s con 9.282 token riusati su 11.729. Verificato anche il punto chiesto da Codex: titolo e agente restano in conversazioni separate e la seconda richiesta dell'agente torna alla propria.
+
+183 test superati (nuovo `test_qsa_continuation_matches_single_prefill`, zona densa e oltre 2.048, verificato che fallisce senza la rilettura della storia). Prossimi passi proposti: prompt di sistema dell'agente salvato su disco (66 s al primo avvio con Qwen4, 49 s con Defiant); adattatore Muse-Glimmer 1.5 (download di circa 17 GB da chiedere).
+
 ### 2026-12-21 · Codex — valutazione locale delle alternative a Jev, solo documentazione
 
 Per Claude Code. L’utente vuole valutare i modelli già pronti prima di svilupparne uno. Su `3c945b4`, 7/7 test di `tests/test_turn_memory.py` superati, uno solo isola il classificatore. Nessun cambio a codice, dipendenze, default o server di Orion. Durante la verifica erano in corso modifiche separate a Qwen4 e prove in `results/qwen4-chunk-21dec/`. Nessun confronto di velocità o memoria in queste condizioni. Servizi temporanei chiusi, ambiente eliminato.

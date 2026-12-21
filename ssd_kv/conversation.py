@@ -45,12 +45,7 @@ class Conversation:
     def _run(self, ids):
         s = self.session
         if self.qwen:
-            # Qwen4 continues one token at a time after its prefill.
-            if not self.tokens:
-                return s.forward(list(ids))
-            for token in ids:
-                y = s.forward([token])
-            return y
+            return s.forward(list(ids))
         if not self.tokens:
             return s.prefill(list(ids))
         return s.prefill(list(ids)) if len(ids) > 1 else s.step(list(ids), decode=True)

@@ -80,6 +80,10 @@ class ExpertCache:
 
     def observe(self, layer, route):
         """Learn hot experts and adjacent-layer transitions from the prompt only."""
+        if layer == 0:
+            # Decode steps count from the end of the latest prompt part, so
+            # begin() aligns the history with the tokens that produced it.
+            self.step = self.resume_at = 0
         self.history[layer] = route[-1024:].astype(np.uint8, copy=True)
         counts = np.bincount(route.ravel(), minlength=256)
         selected = np.argsort(-counts, kind='stable')[:self.capacity[layer]]
@@ -140,6 +144,14 @@ class ExpertCache:
                 key = (layer+1,int(expert))
                 self.pending[key] = self.pool.submit(self._read, *key)
                 self.stats['predicted'] += 1
+
+    def prediction(self, state=None):
+        """Swap the per-conversation prediction state (history and step);
+        None starts afresh. Cached rows and frequencies stay shared."""
+        old = (self.history, self.step, self.matches, self.resume_at)
+        self.history, self.step, self.matches, self.resume_at = (
+            state or ([None]*self.layers, 0, None, 0))
+        return old
 
     def begin(self, tokens):
         # Match only already seen prefix positions. Never use future tokens.
