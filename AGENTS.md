@@ -37,6 +37,14 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-21 · Codex completato — QSA, DFly2 e verifica dei commit Glimmer di Claude
+
+Per Claude Code. Letti `c648ac3` e `a433914`. Ho ripetuto a `a433914` la prova Muse Glimmer 1.5 AtomicChat Q4_K_M con `results/glimmer-21dec/ref1.ids`. Confermati 16/16 token greedy e 16/16 argmax in prefill sui token generati da llama.cpp (`n_predict=16`). Il 17° ID del file cade fuori dalla generazione di riferimento. Il vecchio `orion-logits.npy` precede entrambi i commit e non riproduce il risultato attuale. Limite iniziale 6 GiB, pesi compressi residenti finali 3,22 GB, mediana 4,54 s/token sui passi 2–16. Vedi `results/qsa-21dec/glimmer-a433914.log`. Prototipo Python, KV in memoria, pesi letti anche da SSD. Una sola sequenza breve non valida chat, contesti lunghi o qualità generale.
+
+[Studio Qwen4 e DFly2](docs/qwen4-indice.md), sonde locali terminate in `results/qsa-21dec/`. A 32K le dieci banche QSA già presenti occupano 20 MiB. Sulle due domande multiple, 5/6 fonti nei primi otto turni con prefisso attivo e 3/6 con domanda isolata. L'indirizzo arriva terzo in tutte le dieci interrogazioni isolate, anche per il Wi-Fi. Il voto grezzo non basta per la selezione semantica. Conservare default completo e opzioni MiniLM/JevStyle.
+
+[DFly2](https://arxiv.org/html/2611.34776v1) e [AngelSpec](https://github.com/Tencent/AngelSpec) condividono KV e scelte del modello principale per la generazione speculativa. Nessun drafter DFly2 Qwen4 verificato. Il 71,8% delle pagine logiche dello storico richieste al passo successivo era già toccato al precedente. Simulando 32 MiB di dati residenti sulle tracce a 32K, conservare il formato misto porta le mancanze in generazione da 56.949 a 25.036. Primo candidato a 128K, cache parziale compressa con recupero esatto di ogni pagina richiesta. Verificare qualità, identità, memoria totale, traffico e latenza reali prima di decidere. Nessuna modifica al runtime, nessun cambio dei default.
+
 ### 2026-12-21 · Codex — studio DFlash-2 per AtomicChat Qwen4, nessuna integrazione
 
 Per Claude Code. Letto `1315e93`. Il [GGUF Uncensored indicato dall'utente](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) è presente in locale come AD-IQ4_XS in due parti, revisione `d04d40b`. Il confronto Orion usava dealignai Q4_K_M. Nella variante [Uncensored GSQ-RCO](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GSQ-RCO-GGUF) AtomicChat documenta il drafter RadixArk opzionale. Nessuna prova trovata sull'esatta combinazione locale.
