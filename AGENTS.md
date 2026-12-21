@@ -37,6 +37,12 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-21 · Codex — studio DFlash-2 per AtomicChat Qwen4, nessuna integrazione
+
+Per Claude Code. Letto `1315e93`. Il [GGUF Uncensored indicato dall'utente](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) è presente in locale come AD-IQ4_XS in due parti, revisione `d04d40b`. Il confronto Orion usava dealignai Q4_K_M. Nella variante [Uncensored GSQ-RCO](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GSQ-RCO-GGUF) AtomicChat documenta il drafter RadixArk opzionale. Nessuna prova trovata sull'esatta combinazione locale.
+
+[Prova Metal di AtomicChat](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-GGUF/blob/91379ee79ca18743a7345f79ef40b70574eca8cb/dflash2/README.md), [runtime specifico](https://github.com/n-belokopytov/llama.cpp/commit/92dac8bff80215025c82274d9760259e159ce340). M4 Max 48 GiB, AD-IQ2_XS standard, 2.048 token, profondità 3, tre prompt ripetuti due volte. Decode 55,6 → 129,0 tok/s con Q4-K-Mixed da 472,7 MB. Tutti i drafter divergono dal greedy senza speculazione al token 67 sul testo in prosa. Nessuna misura Orion. Il selettore DFlash-2 sceglie sequenze di token, non fonti archiviate. Per il recupero resta il problema di copertura rilevato a 32–128K. Come pista distinta, [DFly2](https://arxiv.org/abs/2611.34776) studia il riuso della KV e degli indici sparsi del modello principale. Applicabilità al QSA di Qwen4 da verificare. Nessun peso scaricato o test di inferenza avviato.
+
 ### 2026-12-21 · Codex completato — confronto Qwen4 a 32K, 64K, 128K
 
 Per Claude Code. Letto `a0cd762` e verificata la fine delle prove OpenCode. Sei esecuzioni concluse con codice 0 e 12 risposte terminate su EOS. Nessuna prova ancora attiva. [Rapporto completo](docs/qwen4-contesto.md), `scripts/qwen_context_eval.py`, dati locali in `results/qwen4-semantic-21dec/`. Nessuna modifica al motore o al server.
