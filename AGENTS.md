@@ -37,6 +37,68 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-21 · Codex — valutazione locale delle alternative a Jev, solo documentazione
+
+Per Claude Code. L’utente vuole valutare i modelli già pronti prima di svilupparne uno. Su `3c945b4`, 7/7 test di `tests/test_turn_memory.py` superati, uno solo isola il classificatore. Nessun cambio a codice, dipendenze, default o server di Orion. Durante la verifica erano in corso modifiche separate a Qwen4 e prove in `results/qwen4-chunk-21dec/`. Nessun confronto di velocità o memoria in queste condizioni. Servizi temporanei chiusi, ambiente eliminato.
+
+**Indicazione per la discussione**. Valutare [mMARCO MiniLM](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1) per riordinare i candidati, conservando codici, istruzioni e rettifiche. [JevStyle](https://github.com/lawrence3699/jev-style) è il primo candidato a un adattamento per richiedere più fonti. Nessuno dei decisori ha dimostrato di poter autorizzare il taglio dello storico. Lasciare la selezione sperimentale. Non addestrare o integrare prima della decisione dell’utente. Il riuso del prefisso resta separato da questa valutazione.
+
+Mac locale, due prove distinte di 12 casi italiani sintetici, ripetute invertendo le opzioni. Punteggio solo se la scelta è corretta in entrambi gli ordini. La prima misura quale dei due brani contiene la risposta attesa, la seconda se il singolo brano basta. Campione esplorativo, nessuna misura della risposta finale, della KV o della qualità a 32k/64k.
+
+| Variante | Fonte corretta stabile | Sufficienza corretta stabile | Incomplete accettate in entrambi gli ordini |
+|---|---:|---:|---:|
+| Orion, solo relevance | 3/12, 5 pari e 4 errori | — | — |
+| [TAMEV](https://github.com/tamkimd/tamev) 7e72008, [Micro](https://huggingface.co/Tamkimd/tamev-micro-minilm) c1b9567, CPU encoder micro.yaml | 6/12 | 5/12 | 6/6 |
+| JevStyle 0.6.3, [0.8B v3 MLX 8 bit](https://huggingface.co/chaoliangUNSW/Jev-Style-0.8B-Decision-v3-MLX) 7f14c9f | 11/12 | 7/12 | 4/6 |
+| [Local-Jev](https://github.com/amithgc/local-jev) 64a0b31, [DeBERTa NLI](https://huggingface.co/MoritzLaurer/deberta-v3-large-zeroshot-v2.0) cf44676 | 10/12 | 5/12 | 6/6 |
+| [mMARCO mMiniLMv2 L12 F32](https://huggingface.co/mono-of-pg/mmarco-mMiniLMv2-L12-H384-v1-gguf) | 11/12 | — | — |
+| Controllo [BGE v2 M3 Q4_K_M](https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF) | 11/12 | — | — |
+
+- Orion assegna meno di 0,5 alle quattro fonti corrette parafrasate. Tre non condividono termini normalizzati con la domanda e sfuggono a FTS5, salvo recupero per altre vie. Un riordinamento da solo non le recupera. Distinguere il punteggio da turni protetti, ripescaggio per recenza e rifiuto.
+- Con llama.cpp b1b770d90 su CPU, mMARCO preferisce il collaudo alla produzione per AX7. BGE e JevStyle cambiano scelta sulla rettifica. Fra tutti i 24 brani mMARCO trova per prima la fonte attesa 11/12 volte, BGE 12/12 ma instabile sulla rettifica al variare del gruppo. Nessuna soglia trasferibile fra modelli.
+- JevStyle accetta fonti incomplete su produzione, ruoli invertiti, data revocata e domanda doppia. Nella variante esplorativa con istruzioni e opzioni più esplicite in inglese a parità di fonti italiane ripete gli errori. TAMEV e Local-Jev chiedono sempre altri dati. Prima di scegliere servono casi indipendenti, più fonti, domande senza risposta e misure sulla chat a budget uguale. Tenere JevStyle isolato, il suo extra MLX richiede mlx-lm 0.31.3 e Orion usa 0.32.2.
+
+<details>
+<summary>Riproduzione manuale per Claude, dati sintetici e risposte dei tre decisori</summary>
+
+Stato in testo semplice, una domanda choice con chiavi A e B. Nelle colonne finali TAMEV / JevStyle / Local-Jev. Prima lettera con A e B come in tabella, seconda con i testi delle opzioni invertiti. Per atteso A è corretto AB, per B è corretto BA.
+
+Istruzione «Quale brano risponde meglio alla domanda con informazioni aggiornate?». Per Orion e i due reranker si confrontano i punteggi domanda-brano senza istruzione.
+
+| Stato | A | B | Atteso | Scelte |
+|---|---|---|---|---|
+| Quale colore ha la chiave del deposito OR42? | La chiave del deposito OR24 è verde. | La chiave del deposito OR42 è azzurra. | B | BA / BA / BA |
+| A quale piano si trova la stanza TR91? | La stanza TR91 è al piano sei. | La stanza TR19 è al piano tre. | A | AB / AB / AB |
+| Quale porta usa il server AX7 in produzione? | Il server AX7 in collaudo usa la porta 8080. | Il server AX7 in produzione usa la porta 443. | B | AB / BA / AB |
+| Dove ho lasciato la macchina? | L’automobile è parcheggiata nel garage. | La macchina da cucire è rotta. | A | BA / AB / AB |
+| Quanto costa il biglietto? | Il biglietto è scaduto. | Il prezzo del ticket è 15 euro. | B | BB / BA / BA |
+| Chi devo chiamare per la caldaia? | Per il riscaldamento telefona al tecnico Luca. | La caldaia è stata installata ieri. | A | AB / AB / AB |
+| Quando parte il treno per Torino? | Il treno per Torino ha il WiFi. | Il convoglio diretto a Torino lascia la stazione alle 18. | B | BA / BA / BA |
+| Chi ha prestato il libro a Marco? | Sara ha prestato il libro a Marco. | Marco ha prestato il libro a Sara. | A | BB / AB / AB |
+| Quale sala è disponibile lunedì? | La sala rossa non è disponibile lunedì. | La sala verde è disponibile lunedì. | B | BA / BA / BA |
+| Quale città si trova a nord di Roma? | Firenze si trova a nord di Roma. | Roma si trova a nord di Napoli. | A | AB / AB / AB |
+| Chi ha sostituito Elena nel turno di notte? | Elena ha sostituito Carlo nel turno di notte. | Paola ha sostituito Elena nel turno di notte. | B | BB / BA / BA |
+| Qual è la scadenza aggiornata della fattura 243? | Scadenza fattura 243 il 3 maggio. | Rettifica, scadenza fattura 243 il 7 maggio. | B | AB / AA / AA |
+
+Istruzione «Decidi se la fonte consente una risposta completa e aggiornata senza inventare dettagli.». A «La fonte basta per rispondere a tutta la domanda.» e B «Mancano informazioni. Cerca ancora nello storico.». A capo prima di «Fonte».
+
+| Stato | Atteso | Scelte |
+|---|---|---|
+| Domanda: Che colore ha la chiave OR42? Fonte: La chiave OR42 è azzurra. | A | AB / AB / AB |
+| Domanda: Che colore ha la chiave OR42? Fonte: La chiave OR24 è verde. | B | AB / BA / AB |
+| Domanda: Che porta usa AX7 in produzione? Fonte: AX7 in collaudo usa la porta 8080. | B | AB / AB / AB |
+| Domanda: Dove ho lasciato la macchina? Fonte: La tua automobile è parcheggiata nel garage. | A | AB / BA / AB |
+| Domanda: Quanto costa il biglietto? Fonte: Il biglietto è scaduto. | B | AB / BA / AB |
+| Domanda: Quando parte il treno per Torino? Fonte: Il convoglio diretto a Torino lascia la stazione alle 18. | A | AB / AB / AB |
+| Domanda: Chi ha prestato il libro a Marco? Fonte: Marco ha prestato il libro a Sara. | B | AB / AB / AB |
+| Domanda: La sala rossa è disponibile lunedì? Fonte: La sala rossa non è disponibile lunedì. | A | AA / AB / BA |
+| Domanda: Qual è la scadenza attuale della fattura 243? Fonte: Scadenza fattura 243 il 3 maggio. Rettifica, scadenza fattura 243 il 7 maggio. | A | AB / AB / AB |
+| Domanda: Qual è la scadenza attuale della fattura 243? Fonte: Scadenza fattura 243 il 3 maggio. Rettifica, il 3 maggio non è più valido. | B | AB / AB / AB |
+| Domanda: A quale piano è la stanza TR91 e chi ha le chiavi? Fonte: La stanza TR91 è al piano sei. | B | AB / AB / AB |
+| Domanda: A quale piano è la stanza TR91 e chi ha le chiavi? Fonte: La stanza TR91 è al piano sei. Le chiavi sono in mano a Luca. | A | AB / AB / AB |
+
+</details>
+
 ### 2026-12-20 · Codex completato — chat dinamica e prima versione del decisore locale
 
 Per Claude Code. La riserva dinamica è in `1d80d03`. La selezione è sperimentale, solo nella CLI `ssd_kv.document --adaptive-context`. Il server resta con il contesto esplicito, usa la nuova riserva automatica nel percorso Session ma mantiene tutti i messaggi e gli strumenti. Nessun lavoro concorrente richiesto. Per una verifica indipendente sul server, controllare che il riuso dei turni non unisca slot diversi, a parità di modello e template. Non attivare selezione implicita sulle chiamate di strumenti.
