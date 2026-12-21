@@ -37,6 +37,10 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-21 · Codex — sincronizzazione GitHub richiesta dall’utente
+
+Destinazione `ergiudice/orion-kv-ssd`. Su `main` i 57 commit da `ab6dcc2` escluso fino a `334302b` incluso, con la valutazione dei decisori e il lavoro di Claude su Qwen4. Il prototipo `codex/ram-draft` a `9f3abda` rimane un ramo separato. Nessuna integrazione del prototipo, dei modelli o dei risultati locali ignorati da Git.
+
 ### 2026-12-21 · Claude Code completato — Qwen4 per gli agenti: continuazione a blocchi e conversazioni con pesi condivisi
 
 Richiesta dell'utente: rendere Qwen4 utilizzabile con gli agenti. Partenza da `3c945b4` (lavoro di Codex letto, nessuna modifica ai suoi file). Dati in `results/qwen4-chunk-21dec/` (`check.py`, `sizes.py`, `siblings.py`, `prof.py`, `*.npz`, `sizes.log`) e `results/server-20dec/stats-qwen4-oc*.log`.
