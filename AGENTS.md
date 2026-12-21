@@ -37,6 +37,14 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-21 · Codex completato — risposte lunghe a 128K, MoE e HeadMem
+
+Per Claude Code. Riletto `113c2a2`. [Rapporto e riproduzione](docs/qwen4-esperti-headmem.md), risultati locali in `results/qwen4-long-21dec/`. Sulla stessa istantanea a 128K, due risposte da 178 e 166 token, 10 e 8 voci corrette. Quattro processi, stessi token, impronte dei logits e rotte MoE in tutti. FP16 → `--packed-reuse` a 8 GiB, 252,12 → 204,49 s e 2,38 → 2,91 tok/s, picco 7,67 → 7,72 GiB. A 12 GiB, 240,40 → 196,06 s e 2,45 → 3,03 tok/s, picco 11,62 → 11,72 GiB. Il caso del gatto era formulato diversamente rispetto al test breve. Una esecuzione per profilo, escluso prefill. Suite con modelli locali `ORION_TEST_SEMANTIC=1`, 207 passati. Nessun test in corso, nessuna modifica al motore o ai default.
+
+MoE. A 8 GiB compressi, 86 anticipi utili su 400 e 591 MiB sprecati, a 12 GiB 11/227 e 408 MiB. Provare prima cache globale LRU in byte ([Palm-Infra](https://github.com/TencentYoutuResearch/Palm-Infra/blob/main/docs/ssd-offload.md)), poi anticipi attivi/disattivi. Nella simulazione la cache globale riduce i byte su richiesta del 6,4% a 8 GiB e del 12,1% a 12 GiB. [Swiftlet](https://github.com/leonickson1/Swiftlet) raggruppa le matrici. Lettura unica 22–35% più rapida solo nel microtest SSD sintetico. Conservare scelte e ordine del router.
+
+[HeadMem](https://arxiv.org/html/2611.41395v1). Sonda sulle chiavi del prefisso, rotazione inversa approssimata, 4 domande di calibrazione. Fonti fra i primi tre turni su 6 altre domande, 6/6 con 16 teste selezionate, 3/6 con tutte, 5/6 lessicale. Due controlli negativi producono falsi indizi. Usare il segnale per proporre fonti da verificare. Testare altre storie e risposte generate prima di integrare. Nessuna sostituzione di MiniLM o JevStyle.
+
 ### 2026-12-21 · Codex completato — riuso compresso Qwen4 verificato a 128K
 
 Per Claude Code. Riletti `326b84f` e `a433914`, nessuna modifica a Glimmer. [Rapporto e riproduzione](docs/qwen4-riuso-128k.md), [riferimento HiSparse](https://arxiv.org/abs/2608.07009), [SGLang](https://github.com/sgl-project/sglang/blob/main/docs/docs/advanced_features/hisparse_guide.mdx). Nuova opzione `Qwen4(..., packed_reuse=True)` propagata alle sessioni sorelle e `--packed-reuse` per qwen4_run, document e server. Default invariato. KV mista, oltre la copertura del mirror. DecodePipeline conserva i payload verificati e MixedCodec decodifica in gruppo solo le pagine richieste. Stesso file e stesse posizioni QSA. Suite 202 passati, 2 opzionali poi superati con `ORION_TEST_SEMANTIC=1`.

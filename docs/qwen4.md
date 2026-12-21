@@ -8,6 +8,8 @@ Per il confronto fra storico completo e recupero con MiniLM e JevStyle vedi [qua
 
 Lo [studio dell'indice QSA e di DFly2](qwen4-indice.md) distingue il recupero dei turni archiviati dal riuso delle pagine durante la generazione.
 
+Il [confronto con risposte lunghe a 8 e 12 GiB](qwen4-esperti-headmem.md) include le prove di caricamento degli esperti MoE e la ricerca delle fonti ispirata a HeadMem.
+
 Apri [Avvia Qwen4.command](../Avvia%20Qwen4.command) per scegliere tra il completamento di testo e la verifica sintetica a 64K. L’avvio cerca un solo `Qwen4-35B-A3B-Q4_K_M.gguf` nella cache di Hugging Face. Rispetta `HF_HOME` e `HF_HUB_CACHE`. Se il file si trova altrove, passa `--gguf` al comando. L’inferenza non scarica file.
 
 ```sh
