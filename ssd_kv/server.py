@@ -159,8 +159,12 @@ class Engine:
     MLX binds lazy work to the thread that created it, so every MLX call
     runs on one worker thread; HTTP threads only exchange token ids."""
 
-    def __init__(self, build, tok, context, name, stop=(), slots=2):
+    def __init__(self, build, tok, context, name, stop=(), slots=2, prefixes=None):
+        """prefixes: dict(directory=, model=, minimum=) to keep the system
+        prompt of agents on disk (ssd_kv.persistence), or None."""
         self.build, self.tok, self.context, self.name = build, tok, context, name
+        self.prefixes = prefixes
+        self.prefix_status = None
         self.stop = set(tok.eos_token_ids) | set(stop)
         self.lock = threading.Lock()
         self.slots, self.max_slots, self.clock = [], max(1, slots), 0
@@ -191,12 +195,36 @@ class Engine:
         self.slots.insert(0, slot)
         return slot
 
-    def _pick(self, ids):
+    def _pick(self, ids, cut=None):
         """The conversation sharing the longest prefix; else an empty one, a
         new one, or the least recently used. The chosen one goes first, so
-        self.conv is the one serving."""
+        self.conv is the one serving.
+
+        With `cut` (the end of the system prompt) a conversation must already
+        hold the whole system prompt; otherwise a fresh session restores it
+        from disk, or computes and saves it. Either way the prompt is
+        processed as the same two pieces, so a restored system prompt gives
+        the same bits as a computed one."""
         best = max(self.slots, key=lambda sl: (sl["conv"].match(ids), sl["used"]))
-        if best["conv"].match(ids) <= 0:
+        self.prefix_status = None
+        if cut and best["conv"].match(ids) < cut:
+            from .persistence import persistent_prefix
+            fresh = [sl for sl in self.slots if not sl["conv"].tokens
+                     and sl["session"].cache.store.written == 0
+                     and sl["session"].cache.store.snapshot is None]
+            if fresh:
+                best = fresh[0]
+            elif len(self.slots) < self.max_slots:
+                best = self._open()
+            else:
+                best = self._open(min(self.slots, key=lambda sl: sl["used"]))
+            session = best["session"]
+            if hasattr(session, "_claim"):
+                session._claim()  # Qwen4: the restored routes go to this conversation
+            doc, self.prefix_status = persistent_prefix(
+                session, ids[:cut], self.prefixes["directory"], self.prefixes["model"])
+            best["conv"] = Conversation(session, start=doc)
+        elif best["conv"].match(ids) <= 0:
             empty = [sl for sl in self.slots if not sl["conv"].tokens]
             if empty:
                 best = empty[0]
@@ -228,6 +256,7 @@ class Engine:
         except Exception as exc:  # template errors are the client's input
             raise RequestError(f"Template chat: {exc}")
         ids = self.tok.encode(text, add_special_tokens=False)
+        cut = self._system_end(messages, tools, kwargs, ids)
         # Where the messages end and the opening of the answer begins: the
         # next request shares the history up to here (Conversation.prompt).
         mark = None
@@ -235,7 +264,34 @@ class Engine:
             head = self.tok.encode(bare, add_special_tokens=False)
             if ids[:len(head)] == head:
                 mark = len(head)
-        return ids, tools, mark
+        return ids, tools, mark, cut
+
+    PLACEHOLDER = "\u2063orion\u2063"
+
+    def _system_end(self, messages, tools, kwargs, ids):
+        """Token count of the leading system messages and tools, as every
+        conversation of the same agent renders them; None when too short, off,
+        or not a clean token boundary."""
+        if not self.prefixes:
+            return None
+        k = next((i for i, m in enumerate(messages) if m.get("role") not in ("system", "developer")),
+                 len(messages))
+        if k == 0:
+            return None
+        try:
+            probe = self.tok.apply_chat_template(
+                messages[:k] + [dict(role="user", content=self.PLACEHOLDER)], tools=tools,
+                tokenize=False, add_generation_prompt=False, **kwargs)
+        except Exception:
+            return None
+        at = probe.find(self.PLACEHOLDER)
+        if at <= 0:
+            return None
+        head = self.tok.encode(probe[:at], add_special_tokens=False)
+        n = len(head)
+        if n < self.prefixes.get("minimum", 1024) or n >= len(ids) or ids[:n] != head:
+            return None
+        return n
 
     def reasoning_open(self, ids):
         """The prompt itself opened a reasoning block (thinking templates)."""
@@ -249,7 +305,7 @@ class Engine:
             return max((i for i in range(len(ids) - n + 1) if tuple(ids[i:i+n]) == seq), default=-1)
         return last(a) > last(b)
 
-    def generate(self, ids, max_tokens, body, mark=None):
+    def generate(self, ids, max_tokens, body, mark=None, cut=None):
         """Yield token ids; stops on end-of-turn tokens (not yielded) or length.
         Closing the generator stops the worker after its current token."""
         if len(ids) + 1 > self.context:
@@ -262,11 +318,13 @@ class Engine:
             slot = None
             try:
                 sampler = sampler_for(body)
-                slot = self._pick(ids)
+                slot = self._pick(ids, cut)
                 conv = slot["conv"]
                 before = conv.reused
                 y = conv.prompt(ids, mark)
                 self.cached = conv.reused - before
+                if self.prefix_status not in (None, "hit"):
+                    self.cached -= cut  # computed now, only saved for the next time
                 for i in range(max_tokens):
                     token = int(mx.argmax(y).item()) if sampler is None else int(
                         sampler((y - mx.logsumexp(y))[None]).item())
@@ -409,7 +467,7 @@ def make_handler(engine, api_key=None, stats=False):
                               file=sys.stderr, flush=True)
 
         def _chat(self, body):
-            ids, tools, mark = engine.render(body)
+            ids, tools, mark, cut = engine.render(body)
             if float(body.get("temperature") or 0.0) < 0:
                 raise RequestError("Temperatura negativa")
             limit = body.get("max_completion_tokens") or body.get("max_tokens") or 4096
@@ -422,7 +480,7 @@ def make_handler(engine, api_key=None, stats=False):
             rid, created = f"chatcmpl-{uuid.uuid4().hex}", int(time.time())
             parser = Stream(engine.tok, reasoning=engine.reasoning_open(ids))
             self.result.update(prompt=len(ids), tools=len(tools or []))
-            tokens = engine.generate(ids, int(limit), body, mark)
+            tokens = engine.generate(ids, int(limit), body, mark, cut)
             content, reasoning, blocks, count = "", "", [], 0
             finish = None
 
@@ -482,6 +540,7 @@ def make_handler(engine, api_key=None, stats=False):
             if calls and finish == "stop":
                 finish = "tool_calls"
             self.result.update(cached=getattr(engine, "cached", 0), completion=count,
+                               prefix=engine.prefix_status,
                                finish=finish, tool_calls=len(calls))
             usage = dict(prompt_tokens=len(ids), completion_tokens=count,
                          total_tokens=len(ids) + count,
@@ -514,6 +573,8 @@ def load(args):
         tok = load_tokenizer(Path(".models/qwen-tokenizer"))
         path = find_local()
         live = []
+        prefixes = args.prefix_cache and dict(directory=args.prefix_cache, model=path,
+                                               minimum=args.prefix_min)
 
         def build():
             # Conversations share the weights and the expert cache; each has its own KV.
@@ -523,7 +584,7 @@ def load(args):
             live.append(m)
             return m
         return Engine(build, tok, args.context, "orion-qwen4", stop=(248044, 248046),
-                      slots=args.slots)
+                      slots=args.slots, prefixes=prefixes)
     from .adapter import Session
     from .model import load_local
     model, tok = load_local(Path(".models") / args.model)
@@ -532,7 +593,11 @@ def load(args):
     build = lambda: Session(model, context_limit=context, page_tokens=page, ram_bytes=ram << 20,
                             disk_bytes="auto", workspace_bytes="auto", lookahead=True,
                             reuse_bytes="auto", spill_hidden=True, directory=args.directory)
-    return Engine(build, tok, context, f"orion-{args.model}", slots=args.slots)
+    prefixes = args.prefix_cache and dict(directory=args.prefix_cache,
+                                          model=Path(".models") / args.model,
+                                          minimum=args.prefix_min)
+    return Engine(build, tok, context, f"orion-{args.model}", slots=args.slots,
+                  prefixes=prefixes)
 
 
 def main():
@@ -547,6 +612,13 @@ def main():
     parser.add_argument("--directory", default=".", help="volume per il file KV temporaneo")
     parser.add_argument("--slots", type=int, default=2,
                         help="conversazioni tenute aperte insieme (Qwen4: sempre 1)")
+    parser.add_argument("--prefix-cache", type=Path,
+                        default=Path.home() / "Library/Caches/Orion/prefixes",
+                        help="cartella privata dove restano i prompt di sistema degli agenti")
+    parser.add_argument("--no-prefix-cache", dest="prefix_cache", action="store_const", const=None,
+                        help="non salvare i prompt di sistema su disco")
+    parser.add_argument("--prefix-min", type=int, default=1024,
+                        help="token minimi del prompt di sistema da salvare")
     parser.add_argument("--stats", action="store_true",
                         help="una riga di numeri per richiesta su stderr (mai testi)")
     args = parser.parse_args()

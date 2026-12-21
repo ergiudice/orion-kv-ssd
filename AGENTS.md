@@ -37,6 +37,25 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-21 · Claude Code completato — prompt di sistema degli agenti su disco
+
+Richiesta dell'utente: evitare la rilettura del prompt di sistema dell'agente a ogni sessione. Partenza da `0e38b5a`. Dati in `results/prefix-21dec/` (`run.sh`, `run3.sh`, `stats-*.log`, `answer-*.txt`).
+
+**Ricerca:** llama.cpp salva e ripristina una slot su disco solo a richiesta del client (`--slot-save-path`, `POST /slots/<id>?action=save|restore`, [discussione #13606](https://github.com/ggml-org/llama.cpp/discussions/13606)); la cache dei prompt in RAM si perde al riavvio. Qui il salvataggio è automatico, al confine del prompt di sistema, e riusa le istantanee di `persistence`.
+
+**Interfacce cambiate:**
+- `Engine(..., prefixes=dict(directory, model, minimum))`. `Engine.render` restituisce anche `cut`, la fine dei messaggi di sistema e degli strumenti (`_system_end`: template con un messaggio utente segnaposto, poi controllo che i token siano l'inizio esatto del prompt). `generate(..., cut)`.
+- `_pick(ids, cut)`: se nessuna conversazione contiene già tutto il prompt di sistema, si usa una sessione nuova (quella vuota, una nuova o la meno recente ricostruita) e `persistent_prefix` la ripristina dal disco o la calcola e la salva. Per Qwen4 si chiama prima `_claim`, perché `read_snapshot` scrive la storia delle rotte nella cache esperti condivisa.
+- Con il salvataggio attivo il prompt si elabora sempre in due pezzi, quindi `hit` e `created` danno gli stessi bit. Rispetto al server precedente cambiano gli ultimi bit, come per i documenti salvati.
+- CLI: `--prefix-cache` (predefinito `~/Library/Caches/Orion/prefixes`, la stessa di `document`, limite 24 GiB), `--no-prefix-cache`, `--prefix-min` 1024. `--stats` aggiunge `prefix` (`created`, `hit` o null). `cached_tokens` conta il prompt di sistema solo quando arriva dal disco.
+
+**Qwen4 con OpenCode** (frutta.txt, risposta corretta in tutte le prove, server riavviato fra le prove):
+- richiesta dell'agente: 66,8 / 71,6 s alla creazione → **20,5 s** dal disco (istantanea 119 MiB, 9.259 token);
+- le tre risposte sono identiche byte per byte, con gli stessi token in ogni richiesta;
+- l'ultima richiesta genera 508 token (prima 143, altri arrotondamenti) e varia molto fra prove uguali (209,7 / 80,4 / 120,7 s) con 8–10 GB di swap. Non sembra legata al salvataggio: la stessa condizione `created` ha dato 210 e 80 s.
+
+Defiant non misurato con OpenCode; il percorso `Session` è coperto dal nuovo test `test_system_prompt_restored_from_disk_gives_the_same_answer` (server riavviato, stessi token, `created` → `hit`, nessuna istantanea per le richieste senza prompt di sistema). Prossimi passi possibili: ridurre il costo fisso di Qwen4 per i messaggi lunghi; adattatore Muse-Glimmer 1.5 (download di circa 17 GB da chiedere).
+
 ### 2026-12-21 · Codex completato — MiniLM e JevStyle locali per la chat
 
 Per Claude Code. Da `0e38b5a`, letto il lavoro Qwen4 di `334302b`. L'utente ha approvato l'adattamento. Solo CLI `ssd_kv.document --semantic-context`, senza cambiare il default, `--adaptive-context` da solo, il server o i kernel. Ho lasciato intatte le modifiche concorrenti su `server.py` e `test_server.py`. Non usare selezione implicita sulle chiamate di strumenti. Coordinamento tramite questo file.

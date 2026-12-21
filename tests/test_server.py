@@ -188,3 +188,45 @@ def test_sampling_with_seed_is_repeatable(server):
     a = json.loads(call(url, "/v1/chat/completions", body))["choices"][0]["message"]["content"]
     b = json.loads(call(url, "/v1/chat/completions", body))["choices"][0]["message"]["content"]
     assert a == b
+
+
+def test_system_prompt_restored_from_disk_gives_the_same_answer(tmp_path):
+    """An agent's system prompt is saved once; a restarted server restores it
+    and answers bit for bit as when it was computed."""
+    model = small()
+    weights = tmp_path / "model.bin"
+    weights.write_bytes(b"x")
+    prefixes = dict(directory=tmp_path / "prefixes", model=weights, minimum=40)
+
+    def engine():
+        build = lambda: Session(model, context_limit=512, page_tokens=32, ram_bytes="auto",
+                                disk_bytes="auto", workspace_bytes="auto", lookahead=True,
+                                reuse_bytes="auto", directory=tmp_path)
+        return Engine(build, CharTokenizer(), 512, "orion-test", prefixes=prefixes)
+
+    system = dict(role="system", content="you are an agent with tools " * 3)
+    body = lambda user: dict(messages=[system, dict(role="user", content=user)])
+    runs = []
+    for _ in range(2):  # the second engine is a restarted server
+        e = engine()
+        try:
+            ids, _, mark, cut = e.render(body("list the files"))
+            assert cut == len(CharTokenizer().encode("s:" + system["content"] + "\nu:"))
+            out = list(e.generate(ids, 12, body("list the files"), mark, cut))
+            runs.append((out, e.prefix_status, e.cached))
+            # Another task of the same agent reuses the system prompt in memory.
+            ids2, _, mark2, cut2 = e.render(body("read a file"))
+            list(e.generate(ids2, 4, body("read a file"), mark2, cut2))
+            assert e.prefix_status is None and e.cached == cut2 and len(e.slots) == 1
+            # A request without a system prompt does not touch it.
+            ids3, _, mark3, cut3 = e.render(dict(messages=[dict(role="user", content="title")]))
+            assert cut3 is None
+            list(e.generate(ids3, 2, {}, mark3, cut3))
+            assert len(e.slots) == 2
+        finally:
+            e.close()
+    (first, s1, c1), (second, s2, c2) = runs
+    assert (s1, s2) == ("created", "hit")
+    assert c1 == 0 and c2 == cut
+    assert first == second
+    assert len(list((tmp_path / "prefixes").glob("*.kv"))) == 1
