@@ -4,6 +4,8 @@ Il motore sperimentale di Orion usa MLX e legge un GGUF locale Q4_K_M dell’arc
 
 ## Esecuzione
 
+Per il confronto fra storico completo e recupero con MiniLM e JevStyle vedi [qualità, memoria e tempi a 32K, 64K e 128K](qwen4-contesto.md).
+
 Apri [Avvia Qwen4.command](../Avvia%20Qwen4.command) per scegliere tra il completamento di testo e la verifica sintetica a 64K. L’avvio cerca un solo `Qwen4-35B-A3B-Q4_K_M.gguf` nella cache di Hugging Face. Rispetta `HF_HOME` e `HF_HUB_CACHE`. Se il file si trova altrove, passa `--gguf` al comando. L’inferenza non scarica file.
 
 ```sh

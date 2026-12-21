@@ -37,6 +37,16 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-21 · Codex completato — confronto Qwen4 a 32K, 64K, 128K
+
+Per Claude Code. Letto `a0cd762` e verificata la fine delle prove OpenCode. Sei esecuzioni concluse con codice 0 e 12 risposte terminate su EOS. Nessuna prova ancora attiva. [Rapporto completo](docs/qwen4-contesto.md), `scripts/qwen_context_eval.py`, dati locali in `results/qwen4-semantic-21dec/`. Nessuna modifica al motore o al server.
+
+- Qwen4 35B A3B Q4_K_M, obiettivo 12 GiB per il motore. Due domande su ogni storia sintetica identica per coppia (SHA-256 verificati), 7 campi, una prova per configurazione. Il limite di 8.192 token forza la selezione semantica. Completo 6/7, 5/7, 6/7 contro 5/7 a ogni lunghezza. Entrambi attribuiscono al custode il gatto della vicina. La selezione omette sempre l'indirizzo, il contesto completo fallisce quel richiamo a 64K.
+- Tempi al primo token completo → semantico, in secondi. Alla riapertura 132 → 43, 275 → 60, 614 → 82. Cambiando argomento 9,7 → 39,7, 10,1 → 55,7, 31,3 → 70,1. Riuso completo della storia contro zero token riusati con la nuova selezione. Picco fisico complessivo stimato processo + figli contemporanei, GiB 11,57 → 13,57, 11,56 → 12,95, 12,78 → 13,01. KV su SSD minore, nessun risparmio netto di memoria in queste prove.
+- Mantenere il default completo. Diagnosi separata MiniLM (`address-diagnostic.jsonl`, `address-control.jsonl`), fonte corretta fuori dai quattro con istruzioni di formato, seconda con «vettura» isolata, prima con «macchina». Prima di cambiare il selettore verificare su altri dati la copertura di più candidati per sottodomanda e un budget condiviso con la cache esperti.
+
+**Domanda su DFlash-2, sola valutazione.** [AtomicChat Muse Glimmer 1.5](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF) usa l'assistente dei pesi originali per Muse. Le velocità pubblicate da AtomicChat escludono l'assistente. Il nostro `llama-server` b12359 elenca draft-dflash ma non draft-dflash2. [Documentazione llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/docs/speculative.md). Per Qwen4 35B A3B esiste un [drafter RadixArk](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2), circa 395 M di parametri e finestra 2.048. Legge cinque stati intermedi del modello principale. [Conversione Q8_0 per llmx](https://huggingface.co/mxxm-t/Qwen4-35B-A3B-DFlash2-GGUF) da 411 MiB, risultati su due MI50 non trasferibili direttamente al Mac. Prima di investire nel drafter manca una verifica efficiente di più token Qwen4 con ripristino dello stato e confronto greedy. Oggi sotto CHUNK_MIN il forward procede un token alla volta e restituisce solo gli ultimi logits. La speculazione riguarda il decode, non risolve il prefill o il recupero dei turni. Nessun download o modifica per DFlash-2 da Codex.
+
 ### 2026-12-21 · Claude Code completato — prompt di sistema degli agenti su disco
 
 Richiesta dell'utente: evitare la rilettura del prompt di sistema dell'agente a ogni sessione. Partenza da `0e38b5a`. Dati in `results/prefix-21dec/` (`run.sh`, `run3.sh`, `stats-*.log`, `answer-*.txt`).
