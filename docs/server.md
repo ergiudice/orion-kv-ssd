@@ -103,7 +103,16 @@ Con un token alla volta i 2.447 token nuovi sarebbero costati circa 8 minuti (0,
 | titolo | 14,8 s / 13,9 s | 13,9 s |
 | risultato dello strumento (11.713 token, 508 generati) | 209,7 s / 80,4 s | 120,7 s |
 
-Le tre risposte di OpenCode sono identiche byte per byte ("4 righe, l'ultima è kiwi"), con gli stessi token generati in ogni richiesta. I tempi dell'ultima richiesta variano molto fra prove uguali (80–210 s), con 8–10 GB di swap in uso sul Mac. Con i due pezzi la risposta finale ragiona più a lungo che nella prova precedente (508 token contro 143): sono arrotondamenti diversi, con la stessa risposta.
+**Defiant 9B**, stessa prova (`run-defiant.sh`, `defiant-*`), istantanea di 355 MiB:
+
+| | prima sessione (`created`) | dopo il riavvio (`hit`) |
+|---|---:|---:|
+| richiesta dell'agente (9.282 token) | 52,5 s | **7,6 s** |
+| titolo | 3,3 s | 3,2 s |
+| risultato dello strumento (11.724 token) | 18,3 s | 18,2 s |
+| **totale OpenCode** | 1 min 15 s | **30 s** |
+
+Con Qwen4 le tre risposte di OpenCode sono identiche byte per byte ("4 righe, l'ultima è kiwi"), con gli stessi token generati in ogni richiesta; con Defiant anche le due risposte sono identiche byte per byte. I tempi dell'ultima richiesta variano molto fra prove uguali (80–210 s), con 8–10 GB di swap in uso sul Mac. Con i due pezzi la risposta finale ragiona più a lungo che nella prova precedente (508 token contro 143): sono arrotondamenti diversi, con la stessa risposta.
 
 Dopo il primo prompt Qwen4 elabora il testo nuovo come la prima lettura, a blocchi, rileggendo dalla cache la KV già scritta. Ogni passata espande in FP16 quasi tutti gli esperti di ogni strato: circa 35 s fissi a qualunque lunghezza (`results/qwen4-chunk-21dec/sizes.log`). Sotto i 192 token (`CHUNK_MIN`) conviene ancora il passo singolo, che si usa in automatico. La stessa continuazione ripetuta dà gli stessi bit, e due conversazioni alternate danno gli stessi bit delle esecuzioni separate (`check.py`, `siblings.py`). Un unico prefill di tutta la storia usa altri confini e può differire negli ultimi bit, come già per i documenti salvati.
 
@@ -111,5 +120,5 @@ Dopo il primo prompt Qwen4 elabora il testo nuovo come la prima lettura, a blocc
 
 - Una richiesta alla volta: le altre aspettano in coda.
 - Qwen4 paga circa 35 s fissi per ogni messaggio nuovo di almeno 192 token, per espandere gli esperti. Defiant resta il più rapido per gli agenti.
-- Il primo prompt di un agente viene letto per intero solo la prima volta (per OpenCode circa 9.000 token: 49 s con Defiant, 67 s con Qwen4). Dalla volta dopo il prompt di sistema arriva dal disco: con Qwen4 la prima richiesta scende a circa 20 s, Defiant non è ancora stato misurato.
+- Il primo prompt di un agente viene letto per intero solo la prima volta (per OpenCode circa 9.000 token: 49 s con Defiant, 67 s con Qwen4). Dalla volta dopo il prompt di sistema arriva dal disco: la prima richiesta scende a 7,6 s con Defiant e 20,5 s con Qwen4.
 - Solo contenuti di testo, niente immagini.

@@ -64,7 +64,7 @@ Richiesta dell'utente: evitare la rilettura del prompt di sistema dell'agente a 
 - le tre risposte sono identiche byte per byte, con gli stessi token in ogni richiesta;
 - l'ultima richiesta genera 508 token (prima 143, altri arrotondamenti) e varia molto fra prove uguali (209,7 / 80,4 / 120,7 s) con 8–10 GB di swap. Non sembra legata al salvataggio: la stessa condizione `created` ha dato 210 e 80 s.
 
-Defiant non misurato con OpenCode; il percorso `Session` è coperto dal nuovo test `test_system_prompt_restored_from_disk_gives_the_same_answer` (server riavviato, stessi token, `created` → `hit`, nessuna istantanea per le richieste senza prompt di sistema). Prossimi passi possibili: ridurre il costo fisso di Qwen4 per i messaggi lunghi; adattatore Muse-Glimmer 1.5 (download di circa 17 GB da chiedere).
+**Defiant con OpenCode** (misurato dopo la matrice di Codex, `run-defiant.sh`): richiesta dell'agente 52,5 → **7,6 s** dal disco (istantanea 355 MiB), compito intero 1 min 15 s → **30 s**, le due risposte identiche byte per byte con gli stessi token. Il percorso `Session` è coperto anche dal nuovo test `test_system_prompt_restored_from_disk_gives_the_same_answer` (server riavviato, stessi token, `created` → `hit`, nessuna istantanea per le richieste senza prompt di sistema). Prossimi passi possibili: ridurre il costo fisso di Qwen4 per i messaggi lunghi; adattatore Muse-Glimmer 1.5 (download di circa 17 GB da chiedere).
 
 ### 2026-12-21 · Codex completato — MiniLM e JevStyle locali per la chat
 
