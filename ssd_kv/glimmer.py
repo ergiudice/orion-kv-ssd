@@ -74,11 +74,14 @@ class Glimmer:
         self.read_bytes = 0
         self.packed, self.packed_bytes = {}, 0
         self.vectors = {}
+        self.capture = ()   # layers whose input a DFlash draft reads
         self.reset()
 
     def reset(self):
         self.position = 0
         self.kv = [None] * self.layers  # (k, v), each (1, kv_heads, n, head_dim) float16
+        self.pending = None
+        self.features = None
 
     def close(self):
         self.reader.shutdown()
@@ -209,6 +212,120 @@ class Glimmer:
             return qmv(x[0], (packed,), kind, height, width)
         return mm
 
+    # -- several decode steps in one pass -----------------------------------
+    def _rope_rows(self, t, start):
+        """RoPE one position at a time, with the shape and offset of a decode step."""
+        rows = [mx.fast.rope(t[:, :, r:r + 1], self.head_dim, traditional=self.traditional,
+                             base=self.base, scale=1.0, offset=start + r) for r in range(t.shape[2])]
+        return mx.concatenate(rows, axis=2)
+
+    def _verify_layer(self, i, h, entries, start):
+        """Rows of h as consecutive decode steps: same kernels, shapes and keys
+        per row as forward() with one token, so every row is bit-identical."""
+        from .qmv import qmm
+
+        def mm(part, x):
+            packed, kind, (height, width) = entries[part]
+            return qmm(x, packed, kind, height, width)
+        T = h.shape[0]
+        b = f"blk.{i}."
+        x = mx.fast.rms_norm(h, self._vector(b + "attn_norm"), self.eps).astype(mx.float16)
+        q = mm("attn_q", x).reshape(T, self.heads, self.head_dim)
+        k = mm("attn_k", x).reshape(T, self.kv_heads, self.head_dim)
+        v = mm("attn_v", x).reshape(T, self.kv_heads, self.head_dim)
+        gate = mm("attn_gate", x)
+        q = mx.fast.rms_norm(q.astype(mx.float32), self._vector(b + "attn_q_norm"), self.eps)
+        k = mx.fast.rms_norm(k.astype(mx.float32), self._vector(b + "attn_k_norm"), self.eps)
+        q = q.transpose(1, 0, 2)[None]
+        k = k.transpose(1, 0, 2)[None]
+        v = v.astype(mx.float32).transpose(1, 0, 2)[None]
+        if self.sliding[i]:
+            q, k = self._rope_rows(q, start), self._rope_rows(k, start)
+        q, k, v = q.astype(mx.float16), k.astype(mx.float16), v.astype(mx.float16)
+        before = self.kv[i]
+        outs = []
+        for r in range(T):
+            if before is None:
+                keys, values = k[:, :, :r + 1], v[:, :, :r + 1]
+            else:
+                keys = mx.concatenate([before[0], k[:, :, :r + 1]], axis=2)
+                values = mx.concatenate([before[1], v[:, :, :r + 1]], axis=2)
+            if self.sliding[i]:
+                # what the decode step would hold: window-1 kept positions plus the new one
+                keep = min(keys.shape[2], self.window)
+                keys, values = keys[:, :, -keep:], values[:, :, -keep:]
+            n = keys.shape[2]
+            first = start + r + 1 - n
+            qpos = mx.arange(start + r, start + r + 1)[:, None]
+            kpos = mx.arange(first, first + n)[None]
+            allowed = kpos <= qpos
+            if self.sliding[i]:
+                allowed = allowed & (qpos - kpos < self.window)
+            mask = mx.where(allowed, 0.0, -mx.inf).astype(mx.float16)
+            o = mx.fast.scaled_dot_product_attention(q[:, :, r:r + 1], keys, values,
+                                                     scale=self.head_dim ** -0.5, mask=mask)
+            outs.append(o[0].transpose(1, 0, 2).reshape(1, -1))
+        self.pending[i] = (k, v)
+        a = mx.concatenate(outs).astype(mx.float32) * mx.sigmoid(gate.astype(mx.float32))
+        a = mm("attn_output", a.astype(mx.float16)).astype(mx.float32)
+        h = h + mx.fast.rms_norm(a, self._vector(b + "post_attention_norm"), POST_EPS)
+        x = mx.fast.rms_norm(h, self._vector(b + "ffn_norm"), self.eps).astype(mx.float16)
+        gate = mm("ffn_gate", x).astype(mx.float32)
+        up = mm("ffn_up", x).astype(mx.float32)
+        f = (gate * mx.sigmoid(gate) * up).astype(mx.float16)
+        f = mm("ffn_down", f).astype(mx.float32)
+        return h + mx.fast.rms_norm(f, self._vector(b + "post_ffw_norm"), POST_EPS)
+
+    def verify(self, tokens):
+        """Logits of every token of `tokens`, each equal bit for bit to the
+        logits forward() would return feeding the tokens one at a time. The
+        weights are read once for all of them. Nothing is committed: call
+        commit(m) to keep the first m tokens."""
+        ids = np.asarray(tokens, dtype=np.int64)
+        start = self.position
+        if start == 0 or not 1 <= len(ids) <= 16:
+            raise ValueError("verify: da 1 a 16 token dopo il prompt")
+        h = self.weights.embedding("token_embd", ids).astype(mx.float32)
+        h = mx.fast.rms_norm(h, None, self.eps)
+        self.pending = [None] * self.layers
+        feats = []
+        self._shrink()
+        ahead = self.reader.submit(self._load, 0)
+        for i in range(self.layers):
+            entries = ahead.result()
+            if i + 1 < self.layers:
+                ahead = self.reader.submit(self._load, i + 1)
+            if i in self.capture:
+                feats.append(h.astype(mx.float16))
+            h = self._verify_layer(i, h, entries, start)
+            mx.async_eval(h)
+        self.features = mx.concatenate(feats, axis=1) if feats else None
+        self.pending_start = start
+        return self._logits(h)
+
+    def commit(self, m):
+        """Keep the first m verified tokens, as if decoded one by one."""
+        for i in range(self.layers):
+            k, v = self.pending[i]
+            before = self.kv[i]
+            keys = k[:, :, :m] if before is None else mx.concatenate([before[0], k[:, :, :m]], axis=2)
+            values = v[:, :, :m] if before is None else mx.concatenate([before[1], v[:, :, :m]], axis=2)
+            if self.sliding[i]:
+                keep = min(keys.shape[2], self.window - 1)
+                keys, values = keys[:, :, -keep:], values[:, :, -keep:]
+            self.kv[i] = (keys, values)
+        self.pending = None
+        self.position = self.pending_start + m
+
+    def _logits(self, rows):
+        from .qmv import qmm
+        if not hasattr(self, "head"):
+            self.head = self._packed("output")
+        packed, kind, (height, width) = self.head
+        rows = mx.fast.rms_norm(rows, self._vector("output_norm"), self.eps).astype(mx.float16)
+        logits = qmm(rows, packed, kind, height, width).astype(mx.float32) * self.logit_scale
+        return mx.tanh(logits / self.softcap) * self.softcap
+
     # -- public --------------------------------------------------------------
     def forward(self, tokens, every=False):
         """Process `tokens` after the current position, layer by layer.
@@ -219,6 +336,7 @@ class Glimmer:
         h = mx.fast.rms_norm(h, None, self.eps)
         mx.eval(h)
         decode = len(ids) == 1 and start > 0
+        feats = []
         if decode:
             self._shrink()
             ahead = self.reader.submit(self._load, 0)
@@ -230,6 +348,8 @@ class Glimmer:
                 h = self._layer(i, h, self._compressed(entries), start)
                 mx.async_eval(h)
                 continue
+            if i in self.capture:
+                feats.append(h[-self.window:].astype(mx.float16))
             mm = self._expanded(i)
             tiles = []
             for s in range(0, len(ids), TILE):
@@ -240,6 +360,7 @@ class Glimmer:
             del mm
             mx.eval(h)
         self.position += len(ids)
+        self.features = mx.concatenate(feats, axis=1) if feats else None
         rows = h if every else h[-1:]
         rows = mx.fast.rms_norm(rows, self._vector("output_norm"), self.eps).astype(mx.float16)
         out = []

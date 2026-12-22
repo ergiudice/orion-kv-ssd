@@ -1,0 +1,276 @@
+"""DFlash-2 block drafts for Muse-Glimmer, verified exactly by the target.
+
+Reference: llama.cpp b1b770d90, src/models/dflash.cpp (graph) and
+common/speculative.cpp (common_speculative_impl_draft_dflash).
+
+The draft (2.8B, 5 non-causal layers, Q4_0, about 1.6 GB kept in RAM) reads
+the inputs of five target layers. Every committed position injects
+fc([h_2, h_14, h_26, h_38, h_50]) -> rms -> K/V into each draft layer's
+sliding cache (2,048 positions). A draft step denoises the block
+[last token, MASK x 15] in one pass. DFlash-2 adds a grouped dynamic
+convolution of kernel 2 around attention and FFN, and a selector: for each
+block position the 16 best draft tokens, scored pairwise with the previous
+position's candidates (low-rank predecessor/successor tables gated by the
+hidden state). A greedy walk of that lattice gives the 15 proposed tokens.
+
+The target then checks all of them with Glimmer.verify, which reads the
+weights once and gives for every row the logits a one-token decode step
+would give, bit for bit. The output is the target's greedy text exactly:
+the draft only decides how many tokens one pass of weight reads yields.
+"""
+import time
+
+import gguf
+import mlx.core as mx
+import numpy as np
+
+from .gguf_weights import Weights
+
+
+def q4_0_to_mlx(raw, rows, cols):
+    """GGUF Q4_0 (blocks of 32: fp16 d, 16 bytes of nibbles, x = d*(q-8)) as
+    an MLX affine 4-bit matrix with group 32: scale d, bias -8d."""
+    blocks = np.frombuffer(raw, np.uint8).reshape(rows, cols // 32, 18)
+    d = blocks[:, :, :2].copy().view(np.float16)[:, :, 0]
+    qs = blocks[:, :, 2:]
+    q = np.concatenate([qs & 15, qs >> 4], axis=2).reshape(rows, cols // 8, 8).astype(np.uint32)
+    packed = (q << (4 * np.arange(8, dtype=np.uint32))).sum(axis=2, dtype=np.uint32)
+    return mx.array(packed), mx.array(d), mx.array((-8 * d.astype(np.float32)).astype(np.float16))
+
+
+class Draft:
+    def __init__(self, path, target):
+        reader = gguf.GGUFReader(str(path), mode="r")
+        meta = {k: v.contents() for k, v in reader.fields.items()}
+        if meta.get("general.architecture") != "dflash":
+            raise ValueError("Serve un GGUF dflash")
+        g = lambda k: meta["dflash." + k]
+        self.layers = int(g("block_count"))
+        self.dim = int(g("embedding_length"))
+        self.heads = int(g("attention.head_count"))
+        self.kv_heads = int(g("attention.head_count_kv"))
+        self.head_dim = int(g("attention.key_length"))
+        self.eps = float(g("attention.layer_norm_rms_epsilon"))
+        self.base = float(g("rope.freq_base"))
+        self.block = int(g("block_size"))
+        self.kernel = int(g("conv_kernel_size"))
+        self.group = int(g("conv_group_size"))
+        self.top_k = int(g("selector_top_k"))
+        self.window = int(g("attention.sliding_window"))
+        self.targets = [int(x) for x in g("target_layers")]
+        self.mask_token = int(meta["tokenizer.ggml.mask_token_id"])
+        if self.dim != target.dim or bool(g("attention.causal")):
+            raise ValueError("Bozza DFlash non compatibile con il modello")
+        del reader
+        # llama.cpp ropes the DFlash backbone with the NeoX (half split) layout.
+        self.traditional = False
+        self.target = target
+        target.capture = frozenset(self.targets)
+        w = Weights(path)
+        try:
+            self.q = {}
+            self.vec = {}
+            for name, (shape, kind, offset, length) in w.tensors.items():
+                while len(shape) > 1 and shape[0] == 1:
+                    shape = shape[1:]
+                raw = w._read(name, offset, length, "draft")
+                if kind == gguf.GGMLQuantizationType.F32:
+                    self.vec[name] = mx.array(np.frombuffer(raw, np.float32).reshape(shape))
+                elif name.startswith("selector_p") or name.startswith("selector_s"):
+                    # rows are gathered by token id: plain FP16 tables (2 x 103 MB)
+                    rows = np.frombuffer(raw, np.uint8).reshape(shape[0], -1)
+                    self.vec[name] = mx.array(gguf.dequantize(rows, kind).astype(np.float16))
+                elif kind == gguf.GGMLQuantizationType.Q4_0:
+                    self.q[name] = q4_0_to_mlx(raw, *shape)
+                else:
+                    raise ValueError(f"Tipo non supportato nella bozza: {name} {kind.name}")
+        finally:
+            w.close()
+        mx.eval(list(self.vec.values()), [t for v in self.q.values() for t in v])
+        self.reset()
+        self.stats = dict(cycles=0, drafted=0, accepted=0, draft_s=0.0, verify_s=0.0)
+
+    def reset(self):
+        self.kv = [None] * self.layers   # (k, v) (1, kv_heads, n, head_dim) fp16
+        self.kv_end = 0                  # absolute position after the last cached key
+
+    def _mm(self, name, x):
+        w, s, b = self.q[name]
+        return mx.quantized_matmul(x, w, s, b, transpose=True, group_size=32, bits=4)
+
+    def _rope(self, t, start):
+        return mx.fast.rope(t, self.head_dim, traditional=self.traditional, base=self.base,
+                            scale=1.0, offset=start)
+
+    # -- context: target features -> draft K/V ------------------------------
+    def inject(self, features, start):
+        """features: (T, 5*dim) fp16, the target layer inputs at positions start..start+T-1."""
+        T = features.shape[0]
+        if self.kv_end and start != self.kv_end:
+            raise ValueError("Posizioni della bozza non contigue")
+        x = mx.fast.rms_norm(self._mm("fc", features), self.vec["enc.output_norm"], self.eps)
+        for i in range(self.layers):
+            b = f"blk.{i}."
+            k = self._mm(b + "attn_k", x).reshape(T, self.kv_heads, self.head_dim)
+            v = self._mm(b + "attn_v", x).reshape(T, self.kv_heads, self.head_dim)
+            k = mx.fast.rms_norm(k, self.vec[b + "attn_k_norm"], self.eps)
+            k = self._rope(k.transpose(1, 0, 2)[None], start).astype(mx.float16)
+            v = v.transpose(1, 0, 2)[None].astype(mx.float16)
+            if self.kv[i] is not None:
+                k = mx.concatenate([self.kv[i][0], k], axis=2)
+                v = mx.concatenate([self.kv[i][1], v], axis=2)
+            self.kv[i] = (k[:, :, -self.window:], v[:, :, -self.window:])
+        self.kv_end = start + T
+        mx.eval([t for kv in self.kv for t in kv])
+
+    # -- one denoising pass over the block ----------------------------------
+    def _conv(self, x, dynamic, base, side):
+        """Per-token grouped causal convolution inside the block (kernel 2)."""
+        T = x.shape[0]
+        groups = self.dim // self.group
+        coeff = dynamic.reshape(T, 2, self.kernel, groups)[:, side]          # (T, kernel, groups)
+        coeff = mx.repeat(coeff, self.group, axis=2)                        # (T, kernel, dim)
+        weight = coeff + base[side][None]                                   # base: (2, kernel, dim)
+        out = weight[:, 0] * x
+        for tap in range(1, min(self.kernel, T)):
+            shifted = mx.concatenate([mx.zeros((tap, self.dim), x.dtype), x[:-tap]])
+            out = out + weight[:, tap] * shifted
+        return out
+
+    def _forward(self, tokens, start):
+        T = len(tokens)
+        h = self.target.weights.embedding("token_embd", np.asarray(tokens, np.int64)).astype(mx.float32)
+        qpos = mx.arange(start, start + T)[:, None]
+        for i in range(self.layers):
+            b = f"blk.{i}."
+            x = mx.fast.rms_norm(h, self.vec[b + "attn_norm"], self.eps)
+            dyn = self._mm(b + "attn_conv_proj", x)
+            x = self._conv(x, dyn, self.vec[b + "attn_conv_base"], 0)
+            q = self._mm(b + "attn_q", x).reshape(T, self.heads, self.head_dim)
+            k = self._mm(b + "attn_k", x).reshape(T, self.kv_heads, self.head_dim)
+            v = self._mm(b + "attn_v", x).reshape(T, self.kv_heads, self.head_dim)
+            q = mx.fast.rms_norm(q, self.vec[b + "attn_q_norm"], self.eps)
+            k = mx.fast.rms_norm(k, self.vec[b + "attn_k_norm"], self.eps)
+            q = self._rope(q.transpose(1, 0, 2)[None], start).astype(mx.float16)
+            k = self._rope(k.transpose(1, 0, 2)[None], start).astype(mx.float16)
+            v = v.transpose(1, 0, 2)[None].astype(mx.float16)
+            ctx = self.kv[i]
+            n = 0 if ctx is None else ctx[0].shape[2]
+            if n:
+                k = mx.concatenate([ctx[0], k], axis=2)
+                v = mx.concatenate([ctx[1], v], axis=2)
+            # non-causal: the block sees itself and the context inside the window
+            kpos = mx.concatenate([mx.arange(self.kv_end - n, self.kv_end), mx.arange(start, start + T)])[None]
+            mask = mx.where(qpos - kpos < self.window, 0.0, -mx.inf).astype(mx.float16)
+            o = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.head_dim ** -0.5, mask=mask)
+            o = o[0].transpose(1, 0, 2).reshape(T, -1)
+            o = self._mm(b + "attn_output", o).astype(mx.float32)
+            h = h + self._conv(o, dyn, self.vec[b + "attn_conv_base"], 1)
+            x = mx.fast.rms_norm(h, self.vec[b + "ffn_norm"], self.eps)
+            dyn = self._mm(b + "ffn_conv_proj", x)
+            x = self._conv(x, dyn, self.vec[b + "ffn_conv_base"], 0)
+            gate = self._mm(b + "ffn_gate", x)
+            f = self._mm(b + "ffn_down", (gate * mx.sigmoid(gate)) * self._mm(b + "ffn_up", x))
+            h = h + self._conv(f.astype(mx.float32), dyn, self.vec[b + "ffn_conv_base"], 1)
+        return mx.fast.rms_norm(h, self.vec["output_norm"], self.eps)
+
+    def propose(self, anchor, start, n=None):
+        """Draft up to block-1 tokens after `anchor`, which sits at `start`."""
+        n = self.block - 1 if n is None else min(n, self.block - 1)
+        if n < 1:
+            return []
+        hidden = self._forward([anchor] + [self.mask_token] * n, start)
+        from .qmv import qmm
+        packed, kind, (height, width) = self.target.head if hasattr(self.target, "head") else (
+            self.target._packed("output"))
+        logits = qmm(hidden.astype(mx.float16), packed, kind, height, width).astype(mx.float32)
+        # selector lattice, positions 1..n
+        cand = mx.argpartition(-logits[1:], self.top_k - 1, axis=1)[:, :self.top_k]   # (n, K)
+        unary = mx.take_along_axis(logits[1:], cand, axis=1)
+        gate = self._mm("selector_hidden", hidden[1:])                                 # (n, rank)
+        succ = self.vec["selector_successor"][cand].astype(mx.float32)                 # (n, K, rank)
+        prev_ids = mx.concatenate([mx.array([[anchor]] * self.top_k).T, cand[:-1]])     # (n, K)
+        pred = self.vec["selector_predecessor"][prev_ids].astype(mx.float32)           # (n, K, rank)
+        scores = (pred * gate[:, None]) @ succ.transpose(0, 2, 1) + unary[:, None]     # (n, Kprev, K)
+        mx.eval(cand, scores)
+        cand, scores = np.array(cand), np.array(scores)
+        out, j = [], 0
+        for p in range(n):
+            j = int(np.argmax(scores[p, j]))
+            out.append(int(cand[p, j]))
+        return out
+
+
+def generate(target, draft, prompt, max_tokens, stops=(), on_token=None):
+    """Greedy text of `target` for `prompt`, drafted in blocks and verified.
+    Identical token for token to target.forward one token at a time."""
+    target.reset()
+    draft.reset()
+    logits = target.forward(prompt)
+    rows = target.features.shape[0]
+    draft.inject(target.features, len(prompt) - rows)
+    token = int(mx.argmax(logits))
+    out = [token]
+    if on_token:
+        on_token(token)
+    st = draft.stats
+    while len(out) < max_tokens and token not in stops:
+        start = target.position
+        t0 = time.perf_counter()
+        proposal = draft.propose(token, start, max_tokens - len(out))
+        t1 = time.perf_counter()
+        logits = target.verify([token] + proposal)
+        best = np.array(mx.argmax(logits, axis=1)).tolist()
+        new = []
+        for r, t in enumerate(best):
+            new.append(int(t))
+            if r >= len(proposal) or proposal[r] != t or t in stops:
+                break
+        target.commit(len(new))
+        draft.inject(target.features[:len(new)], start)
+        t2 = time.perf_counter()
+        st["cycles"] += 1
+        st["drafted"] += len(proposal)
+        st["accepted"] += len(new) - 1
+        st["draft_s"] += t1 - t0
+        st["verify_s"] += t2 - t1
+        for t in new:
+            out.append(t)
+            if on_token:
+                on_token(t)
+            if t in stops or len(out) >= max_tokens:
+                break
+        token = out[-1]
+    return out
+
+
+def main(argv=None):
+    import argparse
+    from pathlib import Path
+    from mlx_lm.utils import load_tokenizer
+    from .glimmer import Glimmer
+    p = argparse.ArgumentParser(description="Muse-Glimmer 1.5 GGUF con bozze DFlash verificate (testo identico al greedy)")
+    p.add_argument("model"), p.add_argument("draft"), p.add_argument("prompt")
+    p.add_argument("--tokenizer", default=".models/glimmer-tokenizer")
+    p.add_argument("--tokens", type=int, default=512)
+    p.add_argument("--reasoning", default="low", choices=("low", "medium", "high", "xhigh"))
+    p.add_argument("--memory-gib", default="auto")
+    a = p.parse_args(argv)
+    tok = load_tokenizer(Path(a.tokenizer))
+    ids = tok.encode(tok.apply_chat_template([dict(role="user", content=a.prompt)], tokenize=False,
+                                             add_generation_prompt=True, reasoning_effort=a.reasoning),
+                     add_special_tokens=False)
+    target = Glimmer(a.model, "auto" if a.memory_gib == "auto" else float(a.memory_gib))
+    draft = Draft(a.draft, target)
+    mx.set_cache_limit(256 << 20)
+    t = time.perf_counter()
+    out = generate(target, draft, ids, a.tokens, stops=(200001, 200008))
+    dt = time.perf_counter() - t
+    print(tok.decode(out))
+    s = draft.stats
+    print(f"\n[{len(ids)} token di prompt, {len(out)} generati in {dt:.1f} s, "
+          f"{(len(out) - 1) / max(1, s['cycles']):.2f} token per lettura dei pesi]")
+
+
+if __name__ == "__main__":
+    main()
