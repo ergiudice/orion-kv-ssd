@@ -162,3 +162,16 @@ def test_cli_reloads_selected_turn_after_topic_switch(monkeypatch, capsys):
     assert rows[-1]["omitted_turns"] > 0
     assert rows[-1]["context_mode"] in ("selected", "reuse")
     assert rows[-1]["active_tokens"] <= rows[-1]["context_limit"]
+
+
+def test_live_answer_shows_exactly_the_final_text(capsys):
+    from ssd_kv.document import Live
+    data = "perché 🚲 è\nblu".encode()
+    decode = lambda ids: bytes(ids).decode("utf-8", "replace")
+    live, shown = Live(decode), []
+    for i in range(1, len(data) + 1):
+        live.show(data[:i])
+        shown.append(capsys.readouterr().out)
+    live.show(data, end=True)
+    assert "".join(shown) + capsys.readouterr().out == decode(data) + "\n"
+    assert "\ufffd" not in "".join(shown) and sum(map(bool, shown)) > 5

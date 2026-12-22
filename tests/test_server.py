@@ -8,6 +8,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from ssd_kv.adapter import Session
+from ssd_kv.conversation import Conversation
 from ssd_kv.server import Engine, Stream, make_handler, normalize, parse_tools
 from test_adapter import small
 
@@ -230,3 +231,92 @@ def test_system_prompt_restored_from_disk_gives_the_same_answer(tmp_path):
     assert c1 == 0 and c2 == cut
     assert first == second
     assert len(list((tmp_path / "prefixes").glob("*.kv"))) == 1
+
+
+def test_full_context_is_a_plain_error_even_when_streaming(server):
+    """Agents compact their history on this code: it must arrive as HTTP 400,
+    not inside a stream that already answered 200."""
+    url, engine = server
+    msgs = [dict(role="user", content="x" * 600)]
+    for stream in (False, True):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            call(url, "/v1/chat/completions", dict(messages=msgs, stream=stream))
+        error = json.loads(e.value.read())["error"]
+        assert e.value.code == 400 and error["code"] == "context_length_exceeded"
+        assert "maximum context length is 512 tokens" in error["message"]
+
+
+def test_failure_while_streaming_is_an_event_and_the_server_recovers(server, monkeypatch):
+    url, engine = server
+    body = dict(messages=[dict(role="user", content="hi")], max_tokens=8, stream=True)
+    good = call(url, "/v1/chat/completions", body)
+    step, count = Conversation.step, []
+
+    def broken(self, token):
+        count.append(token)
+        if len(count) == 3:
+            raise RuntimeError("private detail")
+        return step(self, token)
+    monkeypatch.setattr(Conversation, "step", broken)
+    raw = call(url, "/v1/chat/completions", body)
+    assert "HTTP/1" not in raw and "private detail" not in raw
+    last = [json.loads(e[6:]) for e in raw.strip().split("\n\n") if e != "data: [DONE]"][-1]
+    assert last["error"]["code"] == "server_error"
+    monkeypatch.setattr(Conversation, "step", step)
+    text = lambda raw: "".join(json.loads(e[6:])["choices"][0]["delta"].get("content", "")
+                               for e in raw.strip().split("\n\n") if e != "data: [DONE]")
+    assert text(call(url, "/v1/chat/completions", body)) == text(good)
+
+
+def test_long_prompt_pings_and_a_closed_client_frees_the_server(server, monkeypatch):
+    import socket
+    import time
+    from ssd_kv import server as module
+    url, engine = server
+    monkeypatch.setattr(module, "PING", .05)
+    prompt = Conversation.prompt
+    monkeypatch.setattr(Conversation, "prompt",
+                        lambda self, ids, mark=None: (time.sleep(.4), prompt(self, ids, mark))[1])
+    body = dict(messages=[dict(role="user", content="hello")], max_tokens=300, stream=True)
+    assert call(url, "/v1/chat/completions", dict(body, max_tokens=2)).count(": orion\n\n") >= 2
+    data = json.dumps(body).encode()
+    host, port = url.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port))) as s:
+        s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer k\r\n"
+                  b"Content-Length: %d\r\n\r\n" % len(data) + data)
+        s.recv(64)
+    steps = []
+    step = Conversation.step
+    monkeypatch.setattr(Conversation, "step", lambda self, t: (steps.append(t), step(self, t))[1])
+    again = json.loads(call(url, "/v1/chat/completions", dict(
+        messages=[dict(role="user", content="hello")], max_tokens=2)))
+    assert again["usage"]["completion_tokens"] <= 2
+    assert len(steps) < 20    # the abandoned 300-token answer was not generated
+
+
+def test_automatic_context_matches_fixed_and_follows_the_disk(tmp_path):
+    model = small()
+    window = model.args.max_position_embeddings
+
+    def run(limit, context):
+        build = lambda: Session(model, context_limit=limit, page_tokens=32, ram_bytes="auto",
+                                disk_bytes="auto", workspace_bytes="auto", lookahead=True,
+                                reuse_bytes="auto", directory=tmp_path)
+        e = Engine(build, CharTokenizer(), context, "orion-test")
+        try:
+            ids = CharTokenizer().encode("u:a long story " * 12 + "\nA>")
+            return e.context, list(e.generate(ids, 20, {}))
+        finally:
+            e.close()
+    auto, fixed = run(None, window), run(300, 300)
+    assert auto[0] == window and fixed[0] == 300 and auto[1] == fixed[1]
+
+    def tight():
+        s = Session(model, page_tokens=32, ram_bytes="auto", disk_bytes="auto", directory=tmp_path)
+        s.cache.store.limit = 2 * s.cache.store.layers * s.cache.store.record_bytes
+        return s
+    e = Engine(tight, CharTokenizer(), window, "orion-test")
+    try:
+        assert e.context == min(window, (e.session.cache.slots + 2) * 32)
+    finally:
+        e.close()

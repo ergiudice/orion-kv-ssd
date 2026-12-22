@@ -3,8 +3,10 @@
 Orion espone un modello locale con le stesse API di OpenAI. OpenCode, Unsloth Studio, l'SDK OpenAI e gli altri client che accettano un indirizzo personalizzato possono usarlo come qualsiasi altro provider.
 
 ```sh
-.venv/bin/python -m ssd_kv.server --model defiant --context 32768
+.venv/bin/python -m ssd_kv.server --model defiant
 ```
+
+Dal Finder apri `Avvia Orion.command`: scegli il modello, poi la chat nel Terminale, OpenCode su una cartella o il server per altre app. L'avvio cerca una porta libera a partire dalla 8080 e chiude il server all'uscita.
 
 Indirizzo predefinito: `http://127.0.0.1:8080/v1` (`--port` per cambiarlo). Modelli: `defiant`, `qwen3moe`, `llama8`, `smol` e `qwen4`.
 
@@ -18,6 +20,14 @@ Indirizzo predefinito: `http://127.0.0.1:8080/v1` (`--port` per cambiarlo). Mode
   - `max_tokens`, `stop`, `temperature`, `top_p`, `top_k`, `min_p`, `seed` e `chat_template_kwargs`.
 - Per i modelli che ragionano, `/v1/models` elenca anche `orion-<modello>-nothink`. È lo stesso modello con il ragionamento spento, utile per i compiti brevi come i titoli.
 - Con `temperature` 0, il valore predefinito, la stessa richiesta dà la stessa risposta token per token.
+
+## Contesto e chat piena
+
+La conversazione cresce fino alla finestra del modello (262.144 token per Defiant, 1.048.576 per Qwen4) o allo spazio libero sull'SSD, meno 2 GiB di margine. `--context N` imposta un limite inferiore. `/v1/models` riporta il limite effettivo in `context_length`.
+
+Oltre il limite la richiesta riceve HTTP 400 con il codice `context_length_exceeded` e il testo inglese di OpenAI, anche se chiede lo streaming. OpenCode riconosce questo codice, riassume la conversazione e prosegue. Orion non toglie messaggi da solo: il client sa quali strumenti e istruzioni servono ancora. Il riassunto lo scrive il modello e può perdere dettagli, quindi conviene tenere in un file del progetto i dati da non dimenticare.
+
+Durante la lettura di un prompt lungo lo streaming manda un commento SSE ogni 5 secondi, che i client ignorano. Se il client si chiude, la risposta si interrompe. Una lettura già iniziata arriva in fondo e resta riutilizzabile, perché fermarla a metà costringerebbe a buttare la conversazione. Un errore durante lo streaming arriva come evento `error`.
 
 ## Riuso tra le richieste
 
@@ -38,7 +48,13 @@ Il prompt di sistema di un agente, con la descrizione degli strumenti, è uguale
 
 ## OpenCode
 
-Aggiungi il provider in `~/.config/opencode/opencode.json` oppure in un `opencode.json` di progetto:
+`Avvia Orion.command` usa la configurazione [scripts/opencode.json](../scripts/opencode.json) tramite `OPENCODE_CONFIG`, senza modificare quella personale. A mano, con il server sulla porta 8080:
+
+```sh
+ORION_PORT=8080 ORION_MODEL=orion-defiant OPENCODE_CONFIG="$PWD/scripts/opencode.json" opencode CARTELLA
+```
+
+Lì il limite dichiarato è 65.536 token: OpenCode riassume prima di raggiungerlo. Un valore più alto rimanda il riassunto ma rallenta ogni parola generata. Per usare Orion in modo stabile aggiungi il provider in `~/.config/opencode/opencode.json` oppure in un `opencode.json` di progetto:
 
 ```json
 {
@@ -115,6 +131,15 @@ Con un token alla volta i 2.447 token nuovi sarebbero costati circa 8 minuti (0,
 Con Qwen4 le tre risposte di OpenCode sono identiche byte per byte ("4 righe, l'ultima è kiwi"), con gli stessi token generati in ogni richiesta; con Defiant anche le due risposte sono identiche byte per byte. I tempi dell'ultima richiesta variano molto fra prove uguali (80–210 s), con 8–10 GB di swap in uso sul Mac. Con i due pezzi la risposta finale ragiona più a lungo che nella prova precedente (508 token contro 143): sono arrotondamenti diversi, con la stessa risposta.
 
 Dopo il primo prompt Qwen4 elabora il testo nuovo come la prima lettura, a blocchi, rileggendo dalla cache la KV già scritta. Ogni passata espande in FP16 quasi tutti gli esperti di ogni strato: circa 35 s fissi a qualunque lunghezza (`results/qwen4-chunk-21dec/sizes.log`). Sotto i 192 token (`CHUNK_MIN`) conviene ancora il passo singolo, che si usa in automatico. La stessa continuazione ripetuta dà gli stessi bit, e due conversazioni alternate danno gli stessi bit delle esecuzioni separate (`check.py`, `siblings.py`). Un unico prefill di tutta la storia usa altri confini e può differire negli ultimi bit, come già per i documenti salvati.
+
+## Prove del 22 dicembre 2026
+
+Defiant 9B con OpenCode 2.2, M4 24 GiB, 10,8 GB di swap già in uso alla fine della prova lunga (`results/server-22dec/`). Una prova per caso.
+
+- **Sessione lunga:** correzione di un programma, test eseguito, cinque documenti letti, contesto fino a 54.354 token. Un documento in 75–143 s, salvo l'ultimo (371 s, compreso il riassunto di OpenCode). Dopo il riassunto la sessione è proseguita da circa 11.000 token.
+- **Contesto pieno** (`--context 16000`, limite più alto dichiarato a OpenCode): due errori `context_length_exceeded`, due riassunti automatici, tutte le richieste completate.
+- **Client chiuso durante la lettura:** il server ha risposto correttamente alla richiesta successiva.
+- **Dato perso:** «Ricorda: il codice del progetto è K7431» non compare in nessuno dei riassunti scritti da Defiant, che riportano «Requirements: (none)».
 
 ## Limiti
 

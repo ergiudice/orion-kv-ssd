@@ -19,6 +19,22 @@ from .conversation import Conversation
 from .prefix import SharedPrefix
 
 
+class Live:
+    """Print an answer while it is generated. The text shown is exactly the
+    final decode: a piece that may still change (a split character) waits."""
+
+    def __init__(self, decode):
+        self.decode, self.shown = decode, ""
+
+    def show(self, out, end=False):
+        text = self.decode(out)
+        if text.startswith(self.shown) and (end or not text.endswith("\ufffd")):
+            print(text[len(self.shown):], end="", flush=True)
+            self.shown = text
+        if end:
+            print(flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("document", type=Path, nargs="?",
@@ -161,16 +177,20 @@ def main():
                                             refresh=args.refresh)
         else:
             doc, status = SharedPrefix(s, prefix), "disabled"
-        print(json.dumps(dict(snapshot=status, prefix_tokens=len(prefix), prefill_s=time.perf_counter()-t,
-                              hot_copy_bytes=doc.hot.nbytes,
-                              hidden_writes=getattr(s, "hidden_writes", 0),
-                              **experts())), file=sys.stderr)
+# At a terminal: text as it comes, no counters. Scripts get both, unchanged.
+        interactive = sys.stdin.isatty() and sys.stdout.isatty()
+        if not interactive:
+                    print(json.dumps(dict(snapshot=status, prefix_tokens=len(prefix), prefill_s=time.perf_counter()-t,
+                                  hot_copy_bytes=doc.hot.nbytes,
+                                  hidden_writes=getattr(s, "hidden_writes", 0),
+                                  **experts())), file=sys.stderr)
         conv = Conversation(s, start=doc) if args.chat else None
         history = list(prefix)
         active = []
         while True:
             if sys.stdin.isatty():
-                print("Domanda (esci per chiudere) > ", end="", file=sys.stderr, flush=True)
+                print("\nDomanda (esci per chiudere) > " if interactive else
+                      "Domanda (esci per chiudere) > ", end="", file=sys.stderr, flush=True)
             line = sys.stdin.readline()
             if not line or line.strip().lower() == "esci":
                 break
@@ -233,6 +253,7 @@ def main():
             else:
                 y = doc.start(prefix+suffix)
             out = []
+            live = Live(tok.decode) if interactive else None
             for i in range(args.tokens):
                 token = mx.argmax(y).item()
                 if not i:
@@ -240,6 +261,8 @@ def main():
                 if token in stop:
                     break
                 out.append(token)
+                if live:
+                    live.show(out)
                 if i+1 < args.tokens:
                     y = conv.step(token) if args.chat else (
                         s.forward([token]) if qwen else s.step([token], decode=True))
@@ -250,6 +273,11 @@ def main():
             if args.chat:
                 history = ids + out
             total = time.perf_counter()-t
+            if live:
+                live.show(out, end=True)
+                if len(out) == args.tokens:
+                    print("[risposta interrotta al limite di --tokens]", file=sys.stderr)
+                continue
             print(answer, flush=True)
             print(json.dumps(dict(reused=len(prefix), suffix=len(suffix), first_s=first,
                                   context_limit=context, active_tokens=s.cache.positions[0],

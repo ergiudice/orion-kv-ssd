@@ -26,6 +26,8 @@ Per cercare anche parafrasi prova `--semantic-context` al posto di `--adaptive-c
 
 ## Avvio sul Mac già configurato
 
+**Apri [Avvia Orion.command](Avvia%20Orion.command).** Scegli il modello, poi la chat nel Terminale, OpenCode su una cartella o il server per altre app. Nella chat il testo scorre mentre viene generato e la conversazione resta in memoria. Gli altri avvii qui sotto servono per prove tecniche.
+
 Per Qwen4 apri [Avvia Qwen4.command](Avvia%20Qwen4.command). Puoi completare un testo o eseguire il test sintetico da 65.536 token con il GGUF Q4_K_M già presente nella cache di Hugging Face. Scegli un budget del processo di 8, 12 o 16 GiB per usare la cache adattiva degli esperti e il calcolo Metal sui pesi compressi. Il valore 0 ripristina la baseline.
 
 Apri [Avvia veloce.command](Avvia%20veloce.command) per caricare il modello una volta e visualizzare la risposta durante la generazione. Ogni riga apre una sessione indipendente. Digita `esci` per liberare i pesi. Il valore proposto è `exact`, che consulta tutte le pagine. Inizia con 16 bit. Se le letture su SSD sono il collo di bottiglia, prova 8 bit. La selezione adattiva e la compressione possono cambiare la risposta.

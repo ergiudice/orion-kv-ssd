@@ -1,0 +1,68 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "orion": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Orion (locale)",
+      "options": {
+        "baseURL": "http://127.0.0.1:{env:ORION_PORT}/v1",
+        "apiKey": "local"
+      },
+      "models": {
+        "orion-defiant": {
+          "name": "Defiant 9B (Orion)",
+          "tool_call": true,
+          "reasoning": true,
+          "limit": {
+            "context": 65536,
+            "output": 8192
+          }
+        },
+        "orion-defiant-nothink": {
+          "name": "Defiant 9B senza ragionamento (Orion)",
+          "tool_call": true,
+          "limit": {
+            "context": 65536,
+            "output": 8192
+          }
+        },
+        "orion-qwen4": {
+          "name": "Qwen4 35B (Orion)",
+          "tool_call": true,
+          "reasoning": true,
+          "limit": {
+            "context": 65536,
+            "output": 8192
+          }
+        },
+        "orion-qwen4-nothink": {
+          "name": "Qwen4 35B senza ragionamento (Orion)",
+          "tool_call": true,
+          "limit": {
+            "context": 65536,
+            "output": 8192
+          }
+        },
+        "orion-qwen3moe": {
+          "name": "Qwen3 30B MoE (Orion)",
+          "tool_call": true,
+          "reasoning": true,
+          "limit": {
+            "context": 40960,
+            "output": 8192
+          }
+        },
+        "orion-qwen3moe-nothink": {
+          "name": "Qwen3 30B MoE senza ragionamento (Orion)",
+          "tool_call": true,
+          "limit": {
+            "context": 40960,
+            "output": 8192
+          }
+        }
+      }
+    }
+  },
+  "model": "orion/{env:ORION_MODEL}",
+  "small_model": "orion/{env:ORION_MODEL}-nothink"
+}

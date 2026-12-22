@@ -14,6 +14,10 @@ Qwen4's experimental `--global-experts` pools expert memory across layers at a p
 
 **Muse-Glimmer 1.5 30B** (Q4_K_M GGUF) answers a single question while reading from the SSD the weights that do not fit in RAM. DFlash drafts are verified and the tokens are those of the normal decode, at about 1.3 s per token. It is not connected to the chat or the server yet. [Usage, measurements and limits](docs/glimmer.md).
 
+## Start
+
+On a configured Mac open [Avvia Orion.command](Avvia%20Orion.command) (menus in Italian): pick a model, then a terminal chat, OpenCode on a folder, or the server for other apps. Conversations grow up to the model's window or the free SSD space.
+
 ## Ask several questions about one document
 
 ```sh

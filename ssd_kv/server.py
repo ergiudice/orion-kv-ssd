@@ -1,6 +1,6 @@
 """OpenAI-compatible HTTP server for one local Orion model.
 
-    .venv/bin/python -m ssd_kv.server --model defiant --context 32768
+    .venv/bin/python -m ssd_kv.server --model defiant
 
 Clients and agents (OpenCode, Unsloth Studio Connections, the OpenAI SDK)
 point their base URL at http://127.0.0.1:8080/v1. Endpoints:
@@ -11,12 +11,17 @@ agent that resends its whole history only pays for the new messages.
 
 Greedy by default (temperature 0): the same request gives the same answer,
 token for token. A temperature above 0 samples with MLX-LM's sampler.
+A conversation grows up to the model's window (or --context, or the SSD). Past
+it the request fails with OpenAI's context_length_exceeded, on which agents
+compact their own history: Orion never drops messages by itself.
 Prompts and answers are never logged. Reference for the wire format:
 MLX-LM's server (mlx_lm/server.py) and the OpenAI chat completions API.
 """
 import argparse
 import json
+import os
 import queue
+import signal
 import sys
 import threading
 import time
@@ -30,6 +35,8 @@ import mlx.core as mx
 from .conversation import Conversation
 
 PAGES = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32), "qwen3moe": (512, 64)}
+
+PING = 5.0  # seconds of silence before an SSE comment
 
 
 class RequestError(ValueError):
@@ -170,6 +177,10 @@ class Engine:
         self.slots, self.max_slots, self.clock = [], max(1, slots), 0
         self.worker = ThreadPoolExecutor(1, thread_name_prefix="orion-mlx")
         self.worker.submit(self._open).result()
+        # The window is a ceiling: free SSD space may allow less.
+        c = self.session.cache
+        pages = c.store.limit // (c.store.layers * c.store.record_bytes)
+        self.context = min(context, (c.slots + pages) * c.page)
 
     @property
     def conv(self):
@@ -305,23 +316,35 @@ class Engine:
             return max((i for i in range(len(ids) - n + 1) if tuple(ids[i:i+n]) == seq), default=-1)
         return last(a) > last(b)
 
-    def generate(self, ids, max_tokens, body, mark=None, cut=None):
-        """Yield token ids; stops on end-of-turn tokens (not yielded) or length.
-        Closing the generator stops the worker after its current token."""
+    def check(self, ids):
+        """OpenAI's wording and code: clients match them to compact the history."""
         if len(ids) + 1 > self.context:
-            raise RequestError(f"Il prompt ({len(ids)} token) supera il contesto di "
-                               f"{self.context} token", code="context_length_exceeded")
+            raise RequestError(f"This model's maximum context length is {self.context} tokens. "
+                               f"However, your messages resulted in {len(ids)} tokens. "
+                               "Please reduce the length of the messages.",
+                               code="context_length_exceeded")
+
+    def generate(self, ids, max_tokens, body, mark=None, cut=None, ping=None):
+        """Yield token ids; stops on end-of-turn tokens (not yielded) or length.
+        With `ping`, also yields None after that many silent seconds. Closing
+        the generator stops the worker after its current token; a prompt being
+        read is finished first, so the same request sent again reuses it."""
+        self.check(ids)
         max_tokens = min(max_tokens, self.context - len(ids))
         out, cancel = queue.Queue(), threading.Event()
 
         def work():
             slot = None
+            if cancel.is_set():
+                return
             try:
                 sampler = sampler_for(body)
                 slot = self._pick(ids, cut)
                 conv = slot["conv"]
                 before = conv.reused
                 y = conv.prompt(ids, mark)
+                if cancel.is_set():
+                    return
                 self.cached = conv.reused - before
                 if self.prefix_status not in (None, "hit"):
                     self.cached -= cut  # computed now, only saved for the next time
@@ -349,7 +372,11 @@ class Engine:
         self.worker.submit(work)
         try:
             while True:
-                kind, value = out.get()
+                try:
+                    kind, value = out.get(timeout=ping)
+                except queue.Empty:
+                    yield None
+                    continue
                 if kind == "token":
                     yield value
                 elif kind == "end":
@@ -411,6 +438,18 @@ def make_handler(engine, api_key=None, stats=False):
         def _error(self, status, message, code="invalid_request_error"):
             self._json(status, dict(error=dict(message=message, type=code, code=code)))
 
+        def _fail(self, status, message, code):
+            """Once a stream has answered 200, an error can only be an event."""
+            try:
+                if not self.streaming:
+                    return self._error(status, message, code)
+                payload = dict(error=dict(message=message, type=code, code=code))
+                self.wfile.write(b"data: " + json.dumps(payload, ensure_ascii=False).encode()
+                                 + b"\n\ndata: [DONE]\n\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
         def _authorized(self):
             if api_key is None:
                 return True
@@ -447,18 +486,18 @@ def make_handler(engine, api_key=None, stats=False):
             except (ValueError, json.JSONDecodeError):
                 return self._error(400, "Corpo JSON non valido")
             with engine.lock:
-                self.result = dict(error=None)
+                self.result, self.streaming = dict(error=None), False
                 start = time.time()
                 try:
                     self._chat(body)
                 except RequestError as exc:
                     self.result["error"] = exc.code
-                    self._error(exc.status, str(exc), exc.code)
+                    self._fail(exc.status, str(exc), exc.code)
                 except (BrokenPipeError, ConnectionResetError):
                     self.result["error"] = "client_closed"  # tokens so far stay in the conversation
                 except Exception as exc:
                     self.result["error"] = type(exc).__name__
-                    self._error(500, "Errore interno del motore", "server_error")
+                    self._fail(500, "Errore interno del motore", "server_error")
                 finally:
                     if stats:
                         # Numbers only: never the prompt or the answer.
@@ -468,6 +507,7 @@ def make_handler(engine, api_key=None, stats=False):
 
         def _chat(self, body):
             ids, tools, mark, cut = engine.render(body)
+            engine.check(ids)
             if float(body.get("temperature") or 0.0) < 0:
                 raise RequestError("Temperatura negativa")
             limit = body.get("max_completion_tokens") or body.get("max_tokens") or 4096
@@ -480,7 +520,7 @@ def make_handler(engine, api_key=None, stats=False):
             rid, created = f"chatcmpl-{uuid.uuid4().hex}", int(time.time())
             parser = Stream(engine.tok, reasoning=engine.reasoning_open(ids))
             self.result.update(prompt=len(ids), tools=len(tools or []))
-            tokens = engine.generate(ids, int(limit), body, mark, cut)
+            tokens = engine.generate(ids, int(limit), body, mark, cut, ping=PING)
             content, reasoning, blocks, count = "", "", [], 0
             finish = None
 
@@ -493,6 +533,7 @@ def make_handler(engine, api_key=None, stats=False):
                 self.wfile.flush()
 
             if stream:
+                self.streaming = True
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
@@ -527,12 +568,20 @@ def make_handler(engine, api_key=None, stats=False):
                     if finish:
                         return
 
-            for token in tokens:
-                count += 1
-                emit(parser.add(token))
-                if finish:
-                    tokens.close()
-                    break
+            try:
+                for token in tokens:
+                    if token is None:
+                        if stream:
+                            # Keeps the client waiting and notices one that left.
+                            self.wfile.write(b": orion\n\n")
+                            self.wfile.flush()
+                        continue
+                    count += 1
+                    emit(parser.add(token))
+                    if finish:
+                        break
+            finally:
+                tokens.close()
             if not finish:
                 emit(parser.close())
                 finish = getattr(engine, "finish", "stop")
@@ -577,6 +626,7 @@ def load(args):
                                                minimum=args.prefix_min)
 
         def build():
+            # context None: grow on demand up to the native window.
             # Conversations share the weights and the expert cache; each has its own KV.
             live[:] = [m for m in live if m.cache is not None]
             m = (live[0].sibling(args.context) if live else
@@ -584,14 +634,15 @@ def load(args):
                        packed_reuse=args.packed_reuse, global_experts=args.global_experts))
             live.append(m)
             return m
-        return Engine(build, tok, args.context, "orion-qwen4", stop=(248044, 248046),
+        return Engine(build, tok, args.context or 1 << 20, "orion-qwen4", stop=(248044, 248046),
                       slots=args.slots, prefixes=prefixes)
     from .adapter import Session
     from .model import load_local
     model, tok = load_local(Path(".models") / args.model)
     page, ram = PAGES[args.model]
-    context = min(args.context, model.args.max_position_embeddings)
-    build = lambda: Session(model, context_limit=context, page_tokens=page, ram_bytes=ram << 20,
+    window = model.args.max_position_embeddings
+    context = window if args.context is None else min(args.context, window)
+    build = lambda: Session(model, context_limit=None if args.context is None else context, page_tokens=page, ram_bytes=ram << 20,
                             disk_bytes="auto", workspace_bytes="auto", lookahead=True,
                             reuse_bytes="auto", spill_hidden=True, directory=args.directory)
     prefixes = args.prefix_cache and dict(directory=args.prefix_cache,
@@ -605,7 +656,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--model", choices=("smol", "llama8", "defiant", "qwen3moe", "qwen4"),
                         default="defiant")
-    parser.add_argument("--context", type=int, default=32768, help="token massimi per conversazione")
+    parser.add_argument("--context", type=int,
+                        help="token massimi per conversazione (predefinito: cresce fino alla "
+                             "finestra del modello e allo spazio SSD)")
     parser.add_argument("--host", default="127.0.0.1", help="solo questo Mac, predefinito")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--api-key", help="richiedi 'Authorization: Bearer CHIAVE'")
@@ -623,6 +676,8 @@ def main():
                         help="non salvare i prompt di sistema su disco")
     parser.add_argument("--prefix-min", type=int, default=1024,
                         help="token minimi del prompt di sistema da salvare")
+    parser.add_argument("--with-parent", action="store_true",
+                        help="chiudi il server quando termina il processo che lo ha avviato")
     parser.add_argument("--stats", action="store_true",
                         help="una riga di numeri per richiesta su stderr (mai testi)")
     args = parser.parse_args()
@@ -630,7 +685,7 @@ def main():
         parser.error("--global-experts richiede Qwen4 con --memory-gib")
     if args.packed_reuse and args.model != "qwen4":
         parser.error("--packed-reuse richiede --model qwen4")
-    if args.context < 256:
+    if args.context is not None and args.context < 256:
         parser.error("Contesto troppo piccolo")
     if args.host not in ("127.0.0.1", "localhost", "::1") and not args.api_key:
         parser.error("Fuori da questo Mac serve --api-key")
@@ -639,6 +694,17 @@ def main():
     server = ThreadingHTTPServer((args.host, args.port), make_handler(engine, args.api_key, args.stats))
     print(json.dumps(dict(model=engine.name, context=engine.context,
                           url=f"http://{args.host}:{args.port}/v1")), file=sys.stderr, flush=True)
+    def stop(*_):
+        raise KeyboardInterrupt
+    # A process started in the background by a shell ignores Ctrl-C's signal.
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    if args.with_parent:
+        def watch(parent=os.getppid()):
+            while os.getppid() == parent:
+                time.sleep(1)
+            os.kill(os.getpid(), signal.SIGTERM)
+        threading.Thread(target=watch, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
