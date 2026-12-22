@@ -254,18 +254,26 @@ def main():
                 y = doc.start(prefix+suffix)
             out = []
             live = Live(tok.decode) if interactive else None
-            for i in range(args.tokens):
-                token = mx.argmax(y).item()
-                if not i:
-                    first = time.perf_counter()-t
-                if token in stop:
-                    break
+            if args.chat and args.model in ("smol", "llama8", "defiant"):
+                tokens = conv.generate(args.tokens, stop)  # same tokens, drafted from the chat
+            else:
+                def one_by_one(y=y):
+                    for i in range(args.tokens):
+                        token = mx.argmax(y).item()
+                        if token in stop:
+                            return
+                        yield token
+                        if i+1 < args.tokens:
+                            y = conv.step(token) if args.chat else (
+                                s.forward([token]) if qwen else s.step([token], decode=True))
+                tokens = one_by_one()
+            first = None
+            for token in tokens:
+                first = first or time.perf_counter()-t
                 out.append(token)
                 if live:
                     live.show(out)
-                if i+1 < args.tokens:
-                    y = conv.step(token) if args.chat else (
-                        s.forward([token]) if qwen else s.step([token], decode=True))
+            first = first or time.perf_counter()-t
             answer = tok.decode(out)
             if archive:
                 archive.add(question, answer, suffix + out)

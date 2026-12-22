@@ -16,7 +16,7 @@ Il tokenizzatore è in `.models/glimmer-tokenizer/` (`tokenizer.json`, `tokenize
   - i pesi residenti sono distribuiti in modo uniforme fra gli strati e il resto si legge dall'SSD;
   - un thread legge gli strati non residenti in ordine, ciclicamente, fino a due strati avanti, quindi l'SSD lavora anche fra un passaggio e l'altro;
   - sotto allerta di memoria del kernel restituisce metà degli strati residenti, sotto pressione critica tre quarti.
-- **Verifica** (`Glimmer.verify` / `commit`): fino a 16 token in una sola lettura dei pesi.
+- **Verifica** (`Glimmer.verify` / `commit`): fino a 32 token in una sola lettura dei pesi.
   - `qmm` moltiplica fino a 16 vettori per una matrice compressa. La riga n è identica bit a bit a `qmv(x[n])`: stesse operazioni, stesso accumulo per lane, stessa `simd_sum`.
   - L'attenzione di ogni riga usa le stesse chiavi, la stessa forma e la stessa maschera di un passo di decode. Lo stesso vale per la RoPE, applicata una posizione alla volta.
   - Le righe possono formare un albero: ogni riga vede i propri antenati.
@@ -40,8 +40,27 @@ Il tokenizzatore è in `.models/glimmer-tokenizer/` (`tokenizer.json`, `tokenize
 - RoPE della bozza: il layout NeoX accetta più token dell'interleaved (3,9 contro 3,1 token per lettura). Ingressi degli strati indicati: 3,9 contro 3,1 con le uscite.
 - Con il solo argmax della bozza si accettano gli stessi token che con il selettore (40 su 195 nella chat). Nei rifiuti il token scelto dal modello è il secondo candidato del selettore 6 volte su 12. Da qui vengono i rami. Riducono le letture del 3–15% con tempi entro il rumore: ogni passaggio resta limitato dall'SSD (circa 3,5 s), e la verifica di 16 righe costa quanto un passo di decode.
 
+## Chat e server
+
+```sh
+.venv/bin/python -m ssd_kv.glimmer_chat
+.venv/bin/python -m ssd_kv.server --model glimmer
+```
+
+`GlimmerConversation` riprende dal punto già letto e legge solo i messaggi nuovi. Fino a 64 token usa la verifica, 32 token per lettura dei pesi, invece del prefill. Due conversazioni possono alternarsi sugli stessi pesi. `GlimmerStream` separa i messaggi per destinatario: `self` è ragionamento, `user` e `commentary` risposta, gli altri nomi chiamate di strumenti.
+
+| Prova del 22 dicembre (`results/glimmer-chat-22dec/`) | Esito |
+|---|---|
+| Seconda domanda di una chat | 175 token riusati su 200, dati ricordati |
+| Conversazioni alternate e chiamata di uno strumento | corrette |
+| Messaggio breve in una chat aperta | prima parola da 12–13 s a 4,3 s con una sola lettura dei pesi |
+| Copiare un testo già presente | **0,26 s per token** contro 4,26, 48 token in 3 letture, 24 token confrontati identici |
+
+L'ultimo caso è favorevole per costruzione. Sulle risposte nuove resta circa 1 s per token. Il ragionamento predefinito è `low`: quello del modello, `xhigh`, richiederebbe decine di minuti.
+
 ## Limiti
 
-- Solo greedy, una conversazione alla volta, KV del modello in RAM: circa 13 KB per token nei 13 strati globali. Non c'è ancora il collegamento al server OpenAI né il formato a destinatari (`to=self`, `commentary`, `user`).
+- KV del modello in RAM: circa 13 KB per token nei 13 strati globali, 0,4 GB a 32.768 token, il limite predefinito. A questa scala spostarla su SSD non conviene.
+- Con OpenCode il primo messaggio, circa 9.000 token, richiederebbe minuti: l'avvio non lo propone.
 - Il prefill rilegge ed espande tutti i pesi, circa 8–10 s anche per un prompt breve.
 - L'identità vale rispetto al decode di Orion. Rispetto a llama.cpp coincidono 16 token greedy su 16 nella prova di riferimento (`results/glimmer-21dec/`).

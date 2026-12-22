@@ -117,3 +117,74 @@ def test_mark_saves_the_point_the_next_request_shares(tmp_path):
         assert conv.reused == len(history)
     assert np.array_equal(np.asarray(y1), replay(m, o, [history, opening])[-1])
     assert np.array_equal(np.asarray(y2), replay(m, o, [history, [9] * 40])[-1])
+
+
+@pytest.mark.parametrize("make", [small, hybrid])
+def test_drafts_from_the_conversation_give_the_same_tokens(make, tmp_path):
+    """Repeated text is proposed and verified: same tokens, same state."""
+    model = make()
+    base = [(7 * i) % 120 for i in range(40)]
+    prompt = base + [121, 122] + base + [121] + base[:9]
+    for ids in (prompt, [3, 5, 9] * 12):
+        with Session(model, **opts(tmp_path)) as s:
+            c = Conversation(s)
+            y, plain = c.prompt(ids), []
+            for _ in range(70):
+                plain.append(mx.argmax(y).item())
+                y = c.step(plain[-1])
+            follow = c.prompt(ids + plain[:50] + [1, 2, 3])
+            expected = mx.argmax(follow).item()
+        with Session(model, **opts(tmp_path)) as s:
+            c = Conversation(s)
+            c.prompt(ids)
+            assert list(c.generate(70)) == plain
+            assert c.tokens == ids + plain[:69] and s.cache.positions[0] == len(c.tokens)
+            # The answer becomes history, as an agent sends it back.
+            again = c.prompt(ids + plain[:69] + [1, 2, 3])
+            assert c.reused >= len(ids) + 69 and mx.all(mx.isfinite(again)).item()
+        with Session(model, **opts(tmp_path)) as s:
+            c = Conversation(s)
+            c.prompt(ids)
+            g = c.generate(70)
+            assert [next(g) for _ in range(30)] == plain[:30]
+            g.close()     # client gone in the middle of an accepted run
+            assert c.tokens[:len(ids) + 29] == ids + plain[:29]
+            assert s.cache.positions[0] == len(c.tokens)
+            assert mx.argmax(c.prompt(ids + plain[:50] + [1, 2, 3])).item() == expected
+
+
+@pytest.mark.parametrize("make", [small, hybrid])
+def test_right_and_wrong_proposals_never_change_the_answer(make, tmp_path):
+    from ssd_kv.speculative import LookupSpeculator
+    model, ids = make(), [(7 * i) % 120 for i in range(50)]
+    with Session(model, **opts(tmp_path)) as s:
+        c = Conversation(s)
+        y, plain = c.prompt(ids), []
+        for _ in range(70):
+            plain.append(mx.argmax(y).item())
+            y = c.step(plain[-1])
+    wrong = [t if i % 9 else (t + 1) % 120 for i, t in enumerate(plain)]
+    for source in (plain, wrong):
+        with Session(model, **opts(tmp_path)) as s:
+            c = Conversation(s)
+            y = c.prompt(ids)
+            spec = LookupSpeculator(s, source + ids, adaptive=False)
+            assert spec.generate(y, 70) == plain and spec.fed == plain[:69]
+            assert spec.stats["accepted"] > 20
+            assert (spec.stats["accepted"] < spec.stats["drafted"]) or source is plain
+
+
+def test_drafts_stop_at_the_end_of_the_answer(tmp_path):
+    ids = [3, 5, 9] * 12
+    with Session(small(), **opts(tmp_path)) as s:
+        c = Conversation(s)
+        y, plain = c.prompt(ids), []
+        for _ in range(60):
+            plain.append(mx.argmax(y).item())
+            y = c.step(plain[-1])
+    stop = plain[25]
+    with Session(small(), **opts(tmp_path)) as s:
+        c = Conversation(s)
+        c.prompt(ids)
+        assert list(c.generate(60, {stop})) == plain[:plain.index(stop)]
+        assert stop not in c.tokens[len(ids):]

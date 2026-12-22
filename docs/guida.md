@@ -1,0 +1,35 @@
+# Guida breve
+
+## Avvio
+
+Apri **Avvia Orion.command** dal Finder. Compaiono solo i modelli presenti sul Mac. Scegli il modello, poi:
+
+1. **Chat nel Terminale.** Una domanda per riga, `esci` per chiudere. Orion ricorda la conversazione finché resta aperta.
+2. **OpenCode su una cartella.** Trascina la cartella del progetto nella finestra. La tua configurazione di OpenCode non viene modificata.
+3. **Server per altre app.** Compaiono indirizzo e nome del modello da inserire nell'app. Ctrl-C per chiudere.
+
+## Quale modello
+
+Mac M4 con 24 GiB. I tempi variano con la memoria occupata dalle altre app.
+
+| Modello | Per cosa | Velocità indicativa | Dove deve stare |
+|---|---|---|---|
+| Defiant 9B | Agenti e uso quotidiano | circa 10 token/s, 4 con 30.000 token di conversazione, 30–80 quando riscrive testo già presente | `.models/defiant`, [note](selezione.md) |
+| Qwen4 35B | Risposte più curate | 3–11 token/s, almeno 35 s fissi per messaggi nuovi di 192 token o più | GGUF Q4_K_M nella cache di Hugging Face, tokenizzatore con `sh scripts/download_qwen_tokenizer.sh` |
+| Llama 3.1 8B | Chat | 13–18 token/s su conversazioni brevi | `sh scripts/download_8b.sh` |
+| Qwen3 30B MoE | Prove | 2–7 token/s | `.models/qwen3moe` |
+| Muse-Glimmer 1.5 30B | Domande singole senza fretta | circa 1 s per token | GGUF Q4_K_M e bozza DFlash Q4_0 nella cache di Hugging Face o in Download, [dettagli](glimmer.md) |
+| SmolLM2 135M | Solo provare l'installazione | — | `sh scripts/download_smol.sh` |
+
+## Da sapere
+
+- **Memoria.** Chiudi le app pesanti: più RAM libera significa meno letture dall'SSD, soprattutto con Qwen4 e Muse-Glimmer.
+- **Prima volta con OpenCode.** Il primo messaggio richiede circa un minuto con Defiant, poi le istruzioni iniziali arrivano dal disco. Se l'elenco degli strumenti cambia, si ripaga una volta.
+- **Conversazioni lunghe.** OpenCode riassume da solo quando lo spazio finisce. Orion gli chiede di copiare parola per parola dati, codici e correzioni, ma il riassunto lo scrive il modello: metti in un file ciò che non deve andare perso.
+- **Dopo un riavvio** la conversazione viene riletta dall'inizio, tranne le istruzioni iniziali dell'agente.
+- **`AGENTS.md` molto lunghi** rallentano ogni sessione: l'agente li legge per intero.
+- **Spazio.** Le copie per ripartire in fretta stanno in `~/Library/Caches/Orion/prefixes`, non cifrate, fino a 24 GiB. Puoi cancellare la cartella quando Orion è chiuso.
+
+Qwen4 è anche in Unsloth: [confronto sullo stesso Mac](qwen4-unsloth.md), con velocità, contesto e qualità.
+
+Altri dettagli: [server e agenti](server.md), [chat e documenti](prefill.md), [Qwen4](qwen4.md).

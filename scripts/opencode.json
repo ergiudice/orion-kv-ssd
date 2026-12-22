@@ -64,5 +64,11 @@
     }
   },
   "model": "orion/{env:ORION_MODEL}",
-  "small_model": "orion/{env:ORION_MODEL}-nothink"
+  "small_model": "orion/{env:ORION_MODEL}-nothink",
+  "instructions": [
+    "{env:ORION_ROOT}/scripts/opencode-orion.md"
+  ],
+  "compaction": {
+    "background": false
+  }
 }

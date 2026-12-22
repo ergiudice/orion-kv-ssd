@@ -11,11 +11,12 @@ import mlx.core as mx
 class Speculator:
     """width: maximum draft length. adaptive=True picks 0..width per cycle from
     measured acceptance and timings. Zero means a single full step."""
+    selective = True   # drafts skip KV pages: pointless before any page is cold
 
     def __init__(self, session, draft=None, width=4, adaptive=True, margin=0.02, history=64,
                  ulps=1.5):
         cache = session.cache
-        if cache.index is None:
+        if self.selective and cache.index is None:
             raise ValueError("La bozza selettiva richiede una sessione con indice (fraction != 1)")
         if not 1 <= width < cache.page:
             raise ValueError("Ampiezza della bozza non valida")
@@ -43,6 +44,7 @@ class Speculator:
         # step, per verification pass and per plain exact step.
         self.rate, self.t_draft, self.t_verify, self.t_plain = 0.8, None, None, None
         self.probe = 0
+        self.fed = []   # generated tokens the session holds, in order
         self.stats = dict(cycles=0, drafted=0, accepted=0, plain=0,
                           draft_s=0.0, verify_s=0.0, replay=0, guarded=0, guard_prefix_steps=0,
                           guard_s=0.0, guard_margins=[])
@@ -176,6 +178,7 @@ class Speculator:
         token = mx.argmax(logits).item()
         remaining = limit
         anchor, history = None, []
+        batched = False   # a multi-token pass happened since the anchor
         while remaining > 0 and token not in stops:
             yield token
             remaining -= 1
@@ -186,13 +189,14 @@ class Speculator:
             # page. The next step at a page boundary must own the eviction.
             room = min(self.width, cache.page-pos % cache.page-1, remaining-1)
             width = (self._choose(room) if room and pos % cache.page
-                     and cache.cold_count(pos) else 0)
+                     and (not self.selective or cache.cold_count(pos)) else 0)
             # Never rewind through an eviction or keep an unbounded replay log.
-            if pos % cache.page == 0 or len(history) >= self.history:
-                anchor, history = None, []
+            if pos % cache.page == 0 or len(history) >= self.history or not batched:
+                anchor, history, batched = None, [], False
             if not width:
                 if anchor is not None:
                     history.append(token)
+                self.fed.append(token)
                 token = self._plain(token)
                 continue
             states = self._states()
@@ -207,11 +211,14 @@ class Speculator:
             self.t_draft = self._ema(self.t_draft, spent/attempts)
             if not drafts:
                 history.append(token)
+                self.fed.append(token)
                 token = self._plain(token)
                 continue
 
             tick = time.perf_counter()
             accepted, following, guarded = self._verify(pos, states, token, drafts, anchor, history)
+            self.fed += [token, *drafts[:accepted]]
+            batched = not guarded
             if guarded:
                 anchor, history = None, []
             else:
@@ -232,3 +239,66 @@ class Speculator:
 
     def generate(self, logits, limit, stops=()):
         return list(self.iter_tokens(logits, limit, stops))
+
+
+class Repeats:
+    """Where the last few tokens appeared before, and what followed them.
+    References: prompt lookup decoding (github.com/apoorvumang/
+    prompt-lookup-decoding) and llama.cpp's ngram-simple."""
+
+    def __init__(self, text, ngram=3):
+        self.text, self.ngram = list(text), ngram
+        self.prompt = len(self.text)
+        self.seen, self.indexed = {}, 0
+
+    def find(self, fed, token):
+        """fed: every token generated after the prompt and before `token`.
+        Returns (start of the continuation or None, length of the match)."""
+        n, text = self.ngram, self.text
+        text += fed[len(text) - self.prompt:]
+        if len(text) < n:
+            return None, 0
+        for i in range(self.indexed, len(text) - n):
+            self.seen[tuple(text[i:i+n])] = i + n
+        self.indexed = max(self.indexed, len(text) - n)
+        tail = text[-32:] + [token]
+        at = self.seen.get(tuple(tail[-n:]))
+        if at is None:
+            return None, 0
+        size = n
+        while size < 16 and size < at and size < len(tail) and text[at-size-1] == tail[-size-1]:
+            size += 1
+        return at, size
+
+
+class LookupSpeculator(Speculator):
+    """Drafts copied from the text already in the session. No second model
+    and no draft passes; the full verification above decides every token.
+    Agents rewrite files and quote documents they have just read."""
+    selective = False
+
+    def __init__(self, session, text, width=15, ngram=3, **options):
+        super().__init__(session, width=width, **options)
+        self.repeats = Repeats(text, ngram)
+        # Acceptance of short and long matches differs: one estimate each.
+        self.rates, self.kind = [0.5, 0.8], 0
+
+    @property
+    def rate(self):
+        return self.rates[self.kind] if hasattr(self, "rates") else 0.8
+
+    @rate.setter
+    def rate(self, value):
+        if hasattr(self, "rates"):
+            self.rates[self.kind] = value
+
+    def _choose(self, room):
+        return room   # decided in _draft, once there is something to propose
+
+    def _draft(self, token, width, stops):
+        at, size = self.repeats.find(self.fed, token)
+        if at is None:
+            return []
+        self.kind = int(size >= 8)
+        drafts = self.repeats.text[at:at+super()._choose(width)]
+        return drafts[:next((i for i, t in enumerate(drafts) if t in stops), len(drafts))]

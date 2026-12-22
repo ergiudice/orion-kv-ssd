@@ -166,9 +166,13 @@ class Engine:
     MLX binds lazy work to the thread that created it, so every MLX call
     runs on one worker thread; HTTP threads only exchange token ids."""
 
-    def __init__(self, build, tok, context, name, stop=(), slots=2, prefixes=None):
+    def __init__(self, build, tok, context, name, stop=(), slots=2, prefixes=None,
+                 drafts=True, converse=Conversation, stream=Stream):
         """prefixes: dict(directory=, model=, minimum=) to keep the system
-        prompt of agents on disk (ssd_kv.persistence), or None."""
+        prompt of agents on disk (ssd_kv.persistence), or None.
+        drafts: greedy answers propose text already in the conversation and
+        verify it (Conversation.generate); same tokens, fewer passes."""
+        self.drafts, self.converse, self.stream = drafts, converse, stream
         self.build, self.tok, self.context, self.name = build, tok, context, name
         self.prefixes = prefixes
         self.prefix_status = None
@@ -179,8 +183,9 @@ class Engine:
         self.worker.submit(self._open).result()
         # The window is a ceiling: free SSD space may allow less.
         c = self.session.cache
-        pages = c.store.limit // (c.store.layers * c.store.record_bytes)
-        self.context = min(context, (c.slots + pages) * c.page)
+        if c is not None:
+            pages = c.store.limit // (c.store.layers * c.store.record_bytes)
+            self.context = min(context, (c.slots + pages) * c.page)
 
     @property
     def conv(self):
@@ -202,7 +207,7 @@ class Engine:
             slot["session"].close()
             self.slots.remove(slot)
         session = self.build()
-        slot = dict(session=session, conv=Conversation(session), used=self.clock)
+        slot = dict(session=session, conv=self.converse(session), used=self.clock)
         self.slots.insert(0, slot)
         return slot
 
@@ -243,6 +248,8 @@ class Engine:
                 best = self._open()
             else:
                 best = min(self.slots, key=lambda sl: sl["used"])
+                if best["conv"].match(ids) < 0:
+                    best = self._open(best)  # it starts from another system prompt
         self.slots.remove(best)
         self.slots.insert(0, best)
         self.clock += 1
@@ -257,6 +264,8 @@ class Engine:
         if tools and not getattr(self.tok, "has_tool_calling", False):
             raise RequestError("Questo modello non supporta le chiamate di strumenti")
         kwargs = dict(body.get("chat_template_kwargs") or {})
+        if body.get("reasoning_effort"):
+            kwargs.setdefault("reasoning_effort", body["reasoning_effort"])
         if body.get("model") == self.name + "-nothink":
             kwargs["enable_thinking"] = False
         try:
@@ -348,9 +357,20 @@ class Engine:
                 self.cached = conv.reused - before
                 if self.prefix_status not in (None, "hit"):
                     self.cached -= cut  # computed now, only saved for the next time
+                if sampler is None:
+                    answer = conv.generate(max_tokens, self.stop, drafts=self.drafts)
+                    count = 0
+                    try:
+                        for token in answer:
+                            count += 1
+                            out.put(("token", token))
+                            if cancel.is_set():
+                                return out.put(("end", "stop"))
+                    finally:
+                        answer.close()  # record what the session holds
+                    return out.put(("end", "length" if count == max_tokens else "stop"))
                 for i in range(max_tokens):
-                    token = int(mx.argmax(y).item()) if sampler is None else int(
-                        sampler((y - mx.logsumexp(y))[None]).item())
+                    token = int(sampler((y - mx.logsumexp(y))[None]).item())
                     if token in self.stop:
                         return out.put(("end", "stop"))
                     out.put(("token", token))
@@ -518,7 +538,7 @@ def make_handler(engine, api_key=None, stats=False):
             stream = bool(body.get("stream"))
             usage_in_stream = bool((body.get("stream_options") or {}).get("include_usage"))
             rid, created = f"chatcmpl-{uuid.uuid4().hex}", int(time.time())
-            parser = Stream(engine.tok, reasoning=engine.reasoning_open(ids))
+            parser = engine.stream(engine.tok, reasoning=engine.reasoning_open(ids))
             self.result.update(prompt=len(ids), tools=len(tools or []))
             tokens = engine.generate(ids, int(limit), body, mark, cut, ping=PING)
             content, reasoning, blocks, count = "", "", [], 0
@@ -616,6 +636,9 @@ def make_handler(engine, api_key=None, stats=False):
 
 
 def load(args):
+    if args.model == "glimmer":
+        from .glimmer_chat import load as load_glimmer
+        return load_glimmer(args.context or 32768, slots=args.slots)
     from mlx_lm.utils import load_tokenizer
     if args.model == "qwen4":
         from .qwen4_run import Qwen4, find_local
@@ -635,7 +658,7 @@ def load(args):
             live.append(m)
             return m
         return Engine(build, tok, args.context or 1 << 20, "orion-qwen4", stop=(248044, 248046),
-                      slots=args.slots, prefixes=prefixes)
+                      slots=args.slots, prefixes=prefixes, drafts=False)
     from .adapter import Session
     from .model import load_local
     model, tok = load_local(Path(".models") / args.model)
@@ -649,12 +672,12 @@ def load(args):
                                           model=Path(".models") / args.model,
                                           minimum=args.prefix_min)
     return Engine(build, tok, context, f"orion-{args.model}", slots=args.slots,
-                  prefixes=prefixes)
+                  prefixes=prefixes, drafts=args.drafts and args.model != "qwen3moe")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--model", choices=("smol", "llama8", "defiant", "qwen3moe", "qwen4"),
+    parser.add_argument("--model", choices=("smol", "llama8", "defiant", "qwen3moe", "qwen4", "glimmer"),
                         default="defiant")
     parser.add_argument("--context", type=int,
                         help="token massimi per conversazione (predefinito: cresce fino alla "
@@ -676,6 +699,8 @@ def main():
                         help="non salvare i prompt di sistema su disco")
     parser.add_argument("--prefix-min", type=int, default=1024,
                         help="token minimi del prompt di sistema da salvare")
+    parser.add_argument("--no-drafts", dest="drafts", action="store_false",
+                        help="non proporre testo già presente nella conversazione")
     parser.add_argument("--with-parent", action="store_true",
                         help="chiudi il server quando termina il processo che lo ha avviato")
     parser.add_argument("--stats", action="store_true",

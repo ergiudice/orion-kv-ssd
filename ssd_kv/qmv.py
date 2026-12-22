@@ -139,7 +139,7 @@ def qmm(x, packed, kind, height, width):
     """Rows of x (count, width) against one packed matrix; row n is bit-identical to qmv(x[n])."""
     size = {'Q4_K': 144, 'Q6_K': 210}[kind]
     count = x.shape[0]
-    if (x.ndim != 2 or x.shape[1] != width or not 1 <= count <= 16 or width % 256 or
+    if (x.ndim != 2 or x.shape[1] != width or not 1 <= count <= 32 or width % 256 or
             x.dtype != mx.float16 or packed.dtype != mx.uint8 or
             packed.size != height*(width//256)*size):
         raise ValueError("Dimensioni non valide per il prodotto GGUF")

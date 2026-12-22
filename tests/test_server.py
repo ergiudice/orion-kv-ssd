@@ -250,19 +250,21 @@ def test_failure_while_streaming_is_an_event_and_the_server_recovers(server, mon
     url, engine = server
     body = dict(messages=[dict(role="user", content="hi")], max_tokens=8, stream=True)
     good = call(url, "/v1/chat/completions", body)
-    step, count = Conversation.step, []
+    step, count = Session.step, []
 
-    def broken(self, token):
-        count.append(token)
-        if len(count) == 3:
-            raise RuntimeError("private detail")
-        return step(self, token)
-    monkeypatch.setattr(Conversation, "step", broken)
+    def broken(self, ids, **kw):
+        if kw.get("decode") or kw.get("pipelined"):
+            count.append(ids)
+            if len(count) == 2:
+                raise RuntimeError("private detail")
+        return step(self, ids, **kw)
+    monkeypatch.setattr(Session, "step", broken)
     raw = call(url, "/v1/chat/completions", body)
     assert "HTTP/1" not in raw and "private detail" not in raw
     last = [json.loads(e[6:]) for e in raw.strip().split("\n\n") if e != "data: [DONE]"][-1]
     assert last["error"]["code"] == "server_error"
-    monkeypatch.setattr(Conversation, "step", step)
+    assert len(count) == 2
+    monkeypatch.setattr(Session, "step", step)
     text = lambda raw: "".join(json.loads(e[6:])["choices"][0]["delta"].get("content", "")
                                for e in raw.strip().split("\n\n") if e != "data: [DONE]")
     assert text(call(url, "/v1/chat/completions", body)) == text(good)
@@ -286,8 +288,8 @@ def test_long_prompt_pings_and_a_closed_client_frees_the_server(server, monkeypa
                   b"Content-Length: %d\r\n\r\n" % len(data) + data)
         s.recv(64)
     steps = []
-    step = Conversation.step
-    monkeypatch.setattr(Conversation, "step", lambda self, t: (steps.append(t), step(self, t))[1])
+    step = Session.step
+    monkeypatch.setattr(Session, "step", lambda self, ids, **kw: (steps.append(ids), step(self, ids, **kw))[1])
     again = json.loads(call(url, "/v1/chat/completions", dict(
         messages=[dict(role="user", content="hello")], max_tokens=2)))
     assert again["usage"]["completion_tokens"] <= 2
@@ -318,5 +320,35 @@ def test_automatic_context_matches_fixed_and_follows_the_disk(tmp_path):
     e = Engine(tight, CharTokenizer(), window, "orion-test")
     try:
         assert e.context == min(window, (e.session.cache.slots + 2) * 32)
+    finally:
+        e.close()
+
+
+def test_unrelated_request_replaces_a_conversation_that_starts_from_a_saved_prompt(tmp_path):
+    """Two agents fill both conversations; a title request must still work."""
+    model = small()
+    weights = tmp_path / "model.bin"
+    weights.write_bytes(b"x")
+    build = lambda: Session(model, context_limit=512, page_tokens=32, ram_bytes="auto",
+                            disk_bytes="auto", workspace_bytes="auto", lookahead=True,
+                            reuse_bytes="auto", directory=tmp_path)
+    e = Engine(build, CharTokenizer(), 512, "orion-test",
+               prefixes=dict(directory=tmp_path / "prefixes", model=weights, minimum=40))
+
+    def ask(*messages):
+        body = dict(messages=[dict(role=r, content=c) for r, c in messages])
+        ids, _, mark, cut = e.render(body)
+        out = list(e.generate(ids, 6, body, mark, cut))
+        return out, len(ids), cut
+    try:
+        one = ("system", "first agent with its tools " * 3)
+        _, _, cut = ask(one, ("user", "go"))
+        ask(("system", "second agent, other tools " * 3), ("user", "go"))
+        title, _, none = ask(("user", "title"))
+        assert none is None and len(e.slots) == 2
+        assert ask(("user", "title"))[0] == title
+        # The first agent comes back, for example after compacting its history.
+        _, _, again = ask(one, ("user", "summary of the work so far"))
+        assert again == cut and (e.cached >= cut or e.prefix_status == "hit")
     finally:
         e.close()

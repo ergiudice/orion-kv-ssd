@@ -16,6 +16,11 @@ if [[ -f .models/qwen-tokenizer/tokenizer.json ]] &&
 fi
 [[ -f .models/llama8/config.json ]] && aggiungi llama8 "Llama 3.1 8B, solo chat"
 [[ -f .models/qwen3moe/config.json ]] && aggiungi qwen3moe "Qwen3 30B MoE"
+if [[ -f .models/glimmer-tokenizer/tokenizer.json ]] &&
+   .venv/bin/python -c "from ssd_kv.glimmer_chat import find_local; find_local()" 2>/dev/null; then
+    aggiungi glimmer "Muse-Glimmer 1.5 30B, più grande della RAM, molto lento"
+fi
+[[ -f .models/smol/model.safetensors ]] && aggiungi smol "SmolLM2 135M, solo per provare l'installazione (risponde in inglese)"
 (( $#names )) || fine "Nessun modello trovato in .models. Consulta il README."
 for i in {1..$#names}; do echo "$i  $labels[$i]"; done
 read -r "n?Modello [1] > "
@@ -25,7 +30,8 @@ model=$names[$n]
 
 echo
 echo "1  Chat qui nel Terminale"
-if [[ "$model" != llama8 ]]; then
+agenti=0; [[ "$model" == (defiant|qwen4|qwen3moe) ]] && agenti=1
+if (( agenti )); then
     (( $+commands[opencode] )) || path+=("$HOME/.opencode/bin")
     (( $+commands[opencode] )) && echo "2  OpenCode su una cartella"
 fi
@@ -37,11 +43,12 @@ case "${modo:-1}" in
     echo
     echo "Scrivi una domanda per riga, 'esci' per chiudere. Orion ricorda la conversazione."
     export TRANSFORMERS_VERBOSITY=error
-    .venv/bin/python -m ssd_kv.document --model "$model" --tokens 2048 ||
+    if [[ "$model" == glimmer ]]; then chat=(ssd_kv.glimmer_chat); else chat=(ssd_kv.document --model "$model"); fi
+    .venv/bin/python -m $chat --tokens 2048 ||
         fine "Orion si è chiuso."
     exit ;;
 2)
-    [[ "$model" != llama8 ]] && (( $+commands[opencode] )) || fine "OpenCode non è disponibile con questa scelta."
+    (( agenti && $+commands[opencode] )) || fine "OpenCode non è disponibile con questa scelta."
     read -r "dir?Cartella del progetto (trascinala qui) > "
     dir=${(Q)dir%% #}
     [[ -d "$dir" ]] || fine "Cartella non trovata: $dir" ;;
@@ -67,7 +74,7 @@ until curl -sf "http://127.0.0.1:$port/health" >/dev/null; do
     sleep .5
 done
 if [[ "$modo" == 2 ]]; then
-    export ORION_PORT=$port ORION_MODEL="orion-$model" OPENCODE_CONFIG="$root/scripts/opencode.json"
+    export ORION_ROOT=$root ORION_PORT=$port ORION_MODEL="orion-$model" OPENCODE_CONFIG="$root/scripts/opencode.json"
     cd "$dir" && opencode --standalone
 else
     echo

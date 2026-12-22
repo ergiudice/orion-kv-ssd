@@ -35,6 +35,21 @@ Gli agenti rimandano tutta la conversazione a ogni richiesta. Il server tiene ap
 
 I template riscrivono l'apertura della risposta, per esempio `<think>`, quando la risposta diventa storia. Per questo il server salva un punto di ripresa anche alla fine dei messaggi, prima dell'apertura. `usage.prompt_tokens_details.cached_tokens` riporta i token riusati.
 
+## Testo già presente
+
+Con temperatura 0, quando le ultime parole generate compaiono già nella conversazione, Orion propone ciò che le seguiva e lo verifica in un solo passaggio (`Conversation.generate`, `LookupSpeculator`). I token restano quelli della generazione normale. Attivo con Defiant, Llama 8B e SmolLM2, e con Muse-Glimmer insieme a DFlash. `--no-drafts` lo spegne. Non è attivo con Qwen3 30B, non misurato, e con Qwen4, che non verifica ancora più token insieme.
+
+| Prova del 22 dicembre 2026, M4 24 GiB | Normale | Con proposte | Token identici |
+|---|---:|---:|---|
+| Defiant, riscrivere un file, 963 token di prompt | 10,3 tok/s | 82,8 | 200/200 |
+| Defiant, riscrivere un file, 30.963 token di prompt | 4,6 | 33,5 | 150/150 |
+| Llama 8B, riscrivere un file | 18,1 | 122,3 | 200/200 |
+| Llama 8B, citare un documento | 13,4 | 51,8 | 200/200 |
+| Defiant, racconto nuovo, circa 20.000 token | 7,4 | 7,7 | 60/60 |
+| Defiant, 12 richieste reali di OpenCode rieseguite | 8,4 | 10,4 | 12/12 richieste |
+
+I primi casi sono favorevoli per costruzione. Il guadagno atteso con un agente è quello dell'ultima riga. Dati in `results/lookup-22dec/` e `results/agente-22dec/`.
+
 ## Prompt di sistema su disco
 
 Il prompt di sistema di un agente, con la descrizione degli strumenti, è uguale in ogni sessione: per OpenCode circa 9.300 token. Il server lo salva su disco la prima volta e alle sessioni successive lo rilegge, anche dopo un riavvio, invece di ricalcolarlo. Usa le stesse istantanee dei documenti salvati (`ssd_kv/persistence.py`).
@@ -139,7 +154,10 @@ Defiant 9B con OpenCode 2.2, M4 24 GiB, 10,8 GB di swap già in uso alla fine de
 - **Sessione lunga:** correzione di un programma, test eseguito, cinque documenti letti, contesto fino a 54.354 token. Un documento in 75–143 s, salvo l'ultimo (371 s, compreso il riassunto di OpenCode). Dopo il riassunto la sessione è proseguita da circa 11.000 token.
 - **Contesto pieno** (`--context 16000`, limite più alto dichiarato a OpenCode): due errori `context_length_exceeded`, due riassunti automatici, tutte le richieste completate.
 - **Client chiuso durante la lettura:** il server ha risposto correttamente alla richiesta successiva.
-- **Dato perso:** «Ricorda: il codice del progetto è K7431» non compare in nessuno dei riassunti scritti da Defiant, che riportano «Requirements: (none)».
+- **Richieste insieme, server ucciso, memoria occupata** (`results/affidabilita-22dec/stress.py`): quattro richieste simultanee corrette, stessa risposta dopo `kill -9` e riavvio, stesso testo con altri 4 GiB occupati da un programma attivo.
+- **Compito di programmazione** in tre passaggi con OpenCode, sei controlli nascosti all'agente: 6/6 con Defiant (circa 8–13 minuti) e con Qwen4 (circa 19).
+- **Dato perso:** «Ricorda: il codice del progetto è K7431» non compare in nessuno dei riassunti scritti da Defiant, che riportano «Requirements: (none)». Con le istruzioni di [scripts/opencode-orion.md](../scripts/opencode-orion.md), ora incluse nell'avvio, codice e data sono stati copiati parola per parola in 2 prove su 2.
+- **Elenco strumenti che cambia:** se i server MCP si collegano dopo il primo messaggio, OpenCode aggiorna le istruzioni iniziali al primo riassunto e Orion le rilegge una volta, circa un minuto con Defiant. Poi entrambe le versioni arrivano dal disco.
 
 ## Limiti
 

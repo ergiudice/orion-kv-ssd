@@ -12,11 +12,11 @@ Qwen4 supports optional `--packed-reuse` for mixed KV pages outside the full GPU
 
 Qwen4's experimental `--global-experts` pools expert memory across layers at a positive `--memory-gib` target. In `ssd_kv.document --model qwen4 --head-index`, type `/recall Where is the car?` to search earlier user messages. The index stores unencrypted compressed keys in temporary files and returns up to three candidate previews. It can suggest unrelated messages and never inserts them into the prompt. See the [128K tests at 8 and 12 GiB](docs/qwen4-cache-globale.md).
 
-**Muse-Glimmer 1.5 30B** (Q4_K_M GGUF) answers a single question while reading from the SSD the weights that do not fit in RAM. DFlash drafts are verified and the tokens are those of the normal decode, at about 1.3 s per token. It is not connected to the chat or the server yet. [Usage, measurements and limits](docs/glimmer.md).
+**Muse-Glimmer 1.5 30B** (Q4_K_M GGUF) answers in the terminal chat and through the server while reading from the SSD the weights that do not fit in RAM. DFlash drafts are verified and the tokens are those of the normal decode, at about 1 s per token. [Usage, measurements and limits](docs/glimmer.md).
 
 ## Start
 
-On a configured Mac open [Avvia Orion.command](Avvia%20Orion.command) (menus in Italian): pick a model, then a terminal chat, OpenCode on a folder, or the server for other apps. Conversations grow up to the model's window or the free SSD space.
+On a configured Mac open [Avvia Orion.command](Avvia%20Orion.command) (menus in Italian): pick a model, then a terminal chat, OpenCode on a folder, or the server for other apps. [Short guide, in Italian](docs/guida.md). Conversations grow up to the model's window or the free SSD space.
 
 ## Ask several questions about one document
 

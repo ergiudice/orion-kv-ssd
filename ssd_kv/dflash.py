@@ -225,23 +225,58 @@ class Draft:
         return tokens, parents
 
 
-def generate(target, draft, prompt, max_tokens, stops=(), on_token=None, branches=((0, 3), (1, 2))):
-    """Greedy text of `target` for `prompt`, drafted in blocks and verified.
-    Identical token for token to target.forward one token at a time."""
-    target.reset()
-    draft.reset()
-    logits = target.forward(prompt)
-    rows = target.features.shape[0]
-    draft.inject(target.features, len(prompt) - rows)
+def merge(anchor, copied, tokens, parents, rows=32):
+    """One tree from a copied continuation and the draft's tree, sharing equal
+    prefixes; the copied text comes first, then what still fits."""
+    out, ups, index = [anchor], [-1], {}
+
+    def put(up, token):
+        if (up, token) not in index:
+            if len(out) == rows:
+                return None
+            index[up, token] = len(out)
+            out.append(token), ups.append(up)
+        return index[up, token]
+    row = 0
+    for t in copied:
+        row = put(row, t)
+        if row is None:
+            break
+    place = {0: 0}
+    for r in range(1, len(tokens)):
+        up = place.get(parents[r])
+        place[r] = None if up is None else put(up, tokens[r])
+    return out, ups
+
+
+def iter_tokens(target, draft, logits, limit, stops=(), branches=((0, 3), (1, 2)), fed=None,
+                text=()):
+    """Greedy tokens after the state `logits` come from, drafted in blocks and
+    verified: identical to target.forward one token at a time. Stops before a
+    token of `stops`. `fed` collects the tokens the model holds, which can be
+    more than those taken when the caller leaves early. `text`, the tokens
+    before the answer, lets passages already written be proposed again."""
+    from .speculative import Repeats
+    fed = [] if fed is None else fed
     token = int(mx.argmax(logits))
-    out = [token]
-    if on_token:
-        on_token(token)
-    st = draft.stats
-    while len(out) < max_tokens and token not in stops:
+    left, st, repeats = limit, draft.stats, Repeats(text)
+    while left > 0 and token not in stops:
+        yield token
+        left -= 1
+        if left == 0:
+            return
         start = target.position
         t0 = time.perf_counter()
-        tokens, parents = draft.propose(token, start, max_tokens - len(out), branches)
+        at, size = repeats.find(fed, token)
+        # A long repeat fills the pass by itself; a short one is a hint.
+        copied = [] if at is None else repeats.text[at:at + min(31 if size >= 8 else 5, left)]
+        if len(copied) >= 15:
+            tokens, parents = merge(token, copied, [], [])
+        else:
+            tokens, parents = draft.propose(token, start, left, branches)
+            if copied:
+                tokens, parents = merge(token, copied, tokens, parents)
+        st["copied"] = st.get("copied", 0) + len(copied)
         t1 = time.perf_counter()
         logits = target.verify(tokens, parents)
         best = np.array(mx.argmax(logits, axis=1)).tolist()
@@ -259,19 +294,40 @@ def generate(target, draft, prompt, max_tokens, stops=(), on_token=None, branche
             path.append(row)
         target.commit(path)
         draft.inject(mx.take(target.features, mx.array(path), axis=0), start)
+        fed += [tokens[r] for r in path]
         t2 = time.perf_counter()
         st["cycles"] += 1
         st["drafted"] += len(tokens) - 1
         st["accepted"] += len(path) - 1
         st["draft_s"] += t1 - t0
         st["verify_s"] += t2 - t1
-        for t in new:
-            out.append(t)
-            if on_token:
-                on_token(t)
-            if t in stops or len(out) >= max_tokens:
-                break
-        token = out[-1]
+        for t in new[:-1]:
+            yield t
+            left -= 1
+            if left == 0:
+                return
+        token = new[-1]
+
+
+def generate(target, draft, prompt, max_tokens, stops=(), on_token=None, branches=((0, 3), (1, 2))):
+    """The answer to `prompt` from an empty state, stop token included."""
+    target.reset()
+    draft.reset()
+    logits = target.forward(prompt)
+    draft.inject(target.features, len(prompt) - target.features.shape[0])
+    out = []
+    last = [None]
+
+    class Stops(tuple):
+        def __contains__(self, t):   # remember the stop token that ended the text
+            last[0] = t if tuple.__contains__(self, t) else None
+            return last[0] is not None
+    for t in iter_tokens(target, draft, logits, max_tokens, Stops(stops), branches, text=prompt):
+        out.append(t)
+        if on_token:
+            on_token(t)
+    if last[0] is not None and len(out) < max_tokens:
+        out.append(last[0])
     return out
 
 

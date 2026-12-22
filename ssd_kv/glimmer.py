@@ -28,6 +28,7 @@ from .gguf_weights import Weights
 
 POST_EPS = 1e-8
 TILE = 512
+ROWS = 32   # tokens verified by one read of the weights
 
 
 class Glimmer:
@@ -169,18 +170,24 @@ class Glimmer:
             self._stop_stream()
             if order:
                 self._start_stream(order)
-        for i in range(self.layers):
-            if i in self._resident:
-                if f"blk.{i}.attn_q" not in self.packed:
-                    for part, entry in self._entries(i).items():
-                        self.packed[f"blk.{i}.{part}"] = entry
-                        self.packed_bytes += entry[0].nbytes
-                yield {part: self.packed[f"blk.{i}.{part}"] for part in self.PARTS}
-            else:
-                got, entries = self.stream["queue"].get()
-                if got != i:
-                    raise RuntimeError("Lettura dei pesi fuori ordine")
-                yield entries
+        complete = False
+        try:
+            for i in range(self.layers):
+                complete = i == self.layers - 1
+                if i in self._resident:
+                    if f"blk.{i}.attn_q" not in self.packed:
+                        for part, entry in self._entries(i).items():
+                            self.packed[f"blk.{i}.{part}"] = entry
+                            self.packed_bytes += entry[0].nbytes
+                    yield {part: self.packed[f"blk.{i}.{part}"] for part in self.PARTS}
+                else:
+                    got, entries = self.stream["queue"].get()
+                    if got != i:
+                        raise RuntimeError("Lettura dei pesi fuori ordine")
+                    yield entries
+        finally:
+            if not complete:   # a failed pass leaves the reader out of step
+                self._stop_stream()
 
     def _shrink(self):
         """Under kernel memory pressure give back resident layers, last first."""
@@ -348,8 +355,8 @@ class Glimmer:
         Nothing is committed: call commit(rows) with the kept path."""
         ids = np.asarray(tokens, dtype=np.int64)
         start = self.position
-        if start == 0 or not 1 <= len(ids) <= 16:
-            raise ValueError("verify: da 1 a 16 token dopo il prompt")
+        if start == 0 or not 1 <= len(ids) <= ROWS:
+            raise ValueError(f"verify: da 1 a {ROWS} token dopo il prompt")
         parents = list(range(-1, len(ids) - 1)) if parents is None else list(parents)
         self.paths = []
         for r, up in enumerate(parents):

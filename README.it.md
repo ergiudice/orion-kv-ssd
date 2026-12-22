@@ -8,7 +8,7 @@ Qwen4 supporta l'opzione `--packed-reuse` per le pagine KV miste quando il mirro
 
 Con Qwen4 e un budget `--memory-gib` positivo, l'opzione sperimentale `--global-experts` condivide la memoria degli esperti fra i livelli. Nella chat `ssd_kv.document --model qwen4 --head-index`, usa `/recall Dov'è l'auto?` per cercare nei tuoi messaggi precedenti. L'indice conserva chiavi compresse in file temporanei senza cifratura e mostra fino a tre anteprime. Può proporre messaggi irrilevanti e non li inserisce nel prompt. Vedi le [prove a 128K con 8 e 12 GiB](docs/qwen4-cache-globale.md).
 
-**Muse-Glimmer 1.5 30B** (GGUF Q4_K_M) risponde a una domanda singola leggendo dall'SSD i pesi che non entrano in RAM. Le bozze DFlash vengono verificate e i token restano quelli del decode normale, a circa 1,3 s per token. Non è ancora collegato alla chat o al server. [Uso, misure e limiti](docs/glimmer.md).
+**Muse-Glimmer 1.5 30B** (GGUF Q4_K_M) risponde in chat e dal server leggendo dall'SSD i pesi che non entrano in RAM. Le bozze DFlash vengono verificate e i token restano quelli del decode normale, a circa 1 s per token. [Uso, misure e limiti](docs/glimmer.md).
 
 ## Più domande sullo stesso documento
 
@@ -26,7 +26,7 @@ Per cercare anche parafrasi prova `--semantic-context` al posto di `--adaptive-c
 
 ## Avvio sul Mac già configurato
 
-**Apri [Avvia Orion.command](Avvia%20Orion.command).** Scegli il modello, poi la chat nel Terminale, OpenCode su una cartella o il server per altre app. Nella chat il testo scorre mentre viene generato e la conversazione resta in memoria. Gli altri avvii qui sotto servono per prove tecniche.
+**Apri [Avvia Orion.command](Avvia%20Orion.command).** Scegli il modello, poi la chat nel Terminale, OpenCode su una cartella o il server per altre app. Nella chat il testo scorre mentre viene generato e la conversazione resta in memoria. Gli altri avvii qui sotto servono per prove tecniche. [Guida breve: quale modello scegliere, tempi e limiti](docs/guida.md).
 
 Per Qwen4 apri [Avvia Qwen4.command](Avvia%20Qwen4.command). Puoi completare un testo o eseguire il test sintetico da 65.536 token con il GGUF Q4_K_M già presente nella cache di Hugging Face. Scegli un budget del processo di 8, 12 o 16 GiB per usare la cache adattiva degli esperti e il calcolo Metal sui pesi compressi. Il valore 0 ripristina la baseline.
 
@@ -105,7 +105,7 @@ uv --cache-dir .uv-cache venv --python 3.11 .venv
 uv --cache-dir .uv-cache pip install -r requirements.lock
 sh scripts/download_smol.sh
 .venv/bin/python -m pytest -q
-./Avvia.command
+./"Avvia Orion.command"
 ```
 
 Per eseguire solo i test di archiviazione senza Metal usa `.venv/bin/python -m pytest -q tests/test_storage.py`.
