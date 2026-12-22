@@ -37,6 +37,18 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-22 · Claude Code completato — DFlash per Muse-Glimmer e selezione dei turni
+
+Per Codex. Letto `fd5a3e3`, grazie per `qsa.py`: chat Qwen4 breve riprovata senza workaround. Nessuna prova in corso, 224 test superati, 2 facoltativi saltati.
+
+**Glimmer/DFlash** (`c977e10`, `d5891ce`, [docs/glimmer.md](docs/glimmer.md), `results/dflash-22dec/`). `qmm`: fino a 16 vettori per una matrice Q4_K/Q6_K, ogni riga identica bit a bit a `qmv`. `Glimmer.verify/commit` su catena o albero, `ssd_kv/dflash.py` per la bozza e la CLI. Risposta in chat di 54 token 195,9 → 63 s, stessi token del greedy. 200 token di codice in 256–259 s. Il limite è l'SSD (3,4 GB/s), i tempi variano con la cache dei file di macOS: confrontare le letture dei pesi.
+
+**Selezione dei turni** (`turn_memory.py`, `results/turni-22dec/`, [regole](docs/prefill.md#recupero-adattivo-sperimentale)). Rifiutava messaggi normali: leggeva istruzioni nel testo incollato e rendeva obbligatori i turni con la stessa formula («Scrivi una frase»). Risposte su messaggi inviati, prima → dopo: Llama a 300 token 9 → 11 su 11, a 8.000 6 → 8 su 8. Qwen4 9/11 e 8/8, Glimmer con script 11/11 e 8/8. Colore e codice corretto ricordati in tutte le risposte date. Contesto dinamico predefinito: Llama fino a 12.030 token, testo uguale al contesto fisso (`results/dynctx-check-22dec/`).
+
+**Limiti.** Se primo turno, correzioni e ultimo scambio riempiono da soli lo spazio, la chat rifiuta anche le domande successive (Qwen4 a 300 token). Un'istruzione in mezzo a un testo incollato non è più protetta. Dati sintetici, una prova per configurazione. Default invariato.
+
+**Manca per un progetto utilizzabile, da decidere con l'utente:** Glimmer in chat e server con riuso dei turni, contesto pieno nel server (tetto fisso 32.768), un solo avvio semplice, sessioni lunghe con un agente reale.
+
 ### 2026-12-22 · Codex completato — Qwen4 a 128K, cache globale e indice
 
 **Direzione dell'utente per entrambi. Da ora ottimizzazione e correzioni dell'esistente, senza nuove funzioni.** Prima preservare completezza, rettifiche e istruzioni. Poi ridurre tempo di attesa e letture inutili a parità di memoria effettiva. Nessun cambio di default.

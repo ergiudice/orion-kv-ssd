@@ -80,6 +80,50 @@ def test_stable_prefix_and_change_of_topic(archive):
     assert change.mode == "selected" and 3 in change.turns
 
 
+def test_repeated_request_wording_is_not_required_evidence(archive):
+    archive.add("La bici è verde, codice magazzino 7431", "", [1]*10)
+    for i, subject in enumerate(["mare", "montagna", "pane", "treno"], 2):
+        archive.add(f"Scrivi una frase sul {subject}", "", [i]*10)
+    r = archive.select("Scrivi una frase sulla pioggia", 30)
+    assert 1 in r.turns and 5 in r.turns and r.omitted == 3
+    assert 2 in archive.select("Scrivi un'altra frase sul mare", 30).turns
+    # Questions, and requests fully about known subjects, still refuse to drop sources.
+    for i in range(6, 10):
+        archive.add("Il magazzino riceve merce", "", [i]*10)
+    for ask in ("Quale merce riceve il magazzino?", "Scrivi merce magazzino"):
+        with pytest.raises(BufferError):
+            archive.select(ask, 30)
+
+
+PASTED = " ".join(["Tutti i dati, sempre riletti per intero, senza questo o quello di prima."] * 20)
+
+
+def test_pasted_text_is_not_read_as_instructions(archive):
+    archive.add("Ricorda il codice K77", "", [1]*10)
+    for i in range(2, 6):
+        archive.add(f"Appunti {i}: {PASTED} Rispondi solo: letto.", "letto", [i]*10)
+    r = archive.select(f"Appunti 6: {PASTED} Rispondi solo: letto.", 30)
+    assert 1 in r.turns and 5 in r.turns and r.omitted == 3
+    assert archive.select("Quale codice K77?", 20).turns == [1, 5]
+    assert archive.select(f"Riassumi tutto il testo seguente: {PASTED}", 30).omitted == 3
+    archive.add("La cassaforte Z44 è blu", "", [6]*10)
+    archive.add("altro", "", [7]*10)
+    assert 6 in archive.select(f"Confronta la cassaforte Z44 con: {PASTED}", 30).turns
+    with pytest.raises(BufferError, match="pertinenti"):
+        archive.select(f"Confronta la cassaforte Z44 con: {PASTED}", 20)
+    with pytest.raises(BufferError, match="globale"):
+        archive.select(f"Riassumi tutta la conversazione e confrontala con: {PASTED}", 30)
+
+
+def test_instruction_around_pasted_text_stays_pinned(archive):
+    archive.add("Ciao", "", [1]*10)
+    archive.add(f"D'ora in poi rispondi in rima. {PASTED}", "", [2]*10)
+    archive.add(f"{PASTED} Rispondi sempre in francese", "", [3]*10)
+    for i in range(4, 8):
+        archive.add("discorso estraneo", "", [i]*10)
+    assert archive.select("Parlami dei motori elettrici", 40).turns == [1, 2, 3, 7]
+
+
 def test_cli_short_history_matches_and_default_never_drops(monkeypatch, capsys):
     from ssd_kv import document
     questions = "Il pianeta PX20 è blu.\nParliamo di città.\nQuale pianeta PX20?\n"

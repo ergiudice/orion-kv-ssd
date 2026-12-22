@@ -20,6 +20,25 @@ _ALL = re.compile(r"\b(tutt[aoie]|inter[ao]|riepilog\w*|riassum\w*|cronologia|"
 _REFERENCE = re.compile(r"\b(prima|precedent\w*|quell\w*|ricord\w*|avevam\w*|"
                         r"quest\w*|earlier|previous\w*|remember|those|that)\b", re.I)
 
+# A global request around pasted text is about the text, unless it names the chat.
+_CHAT = re.compile(r"\b(chat|conversazion\w*|cronologia|storico|dett[oi] finora|"
+                   r"conversation|history)\b", re.I)
+_TASK = re.compile(r"\s*(per favore,?\s+|please\s+)?(scriv\w+|cre[ai]\w*|gener\w+|invent\w+|"
+                   r"compon\w+|traduc\w+|parl\w+|raccont\w+|spieg\w+|"
+                   r"write|create|generate|invent|compose|translate|tell|explain)\b", re.I)
+_LONG = 600    # characters: beyond this a message mostly carries pasted text
+_COMMON = 3    # a word found in this many turns no longer identifies one
+
+
+def instruction(text):
+    """The user's own words around pasted text: the opening and closing sentence."""
+    text = text.strip()
+    if len(text) <= _LONG:
+        return text
+    first = re.split(r"[:.?!]\s", text, maxsplit=1)[0][:200]
+    last = re.split(r"(?<=[.?!])\s+", text)[-1][-200:]
+    return first + " . " + last
+
 
 @dataclass
 class Selection:
@@ -55,8 +74,13 @@ class TurnMemory:
         self.directory.cleanup()
 
     def add(self, question, answer, tokens):
-        update = bool(_UPDATE.search(question))
-        pin = self.count == 0 or update or bool(_STANDING.search(question))
+        # pinned: 1 required, 2 only the pasted part looks like an instruction,
+        # so keep it when there is room but never refuse a question for it.
+        own = instruction(question)
+        update = bool(_UPDATE.search(own))
+        pin = int(self.count == 0 or update or bool(_STANDING.search(own)))
+        if not pin and (_UPDATE.search(question) or _STANDING.search(question)):
+            pin = 2
         words = " ".join(terms(question + " " + answer))
         with self.db:
             if update and self.count:
@@ -79,6 +103,29 @@ class TurnMemory:
         scores = [(relevance(query, words.split()), i) for i, words in rows]
         return sorted(scores, reverse=True)
 
+    def _generic(self, question, query, ranked, pasted):
+        """Matches worth keeping when they fit, but no reason to refuse.
+
+        "Scrivi una frase sulla pioggia" matches every earlier "Scrivi una
+        frase…". A question, or a request without any new word, keeps all of
+        its sources; numbers always identify one. Around pasted text only
+        identifiers are required: the closing words may belong to the text."""
+        if pasted:
+            telling = {w for w in query if len(w) > 1 and any(c.isdigit() for c in w)}
+            return self._without(telling, ranked)
+        if not _TASK.match(question) or "?" in question:
+            return set()
+        seen = {w: self.db.execute("SELECT count(*) FROM search WHERE search MATCH ?",
+                                   (f'"{w}"',)).fetchone()[0] for w in query}
+        if all(seen.values()):
+            return set()
+        telling = {w for w, n in seen.items() if n < _COMMON or any(c.isdigit() for c in w)}
+        return self._without(telling, ranked)
+
+    def _without(self, telling, ranked):
+        return {i for _, i in ranked if telling.isdisjoint(
+            self.db.execute("SELECT words FROM search WHERE rowid=?", (i,)).fetchone()[0].split())}
+
     def select(self, question, room, *, active=()):
         """room excludes the document, incoming question and output allowance."""
         if room < 0:
@@ -90,23 +137,28 @@ class TurnMemory:
         compressed = active and len(active) < self.count
         if full and (self.semantic or not compressed and (self.total <= 4096 or self.count <= 3)):
             return self._all()
-        if _ALL.search(question):
+        own = instruction(question)
+        pasted = own != question.strip()
+        if _ALL.search(own) and (not pasted or _CHAT.search(own)):
             if full:
                 return self._all()
             raise BufferError("La richiesta globale richiede più contesto della finestra disponibile")
 
-        query = terms(question)
+        query = terms(own)
         ranked = self._rank(query)
+        generic = self._generic(own, query, ranked, pasted)
+        # "Questo" beside pasted text points at the text.
+        reference = not pasted and _REFERENCE.search(question)
         confident = bool(ranked and ranked[0][0] >= .5)
         if self.semantic:
-            if not query or (_REFERENCE.search(question) and not confident):
+            if not query or (reference and not confident):
                 raise BufferError("Contesto pieno e riferimenti incerti. Specifica l'argomento da recuperare")
         elif not confident:
-            if full and (not compressed or ranked or len(query) < 3 or _REFERENCE.search(question)):
+            if full and (not compressed or ranked or not pasted and len(query) < 3 or reference):
                 return self._all()
             # A self-contained change of topic can continue on the recent
             # tail. Don't guess what an ambiguous reference stands for.
-            if len(query) < 3 or _REFERENCE.search(question):
+            if not pasted and len(query) < 3 or reference:
                 raise BufferError("Contesto pieno e riferimenti incerti. Specifica l'argomento da recuperare")
 
         # Never split an exchange. Always keep the latest exchange and all
@@ -131,7 +183,7 @@ class TurnMemory:
                 chosen.add(i)
                 left -= size
 
-        reserve(i for score, i in ranked if score >= .5)
+        reserve(i for score, i in ranked if score >= .5 and i not in generic)
         stats = {}
         if self.semantic:
             from .semantic import recall
@@ -151,6 +203,15 @@ class TurnMemory:
                        .fetchone()[0] for i in active)
             if size <= min(room, max(4096, room-left)):
                 return Selection(active, self.count - len(active), "reuse", stats)
+
+        # Useful but not required: possible instructions in pasted text, then
+        # looser matches. Leave a quarter of the room for the next turns.
+        useful = [i for i, in self.db.execute("SELECT id FROM turns WHERE pinned=2 ORDER BY id DESC")]
+        for i in useful + [i for score, i in ranked if score >= .5]:
+            size, = self.db.execute("SELECT length(ids)/4 FROM turns WHERE id=?", (i,)).fetchone()
+            if i not in chosen and room - left + size <= room * 3 // 4:
+                chosen.add(i)
+                left -= size
 
         # Leave space for several more turns after a forced rebuild.
         target = max(min(2048, room * 2 // 3), room - left)

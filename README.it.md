@@ -8,6 +8,8 @@ Qwen4 supporta l'opzione `--packed-reuse` per le pagine KV miste quando il mirro
 
 Con Qwen4 e un budget `--memory-gib` positivo, l'opzione sperimentale `--global-experts` condivide la memoria degli esperti fra i livelli. Nella chat `ssd_kv.document --model qwen4 --head-index`, usa `/recall Dov'è l'auto?` per cercare nei tuoi messaggi precedenti. L'indice conserva chiavi compresse in file temporanei senza cifratura e mostra fino a tre anteprime. Può proporre messaggi irrilevanti e non li inserisce nel prompt. Vedi le [prove a 128K con 8 e 12 GiB](docs/qwen4-cache-globale.md).
 
+**Muse-Glimmer 1.5 30B** (GGUF Q4_K_M) risponde a una domanda singola leggendo dall'SSD i pesi che non entrano in RAM. Le bozze DFlash vengono verificate e i token restano quelli del decode normale, a circa 1,3 s per token. Non è ancora collegato alla chat o al server. [Uso, misure e limiti](docs/glimmer.md).
+
 ## Più domande sullo stesso documento
 
 ```sh
