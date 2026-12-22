@@ -47,7 +47,8 @@ def worker(out, cache, budget, mode):
     path = find_local()
     digest = hashlib.sha256(json.dumps(rows).encode()).hexdigest()
     before = psutil.swap_memory().used
-    with Qwen4(path, N+768, memory_gib=budget, reuse=32, packed_reuse=mode == "packed") as m:
+    with Qwen4(path, N+768, memory_gib=budget, reuse=32, packed_reuse=mode != "fp16",
+               global_experts=mode == "global") as m:
         m._claim()
         prefix, status = persistent_prefix(m, ids, cache, path)
         store = m.cache.store
@@ -108,7 +109,8 @@ def worker(out, cache, budget, mode):
                  first_s=ready-start, total_s=done-start, decode_s=done-ready,
                  tps=(len(tokens)-1)/(done-ready), prompt_io=prompt_io, decode_io=decode_io,
                  reuse_peak=m.pipeline.peak, expert_counts=counts, expert_bytes=expert_bytes,
-                 expert_cached=current["cached_bytes"], mlx_peak=mx.get_peak_memory(),
+                 expert_cached=current["cached_bytes"], global_lru=current["global_lru"],
+                 expert_budget=current["capacity_bytes"], mlx_peak=mx.get_peak_memory(),
                  footprint_peak=usage(os.getpid())[1], swap_before=before,
                  swap_after=psutil.swap_memory().used)
 
@@ -117,7 +119,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--cache", required=True, type=Path)
-    parser.add_argument("--worker", choices=("fp16", "packed"))
+    parser.add_argument("--worker", choices=("fp16", "packed", "global"))
+    parser.add_argument("--compare-global", action="store_true",
+                        help="cache per livello o globale, entrambe con KV compressa")
     parser.add_argument("--budget", type=int, choices=(8, 12))
     args = parser.parse_args()
     args.out.mkdir(exist_ok=True, parents=True)
@@ -125,7 +129,8 @@ def main():
         worker(args.out, args.cache, args.budget, args.worker)
         return
     base = None
-    for budget, mode in ((8, "fp16"), (8, "packed"), (12, "packed"), (12, "fp16")):
+    modes = ("packed", "global") if args.compare_global else ("fp16", "packed")
+    for budget, mode in ((8, modes[0]), (8, modes[1]), (12, modes[1]), (12, modes[0])):
         path = args.out / f"{budget}-{mode}.jsonl"
         with path.open("x") as f:
             subprocess.run([sys.executable, __file__, str(args.out), "--cache", str(args.cache),
@@ -137,6 +142,12 @@ def main():
             base = data
         else:
             compare(base, data)
+            import numpy as np
+            for i in range(len(QUESTIONS)):
+                ref = args.out / f"8-{modes[0]}-{i}.npz"
+                with np.load(ref) as a, np.load(path.with_name(f"{path.stem}-{i}.npz")) as b:
+                    if not np.array_equal(a["ids"], b["ids"]):
+                        raise RuntimeError(f"Rotte MoE divergenti per {path.stem}, domanda {i}")
         emit(run=path.name, generated=[len(x["tokens"]) for x in data[1:]])
 
 

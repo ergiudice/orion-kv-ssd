@@ -200,6 +200,19 @@ def test_synthetic_benchmark_uses_exact_input_length():
     assert prompt.endswith(b'Locker ZETA is')
 
 
+def test_short_qsa_prefix_matches_reference_across_metal_buffer_boundary():
+    import mlx.core as mx
+    from ssd_kv.qsa import gathered_attend
+    mx.random.seed(42)
+    q = mx.random.normal((1, 16, 256)).astype(mx.float16)
+    k = mx.random.normal((9, 2, 256)).astype(mx.float16)
+    v = mx.random.normal((9, 2, 256)).astype(mx.float16)
+    for n in range(1, 10):
+        ids = mx.arange(n)[None]
+        np.testing.assert_array_equal(np.asarray(attend(q, k[:n], v[:n], ids)),
+                                      np.asarray(gathered_attend(q, k[:n], v[:n], ids)))
+
+
 def test_indexed_qsa_attention_is_bit_identical_to_gathered_sdpa():
     import mlx.core as mx
     from ssd_kv.qsa import _indexed_attend, gathered_attend, top_tokens

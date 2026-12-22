@@ -39,6 +39,9 @@ def main():
     parser.add_argument("--workspace-mib", type=mib, default="auto",
                         help="auto = dalla RAM libera, SSD solo se non basta")
     parser.add_argument("--memory-gib", type=int, default=8, help="budget Qwen4")
+    parser.add_argument("--global-experts", action="store_true", help="LRU globale Qwen4 sperimentale")
+    parser.add_argument("--head-index", action="store_true",
+                        help="indicizza i messaggi utente Qwen4 per il comando /recall")
     parser.add_argument("--packed-reuse", action="store_true",
                         help="Qwen4, riuso delle pagine miste compresse fuori dal mirror")
     parser.add_argument("--persist", action=argparse.BooleanOptionalAction, default=True,
@@ -46,6 +49,10 @@ def main():
     parser.add_argument("--cache-dir", type=Path, help="directory privata, implica --persist")
     parser.add_argument("--refresh", action="store_true", help="ricalcola la copia persistente")
     args = parser.parse_args()
+    if args.global_experts and (args.model != "qwen4" or not args.memory_gib):
+        parser.error("--global-experts richiede Qwen4 con --memory-gib")
+    if args.head_index and (args.model != "qwen4" or not args.chat):
+        parser.error("--head-index richiede una chat Qwen4")
     if args.packed_reuse and args.model != "qwen4":
         parser.error("--packed-reuse richiede --model qwen4")
     if args.semantic_context:
@@ -93,7 +100,7 @@ def main():
         model_path = find_local()
         limit = None if args.suffix is None else len(prefix) + args.suffix
         session = Qwen4(model_path, limit, memory_gib=args.memory_gib,
-                        packed_reuse=args.packed_reuse)
+                        packed_reuse=args.packed_reuse, global_experts=args.global_experts)
     else:
         model_path = Path(".models") / args.model
         model, tok = load_local(model_path)
@@ -129,6 +136,12 @@ def main():
         return store.stats() if store else {}
 
     with session as s, ExitStack() as cleanup:
+        index = None
+        if args.head_index:
+            from .head_index import HeadIndex, queries
+            index = HeadIndex()
+            cleanup.callback(index.close)
+            previews = []
         archive = None
         if args.adaptive_context:
             from .turn_memory import TurnMemory
@@ -165,6 +178,18 @@ def main():
                 continue
             t = time.perf_counter()
             question = line.strip()
+            if index is not None and question.split()[0] == "/recall":
+                query = question[len("/recall"):].strip()
+                try:
+                    tokens = tok.encode("<|im_start|>" + query, add_special_tokens=False).ids
+                    ranked = index.rank(queries(s, tokens)) if previews else []
+                    print(json.dumps(dict(candidates=[dict(turn=i, score=p, preview=previews[i-1])
+                                                       for i, p in ranked[:3]],
+                                          indexed=len(previews), index_bytes=index.nbytes,
+                                          index_error=index.error), ensure_ascii=False), flush=True)
+                except (ValueError, OSError) as exc:
+                    print(f"Ricerca non disponibile: {exc}", file=sys.stderr)
+                continue
             more = archive.count if archive else len(history) > len(prefix)
             suffix = encode((between if more else joint) + question)
             decision = {}
@@ -191,7 +216,20 @@ def main():
                 if len(ids) + args.tokens > len(prefix) + args.suffix:
                     print("Conversazione piena: limite di contesto o SSD raggiunto", file=sys.stderr)
                     continue
-                y = conv.prompt(ids)
+                if index is not None and index.error is None:
+                    # Preserve the chat tokenizer's exact boundaries.
+                    sep = between if more else joint
+                    start = len(history) + len(tok.encode(sep, add_special_tokens=False).ids)
+                    end = len(ids) - len(encode(""))
+                    with index.capture(s, start, end):
+                        y = conv.prompt(ids)
+                    if index.error is None:
+                        previews.append(question[:200])
+                    else:
+                        print(f"Indicizzazione sospesa: {index.error}", file=sys.stderr)
+                    decision.update(index_bytes=index.nbytes, indexed=len(previews))
+                else:
+                    y = conv.prompt(ids)
             else:
                 y = doc.start(prefix+suffix)
             out = []

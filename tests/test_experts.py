@@ -45,7 +45,7 @@ def test_mixed_mirror_matches_verified_records_and_spills():
             np.testing.assert_array_equal(np.stack([np.asarray(x) for x in got]),expected[:,ids])
 
 
-def _bank(monkeypatch, predictive):
+def _bank(monkeypatch, predictive, global_lru=False):
     from collections import Counter
     from types import SimpleNamespace
     from ssd_kv import experts
@@ -59,7 +59,7 @@ def _bank(monkeypatch, predictive):
     weights = SimpleNamespace(tensors=tensors, bytes=Counter(), calls=Counter())
     monkeypatch.setattr(experts, 'footprint', lambda: 3 << 30)
     monkeypatch.setattr(experts.psutil, 'virtual_memory', lambda: SimpleNamespace(available=9<<30))
-    bank = experts.ExpertCache(weights, 8, predictive=predictive)
+    bank = experts.ExpertCache(weights, 8, predictive=predictive, global_lru=global_lru)
     # Represent a whole expert by three one-byte markers in cache policy tests.
     bank._read_part = lambda spec, e: bytes([e if 'gate' in spec[0] else
                                                255-e if 'down' in spec[0] else 0])
@@ -67,8 +67,9 @@ def _bank(monkeypatch, predictive):
 
 
 @pytest.mark.parametrize('predictive', [True, False])
-def test_prediction_never_changes_router_order(monkeypatch, predictive):
-    bank = _bank(monkeypatch, predictive)
+@pytest.mark.parametrize('global_lru', [True, False])
+def test_prediction_never_changes_router_order(monkeypatch, predictive, global_lru):
+    bank = _bank(monkeypatch, predictive, global_lru)
     try:
         # Only the second occurrence of 7 matches the preceding token, 3.
         history = np.array([np.arange(100,108)]*3 + [np.arange(8), np.arange(100,108)])
@@ -94,10 +95,11 @@ def test_prediction_never_changes_router_order(monkeypatch, predictive):
         bank.close()
 
 
-def test_expert_cache_shrink_then_read_through(monkeypatch):
+@pytest.mark.parametrize('global_lru', [True, False])
+def test_expert_cache_shrink_then_read_through(monkeypatch, global_lru):
     from ssd_kv import experts
 
-    bank = _bank(monkeypatch, False)
+    bank = _bank(monkeypatch, False, global_lru)
     try:
         bank.active(0, range(8))
         assert bank.held == 8*bank.sizes[0]
@@ -111,6 +113,29 @@ def test_expert_cache_shrink_then_read_through(monkeypatch):
         monkeypatch.setattr(experts, 'footprint', lambda: 4 << 30)
         bank.resize()
         assert bank.capacity[0] > 8
+    finally:
+        bank.close()
+
+
+def test_global_lru_moves_bytes_across_layers(monkeypatch):
+    bank = _bank(monkeypatch, False, True)
+    try:
+        bank.sizes[:3] = [3, 5, 10]
+        bank.limit = 9
+        bank.capacity[0] = 1
+        parts = [b'a', b'b', b'c']
+        bank.insert(0, 7, parts)
+        bank.insert(1, 7, parts)
+        bank.insert(0, 7, parts)
+        bank.insert(0, 8, parts)
+        bank.insert(0, 9, parts)
+        assert list(bank.order) == [(0, 7), (0, 8), (0, 9)]
+        assert bank.held == 9 and not bank.rows[1]
+        assert bank.insert(2, 7, parts) is None
+        assert bank.held == 9
+        bank.insert(1, 7, parts)
+        assert list(bank.order) == [(0, 9), (1, 7)]
+        assert bank.held == 8 and bank.stats["evictions"] == 3
     finally:
         bank.close()
 

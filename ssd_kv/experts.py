@@ -26,7 +26,7 @@ def footprint():
 
 
 class ExpertCache:
-    def __init__(self, weights, memory_gib, *, predictive=True):
+    def __init__(self, weights, memory_gib, *, predictive=True, global_lru=False):
         if not 8 <= memory_gib <= 64:
             raise ValueError("Il budget Qwen4 deve essere fra 8 e 64 GiB")
         self.target = int(memory_gib*GiB)
@@ -50,6 +50,9 @@ class ExpertCache:
         self.history = [None]*self.layers
         self.frequencies = [Counter() for _ in self.layout]
         self.capacity = [0]*self.layers
+        # Only the ordering is shared across layers. The tensors stay in rows.
+        self.order = OrderedDict() if global_lru else None
+        self.limit = 0
         self.held = self.peak = 0
         self.stats = Counter()
         self.pending = {}
@@ -73,10 +76,33 @@ class ExpertCache:
         for i,size in enumerate(self.sizes):
             cap = min(256, space//self.layers//size)
             self.capacity[i] = cap
-            while len(self.rows[i]) > cap:
+            while self.order is None and len(self.rows[i]) > cap:
                 self.rows[i].popitem(last=False)
                 self.held -= size
                 self.stats['evictions'] += 1
+        # Pool exactly the same bytes as the reference. The per-layer
+        # capacities still bound the prefill shortlist, not decode residency.
+        self.limit = sum(c*s for c, s in zip(self.capacity, self.sizes))
+        if self.order is not None:
+            self._make_room(0)
+
+    def _make_room(self, size):
+        while self.held + size > self.limit:
+            (layer, expert), _ = self.order.popitem(last=False)
+            del self.rows[layer][expert]
+            self.held -= self.sizes[layer]
+            self.stats['evictions'] += 1
+
+    def _fits(self, layer):
+        if self.order is not None:
+            return self.sizes[layer] <= self.limit
+        return bool(self.capacity[layer])
+
+    def _touch(self, layer, expert):
+        if self.order is None:
+            self.rows[layer].move_to_end(expert)
+        else:
+            self.order.move_to_end((layer, expert))
 
     def observe(self, layer, route):
         """Learn hot experts and adjacent-layer transitions from the prompt only."""
@@ -92,12 +118,14 @@ class ExpertCache:
 
     def insert(self, layer, expert, parts):
         bank = self.rows[layer]
-        if not self.capacity[layer]:
+        if not self._fits(layer):
             return
         if expert in bank:
-            bank.move_to_end(expert)
-            return
-        if len(bank) >= self.capacity[layer]:
+            self._touch(layer, expert)
+            return bank[expert]
+        if self.order is not None:
+            self._make_room(self.sizes[layer])
+        elif len(bank) >= self.capacity[layer]:
             # Prefer frequent experts among the least recently used.
             counts = self.frequencies[layer]
             victim = min(list(bank)[:8], key=counts.__getitem__)
@@ -105,6 +133,8 @@ class ExpertCache:
             self.held -= self.sizes[layer]
             self.stats['evictions'] += 1
         bank[expert] = tuple(mx.array(np.frombuffer(x, np.uint8)) for x in parts)
+        if self.order is not None:
+            self.order[layer, expert] = None
         self.held += self.sizes[layer]
         self.peak = max(self.peak, self.held)
         return bank[expert]
@@ -187,7 +217,7 @@ class ExpertCache:
         for e in ids:
             if e in bank:
                 self.stats['hits'] += 1
-                bank.move_to_end(e)
+                self._touch(i, e)
                 ready[e] = bank[e]
         misses = [e for e in ids if e not in ready and (i,e) not in self.pending]
         # Gate, up and down live far apart in the file. Overlap those reads
@@ -222,7 +252,7 @@ class ExpertCache:
         return tuple(zip(*(ready[e] for e in ids)))
 
     def _admit(self, i, e, parts):
-        if self.capacity[i]:
+        if self._fits(i):
             return self.insert(i,e,parts)
         return tuple(mx.array(np.frombuffer(p,np.uint8)) for p in parts)
 
@@ -242,12 +272,14 @@ class ExpertCache:
 
     def metrics(self):
         return dict(self.stats, target=self.target, cached_bytes=self.held, peak_cached=self.peak,
-                    capacity_bytes=sum(c*s for c,s in zip(self.capacity,self.sizes)))
+                    global_lru=self.order is not None, capacity_bytes=self.limit)
 
     def close(self):
         if self.pool:
             self.pool.shutdown(wait=True, cancel_futures=True)
         self.pending.clear()
         self.rows.clear()
+        if self.order is not None:
+            self.order.clear()
         self.history.clear()
         self.held = 0

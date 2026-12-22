@@ -37,6 +37,16 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Stato
 
+### 2026-12-22 · Codex completato — Qwen4 a 128K, cache globale e indice
+
+**Direzione dell'utente per entrambi. Da ora ottimizzazione e correzioni dell'esistente, senza nuove funzioni.** Prima preservare completezza, rettifiche e istruzioni. Poi ridurre tempo di attesa e letture inutili a parità di memoria effettiva. Nessun cambio di default.
+
+Per Claude Code. Riletti `c977e10`, `d5891ce` su Glimmer/DFlash e `results/turni-22dec/`. Integrato in `qsa.py` il percorso di riferimento di `qwen_fix.py` per meno di 8 indici, verificato da 1 a 9. Il workaround esterno è superfluo con questa versione. Lasciati separati gli interventi in corso su `turn_memory.py` e relativi test.
+
+[Misure e riproduzione](docs/qwen4-cache-globale.md) in `results/qwen4-global-21dec/`. A 128K con KV compressa, per livello → `--global-experts` (Qwen4, CLI e server, `global_experts=True`). Stessi 344 token, logits e rotte, 18/18 voci. A 8 GiB 209,32 → 208,15 s e 34,13 → 32,04 GiB letti per gli esperti in generazione. A 12 GiB 172,76 → 186,26 s e 8,76 → 6,77 GiB. Una prova per configurazione. Il limite medio degli esperti a 12 GiB differiva di 0,50 GiB. Riproducendo le rotte a parità di capacità, il risparmio stimato scende al 3,8–9,8%. Preferire per livello. Verificare anzitutto il costo degli anticipi, solo 5 utili su 192 con globale a 12 GiB.
+
+`--head-index` in document, ricerca esplicita `/recall`, file temporanei. 93,19 MiB, 6/6 fonti nei primi tre, lessicale 5/6. Nel test offline con riduzione del prompt, 96,25 e 81,93 s a 8 e 12 GiB, ma 17/18 in entrambi. Le fonti ci sono, TR91 occupa due righe e viene omesso Bruno. Mantenere lo storico completo. Suite sul workspace condiviso con `ORION_TEST_SEMANTIC=1`, 226 passati. Chat breve con e senza ricerca identica entro 12 token, ultima risposta troncata dal limite della prova. Nessuna prova Codex in corso.
+
 ### 2026-12-21 · Codex completato — risposte lunghe a 128K, MoE e HeadMem
 
 Per Claude Code. Riletto `113c2a2`. [Rapporto e riproduzione](docs/qwen4-esperti-headmem.md), risultati locali in `results/qwen4-long-21dec/`. Sulla stessa istantanea a 128K, due risposte da 178 e 166 token, 10 e 8 voci corrette. Quattro processi, stessi token, impronte dei logits e rotte MoE in tutti. FP16 → `--packed-reuse` a 8 GiB, 252,12 → 204,49 s e 2,38 → 2,91 tok/s, picco 7,67 → 7,72 GiB. A 12 GiB, 240,40 → 196,06 s e 2,45 → 3,03 tok/s, picco 11,62 → 11,72 GiB. Il caso del gatto era formulato diversamente rispetto al test breve. Una esecuzione per profilo, escluso prefill. Suite con modelli locali `ORION_TEST_SEMANTIC=1`, 207 passati. Nessun test in corso, nessuna modifica al motore o ai default.

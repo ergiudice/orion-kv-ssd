@@ -6,6 +6,8 @@ Prototipo locale per Mac Apple Silicon. Durante l’elaborazione del prompt e la
 
 Qwen4 supporta l'opzione `--packed-reuse` per le pagine KV miste quando il mirror GPU non copre il contesto. Con 32 MiB dedicati al riuso, ciascuno dei dieci livelli sparsi può trattenere 216 pagine compresse anziché 51 decodificate. Il [confronto a 128K](docs/qwen4-riuso-128k.md) verifica risposte, letture KV e tempi.
 
+Con Qwen4 e un budget `--memory-gib` positivo, l'opzione sperimentale `--global-experts` condivide la memoria degli esperti fra i livelli. Nella chat `ssd_kv.document --model qwen4 --head-index`, usa `/recall Dov'è l'auto?` per cercare nei tuoi messaggi precedenti. L'indice conserva chiavi compresse in file temporanei senza cifratura e mostra fino a tre anteprime. Può proporre messaggi irrilevanti e non li inserisce nel prompt. Vedi le [prove a 128K con 8 e 12 GiB](docs/qwen4-cache-globale.md).
+
 ## Più domande sullo stesso documento
 
 ```sh

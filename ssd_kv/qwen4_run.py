@@ -88,6 +88,7 @@ def main():
     parser.add_argument("--ssd-bits", choices=["mixed", "4", "8", "16"], default="mixed")
     parser.add_argument("--scratch-mib", type=int, default=512)
     parser.add_argument("--reuse-mib", type=int, default=32)
+    parser.add_argument("--global-experts", action="store_true", help="LRU globale Qwen4 sperimentale")
     parser.add_argument("--packed-reuse", action="store_true",
                         help="mantieni le pagine miste compresse nella cache di riuso QSA")
     parser.add_argument("--ram-mib", type=int, default=8)
@@ -97,6 +98,8 @@ def main():
                         help="Budget indicativo del processo in GiB, 8–64. Zero per la baseline")
     parser.add_argument("--no-expert-prefetch", action="store_true")
     args = parser.parse_args()
+    if args.global_experts and not args.memory_gib:
+        parser.error("--global-experts richiede --memory-gib")
     if args.packed_reuse and args.ssd_bits != "mixed":
         parser.error("--packed-reuse richiede --ssd-bits mixed")
     if args.memory_gib and not 8 <= args.memory_gib <= 64:
@@ -124,7 +127,8 @@ def main():
     with Qwen4(args.gguf, len(ids)+args.tokens, page=args.page, bits=bits,
                scratch=args.scratch_mib, reuse=args.reuse_mib, packed_reuse=args.packed_reuse,
                ram=args.ram_mib, disk=args.disk_mib, progress=progress,
-               memory_gib=args.memory_gib, predictive=not args.no_expert_prefetch) as model:
+               memory_gib=args.memory_gib, predictive=not args.no_expert_prefetch,
+               global_experts=args.global_experts) as model:
         out, stats = run(model, tok, ids, args.tokens)
         if args.benchmark:
             stats['correct'] = tok.decode(out[:1]).strip().lower() == 'orange'

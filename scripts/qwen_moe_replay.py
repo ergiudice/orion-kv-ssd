@@ -102,7 +102,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
-    for path in sorted(args.folder.glob("*-*.jsonl")):
+    for path in sorted(args.folder.glob("[0-9]*-*.jsonl")):
         sizes, steps = read_trace(args.folder, path.stem)
         for policy in ("orion", "lru", "global_lru", "global8", "global32", "admit8",
                        "age32", "admit32"):

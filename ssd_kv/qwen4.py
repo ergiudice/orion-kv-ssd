@@ -146,7 +146,9 @@ def finish_ffn(x, w, routed):
 class Qwen4:
     def __init__(self, path, context, *, page=32, bits="mixed", scratch=512,
                  reuse=32, ram=8, disk="auto", progress=None, memory_gib=0, predictive=True,
-                 packed_reuse=False):
+                 packed_reuse=False, global_experts=False):
+        if global_experts and not memory_gib:
+            raise ValueError("La cache globale richiede un budget di memoria per Qwen4")
         self.weights = Weights(path)
         self.cache = None
         self.progress = progress
@@ -161,7 +163,8 @@ class Qwen4:
             self._mirror(context, page, bits, memory_gib)
             if memory_gib:
                 self.weights.pack_dense = True
-                self.bank = ExpertCache(self.weights, memory_gib, predictive=predictive)
+                self.bank = ExpertCache(self.weights, memory_gib, predictive=predictive,
+                                        global_lru=global_experts)
         except BaseException:
             self.close()
             raise
@@ -345,6 +348,10 @@ class Qwen4:
                     self.bank.insert(i,e,retain.pop(e))
 
     def forward(self, tokens):
+        return self._forward(tokens)
+
+    def _forward(self, tokens, *, stop_after=None):
+        """Only an isolated retrieval session may discard the later layers."""
         if not self.cache:
             raise RuntimeError("Sessione chiusa")
         self._claim()
@@ -383,6 +390,8 @@ class Qwen4:
                     self.layer(i, tiles, hashes, decode)
                 if self.bank and not decode:
                     self.weights.finish_dense()
+                if i == stop_after:
+                    return
                 if self.progress and not decode:
                     self.progress(i, self)
             layers = [self.sparse[i] for i in sorted(self.sparse)]

@@ -152,7 +152,9 @@ def _indexed_attend(q, k, v, indices):
 
 def attend(q, k, v, indices):
     """One different set of keys per query. Never expand a full square mask."""
-    if (q.dtype == k.dtype == v.dtype == mx.float16 and q.shape[1:] == (16, 256)
+    # MLX passes fewer than eight IDs in Metal's constant address space.
+    # The indexed kernel expects a device pointer. Use SDPA for tiny prefixes.
+    if (indices.size >= 8 and q.dtype == k.dtype == v.dtype == mx.float16 and q.shape[1:] == (16, 256)
             and k.shape[1:] == v.shape[1:] == (2, 256) and mx.metal.is_available()):
         return _indexed_attend(q, k, v, indices)
     return gathered_attend(q, k, v, indices)
@@ -210,6 +212,8 @@ class SparseLayer:
         self.bank = None
         self.pending = None
         self.held = None
+        self.key_observer = None
+        self.query_observer = None
 
     def index(self, x, offset):
         raw = x @ self.w("indexer.k_proj").T
@@ -246,7 +250,10 @@ class SparseLayer:
         pos = self.cache.positions[self.layer]
         def kv(x, offset):
             k = (x @ self.w("attn_k").T).reshape(-1, 2, 256)
-            k = rope(norm(k, self.w("attn_k_norm")), offset)
+            k = norm(k, self.w("attn_k_norm"))
+            if self.key_observer is not None:
+                self.key_observer(k, offset)
+            k = rope(k, offset)
             v = (x @ self.w("attn_v").T).reshape(-1, 2, 256)
             return k, v
 
@@ -276,7 +283,10 @@ class SparseLayer:
         for x in tiles:
             query = self.index(x, pos)
             q, gate = mx.split(linear("attn_q",x).reshape(-1, 16, 512), 2, axis=-1)
-            q = rope(norm(q, self.w("attn_q_norm")), pos)
+            q = norm(q, self.w("attn_q_norm"))
+            if self.query_observer is not None:
+                self.query_observer(q)
+            q = rope(q, pos)
             if decode:
                 k, v = kv(x, pos)
                 ids = (top_tokens(query, self.bank, pos) if query is not None else

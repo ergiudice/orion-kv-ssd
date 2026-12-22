@@ -10,6 +10,8 @@ This is a research prototype for single-request, text-only inference. The standa
 
 Qwen4 supports optional `--packed-reuse` for mixed KV pages outside the full GPU mirror. At a 32 MiB reuse budget, each of the ten sparse layers can retain 216 compressed pages instead of 51 decoded pages. See the [128K comparison](docs/qwen4-riuso-128k.md) for answer checks, KV reads and latency.
 
+Qwen4's experimental `--global-experts` pools expert memory across layers at a positive `--memory-gib` target. In `ssd_kv.document --model qwen4 --head-index`, type `/recall Where is the car?` to search earlier user messages. The index stores unencrypted compressed keys in temporary files and returns up to three candidate previews. It can suggest unrelated messages and never inserts them into the prompt. See the [128K tests at 8 and 12 GiB](docs/qwen4-cache-globale.md).
+
 ## Ask several questions about one document
 
 ```sh

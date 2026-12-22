@@ -581,7 +581,7 @@ def load(args):
             live[:] = [m for m in live if m.cache is not None]
             m = (live[0].sibling(args.context) if live else
                  Qwen4(path, args.context, memory_gib=args.memory_gib,
-                       packed_reuse=args.packed_reuse))
+                       packed_reuse=args.packed_reuse, global_experts=args.global_experts))
             live.append(m)
             return m
         return Engine(build, tok, args.context, "orion-qwen4", stop=(248044, 248046),
@@ -610,6 +610,7 @@ def main():
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--api-key", help="richiedi 'Authorization: Bearer CHIAVE'")
     parser.add_argument("--memory-gib", type=int, default=12, help="budget Qwen4")
+    parser.add_argument("--global-experts", action="store_true", help="LRU globale Qwen4 sperimentale")
     parser.add_argument("--packed-reuse", action="store_true",
                         help="Qwen4, riuso delle pagine miste compresse fuori dal mirror")
     parser.add_argument("--directory", default=".", help="volume per il file KV temporaneo")
@@ -625,6 +626,8 @@ def main():
     parser.add_argument("--stats", action="store_true",
                         help="una riga di numeri per richiesta su stderr (mai testi)")
     args = parser.parse_args()
+    if args.global_experts and (args.model != "qwen4" or not args.memory_gib):
+        parser.error("--global-experts richiede Qwen4 con --memory-gib")
     if args.packed_reuse and args.model != "qwen4":
         parser.error("--packed-reuse richiede --model qwen4")
     if args.context < 256:
