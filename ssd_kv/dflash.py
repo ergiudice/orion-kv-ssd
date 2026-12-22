@@ -87,6 +87,9 @@ class Draft:
         finally:
             w.close()
         mx.eval(list(self.vec.values()), [t for v in self.q.values() for t in v])
+        # the draft lives in RAM: take it out of the target's resident weights
+        self.nbytes = sum(v.nbytes for v in self.vec.values()) + sum(t.nbytes for v in self.q.values() for t in v)
+        target.budget = max(0, target.budget - self.nbytes)
         self.reset()
         self.stats = dict(cycles=0, drafted=0, accepted=0, draft_s=0.0, verify_s=0.0)
 
@@ -174,17 +177,21 @@ class Draft:
             h = h + self._conv(f.astype(mx.float32), dyn, self.vec[b + "ffn_conv_base"], 1)
         return mx.fast.rms_norm(h, self.vec["output_norm"], self.eps)
 
-    def propose(self, anchor, start, n=None):
-        """Draft up to block-1 tokens after `anchor`, which sits at `start`."""
+    def propose(self, anchor, start, n=None, branches=((0, 3), (1, 2))):
+        """A small tree after `anchor` (at `start`): the greedy walk of the
+        selector lattice, plus for each (position, length) in `branches` the
+        second best candidate at that position followed by its own walk.
+        Returns tokens and parents for Glimmer.verify, row 0 being `anchor`."""
         n = self.block - 1 if n is None else min(n, self.block - 1)
         if n < 1:
-            return []
+            return [anchor], [-1]
         hidden = self._forward([anchor] + [self.mask_token] * n, start)
         from .qmv import qmm
-        packed, kind, (height, width) = self.target.head if hasattr(self.target, "head") else (
-            self.target._packed("output"))
+        if not hasattr(self.target, "head"):
+            self.target.head = self.target._packed("output")
+        packed, kind, (height, width) = self.target.head
         logits = qmm(hidden.astype(mx.float16), packed, kind, height, width).astype(mx.float32)
-        # selector lattice, positions 1..n
+        # selector lattice over positions 1..n of the block
         cand = mx.argpartition(-logits[1:], self.top_k - 1, axis=1)[:, :self.top_k]   # (n, K)
         unary = mx.take_along_axis(logits[1:], cand, axis=1)
         gate = self._mm("selector_hidden", hidden[1:])                                 # (n, rank)
@@ -194,14 +201,31 @@ class Draft:
         scores = (pred * gate[:, None]) @ succ.transpose(0, 2, 1) + unary[:, None]     # (n, Kprev, K)
         mx.eval(cand, scores)
         cand, scores = np.array(cand), np.array(scores)
-        out, j = [], 0
-        for p in range(n):
-            j = int(np.argmax(scores[p, j]))
-            out.append(int(cand[p, j]))
-        return out
+        # near the end of the text fewer rows are left: drop branches the main walk cannot reach
+        branches = [(at, size) for at, size in branches if size > 0 and at + size <= n]
+        while branches and n - sum(size for _, size in branches) < max(max(at for at, _ in branches), 1):
+            branches.pop()
+        main = n - sum(size for _, size in branches)
+        tokens, parents = [anchor], [-1]
+        rows, picks = [0], []           # row and candidate index at each main position
+        for p in range(main):
+            j = int(np.argmax(scores[p, picks[-1] if picks else 0]))
+            picks.append(j)
+            tokens.append(int(cand[p, j])), parents.append(rows[-1])
+            rows.append(len(tokens) - 1)
+        for at, size in branches:
+            up = picks[at - 1] if at else 0
+            j = int(np.argsort(-scores[at, up])[1])
+            row = rows[at]
+            for p in range(at, at + size):
+                if p > at:
+                    j = int(np.argmax(scores[p, j]))
+                tokens.append(int(cand[p, j])), parents.append(row)
+                row = len(tokens) - 1
+        return tokens, parents
 
 
-def generate(target, draft, prompt, max_tokens, stops=(), on_token=None):
+def generate(target, draft, prompt, max_tokens, stops=(), on_token=None, branches=((0, 3), (1, 2))):
     """Greedy text of `target` for `prompt`, drafted in blocks and verified.
     Identical token for token to target.forward one token at a time."""
     target.reset()
@@ -217,21 +241,28 @@ def generate(target, draft, prompt, max_tokens, stops=(), on_token=None):
     while len(out) < max_tokens and token not in stops:
         start = target.position
         t0 = time.perf_counter()
-        proposal = draft.propose(token, start, max_tokens - len(out))
+        tokens, parents = draft.propose(token, start, max_tokens - len(out), branches)
         t1 = time.perf_counter()
-        logits = target.verify([token] + proposal)
+        logits = target.verify(tokens, parents)
         best = np.array(mx.argmax(logits, axis=1)).tolist()
-        new = []
-        for r, t in enumerate(best):
-            new.append(int(t))
-            if r >= len(proposal) or proposal[r] != t or t in stops:
+        children = {}
+        for r, up in enumerate(parents):
+            children.setdefault(up, []).append(r)
+        row, path, new = 0, [0], []
+        while True:
+            t = int(best[row])
+            new.append(t)
+            nxt = [c for c in children.get(row, ()) if tokens[c] == t]
+            if t in stops or not nxt:
                 break
-        target.commit(len(new))
-        draft.inject(target.features[:len(new)], start)
+            row = nxt[0]
+            path.append(row)
+        target.commit(path)
+        draft.inject(mx.take(target.features, mx.array(path), axis=0), start)
         t2 = time.perf_counter()
         st["cycles"] += 1
-        st["drafted"] += len(proposal)
-        st["accepted"] += len(new) - 1
+        st["drafted"] += len(tokens) - 1
+        st["accepted"] += len(path) - 1
         st["draft_s"] += t1 - t0
         st["verify_s"] += t2 - t1
         for t in new:

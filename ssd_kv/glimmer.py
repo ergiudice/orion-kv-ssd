@@ -14,7 +14,8 @@ Only the 13 global layers keep a KV that grows with the context (2 heads x
 128, about 1 KB per token per layer); the 39 sliding layers keep at most
 2,048 tokens.
 """
-from concurrent.futures import ThreadPoolExecutor
+import queue
+import threading
 
 import gguf
 import mlx.core as mx
@@ -70,7 +71,7 @@ class Glimmer:
             self.budget = max(0, int(vm.available - margin))
         else:
             self.budget = int(memory_gib * GIB)
-        self.reader = ThreadPoolExecutor(1, thread_name_prefix="glimmer-read")
+        self.stream = None
         self.read_bytes = 0
         self.packed, self.packed_bytes = {}, 0
         self.vectors = {}
@@ -84,7 +85,7 @@ class Glimmer:
         self.features = None
 
     def close(self):
-        self.reader.shutdown()
+        self._stop_stream()
         self.weights.close()
 
     # -- weights -----------------------------------------------------------
@@ -109,31 +110,90 @@ class Glimmer:
             self.vectors[key] = self.weights._matrix(key).astype(mx.float32)
         return self.vectors[key]
 
-    def _load(self, i):
-        """Packed matrices of layer i: resident, or read now (worker thread)."""
+    def _entries(self, i):
         out = {}
         for part in self.PARTS:
-            key = f"blk.{i}.{part}"
-            entry = self.packed.get(key)
-            if entry is None:
-                entry = self._packed(key)
-                self.read_bytes += entry[0].nbytes
-                if self.packed_bytes + entry[0].nbytes <= self.budget:
-                    self.packed[key] = entry
-                    self.packed_bytes += entry[0].nbytes
+            entry = self._packed(f"blk.{i}.{part}")
+            self.read_bytes += entry[0].nbytes
             out[part] = entry
         return out
+
+    def _plan(self):
+        """Resident layers spread evenly, so the reader always has a streamed
+        layer to fetch while resident ones compute."""
+        size = sum(self.weights.tensors[f"blk.0.{p}"][3] for p in self.PARTS)
+        fit = min(self.layers, self.budget // size)
+        resident = {int(j * self.layers / fit) for j in range(fit)} if fit else set()
+        return resident
+
+    def _stop_stream(self):
+        if self.stream is not None:
+            self.stream["stop"].set()
+            while True:
+                try:
+                    self.stream["queue"].get_nowait()
+                except queue.Empty:
+                    if not self.stream["thread"].is_alive():
+                        break
+                    self.stream["thread"].join(0.05)
+            self.stream = None
+
+    def _start_stream(self, order, depth=2):
+        """One thread reads the streamed layers in pass order, cyclically, up to
+        `depth` layers ahead: it keeps the SSD busy across passes and drafts."""
+        stop, q = threading.Event(), queue.Queue(depth)
+
+        def run():
+            while not stop.is_set():
+                for i in order:
+                    entries = self._entries(i)
+                    while not stop.is_set():
+                        try:
+                            q.put((i, entries), timeout=0.05)
+                            break
+                        except queue.Full:
+                            pass
+                    if stop.is_set():
+                        return
+        thread = threading.Thread(target=run, name="glimmer-read", daemon=True)
+        self.stream = dict(stop=stop, queue=q, thread=thread, order=tuple(order))
+        thread.start()
+
+    def _layers(self):
+        """Packed matrices of every layer in order, for one decode or verify pass."""
+        if self.stream is None or getattr(self, "_resident", None) is None:
+            self._resident = self._plan()
+        self._shrink()
+        order = [i for i in range(self.layers) if i not in self._resident]
+        if self.stream is None or self.stream["order"] != tuple(order):
+            self._stop_stream()
+            if order:
+                self._start_stream(order)
+        for i in range(self.layers):
+            if i in self._resident:
+                if f"blk.{i}.attn_q" not in self.packed:
+                    for part, entry in self._entries(i).items():
+                        self.packed[f"blk.{i}.{part}"] = entry
+                        self.packed_bytes += entry[0].nbytes
+                yield {part: self.packed[f"blk.{i}.{part}"] for part in self.PARTS}
+            else:
+                got, entries = self.stream["queue"].get()
+                if got != i:
+                    raise RuntimeError("Lettura dei pesi fuori ordine")
+                yield entries
 
     def _shrink(self):
         """Under kernel memory pressure give back resident layers, last first."""
         level = pressure_level()  # 1 normal, 2 warning, 4 critical
-        if level < 2 or not self.packed:
+        if level < 2 or not self._resident:
             return
-        target = self.packed_bytes // (2 if level == 2 else 4)
-        for key in sorted(self.packed, key=lambda k: int(k.split(".")[1]), reverse=True):
-            if self.packed_bytes <= target:
-                break
-            self.packed_bytes -= self.packed.pop(key)[0].nbytes
+        keep = sorted(self._resident)[:len(self._resident) // (2 if level == 2 else 4)]
+        for i in set(self._resident) - set(keep):
+            for part in self.PARTS:
+                entry = self.packed.pop(f"blk.{i}.{part}", None)
+                if entry is not None:
+                    self.packed_bytes -= entry[0].nbytes
+        self._resident = set(keep)
         self.budget = min(self.budget, self.packed_bytes)
         mx.clear_cache()
 
@@ -213,10 +273,10 @@ class Glimmer:
         return mm
 
     # -- several decode steps in one pass -----------------------------------
-    def _rope_rows(self, t, start):
+    def _rope_rows(self, t, offsets):
         """RoPE one position at a time, with the shape and offset of a decode step."""
         rows = [mx.fast.rope(t[:, :, r:r + 1], self.head_dim, traditional=self.traditional,
-                             base=self.base, scale=1.0, offset=start + r) for r in range(t.shape[2])]
+                             base=self.base, scale=1.0, offset=o) for r, o in enumerate(offsets)]
         return mx.concatenate(rows, axis=2)
 
     def _verify_layer(self, i, h, entries, start):
@@ -239,24 +299,28 @@ class Glimmer:
         q = q.transpose(1, 0, 2)[None]
         k = k.transpose(1, 0, 2)[None]
         v = v.astype(mx.float32).transpose(1, 0, 2)[None]
+        paths = self.paths
         if self.sliding[i]:
-            q, k = self._rope_rows(q, start), self._rope_rows(k, start)
+            offsets = [start + len(path) - 1 for path in paths]
+            q, k = self._rope_rows(q, offsets), self._rope_rows(k, offsets)
         q, k, v = q.astype(mx.float16), k.astype(mx.float16), v.astype(mx.float16)
         before = self.kv[i]
         outs = []
         for r in range(T):
-            if before is None:
-                keys, values = k[:, :, :r + 1], v[:, :, :r + 1]
-            else:
-                keys = mx.concatenate([before[0], k[:, :, :r + 1]], axis=2)
-                values = mx.concatenate([before[1], v[:, :, :r + 1]], axis=2)
+            # the keys a decode step along this row's branch would hold
+            path = mx.array(paths[r])
+            keys, values = mx.take(k, path, axis=2), mx.take(v, path, axis=2)
+            if before is not None:
+                keys = mx.concatenate([before[0], keys], axis=2)
+                values = mx.concatenate([before[1], values], axis=2)
             if self.sliding[i]:
                 # what the decode step would hold: window-1 kept positions plus the new one
                 keep = min(keys.shape[2], self.window)
                 keys, values = keys[:, :, -keep:], values[:, :, -keep:]
             n = keys.shape[2]
-            first = start + r + 1 - n
-            qpos = mx.arange(start + r, start + r + 1)[:, None]
+            depth = len(paths[r]) - 1
+            first = start + depth + 1 - n
+            qpos = mx.arange(start + depth, start + depth + 1)[:, None]
             kpos = mx.arange(first, first + n)[None]
             allowed = kpos <= qpos
             if self.sliding[i]:
@@ -276,25 +340,27 @@ class Glimmer:
         f = mm("ffn_down", f).astype(mx.float32)
         return h + mx.fast.rms_norm(f, self._vector(b + "post_ffw_norm"), POST_EPS)
 
-    def verify(self, tokens):
+    def verify(self, tokens, parents=None):
         """Logits of every token of `tokens`, each equal bit for bit to the
-        logits forward() would return feeding the tokens one at a time. The
-        weights are read once for all of them. Nothing is committed: call
-        commit(m) to keep the first m tokens."""
+        logits forward() would return feeding, one at a time, the token and
+        its ancestors. parents[r] is the row before row r (-1: the committed
+        text); by default a chain. The weights are read once for all rows.
+        Nothing is committed: call commit(rows) with the kept path."""
         ids = np.asarray(tokens, dtype=np.int64)
         start = self.position
         if start == 0 or not 1 <= len(ids) <= 16:
             raise ValueError("verify: da 1 a 16 token dopo il prompt")
+        parents = list(range(-1, len(ids) - 1)) if parents is None else list(parents)
+        self.paths = []
+        for r, up in enumerate(parents):
+            if not -1 <= up < r:
+                raise ValueError("verify: genitori non validi")
+            self.paths.append((self.paths[up] if up >= 0 else []) + [r])
         h = self.weights.embedding("token_embd", ids).astype(mx.float32)
         h = mx.fast.rms_norm(h, None, self.eps)
         self.pending = [None] * self.layers
         feats = []
-        self._shrink()
-        ahead = self.reader.submit(self._load, 0)
-        for i in range(self.layers):
-            entries = ahead.result()
-            if i + 1 < self.layers:
-                ahead = self.reader.submit(self._load, i + 1)
+        for i, entries in enumerate(self._layers()):
             if i in self.capture:
                 feats.append(h.astype(mx.float16))
             h = self._verify_layer(i, h, entries, start)
@@ -303,13 +369,18 @@ class Glimmer:
         self.pending_start = start
         return self._logits(h)
 
-    def commit(self, m):
-        """Keep the first m verified tokens, as if decoded one by one."""
+    def commit(self, rows):
+        """Keep verified rows (a count for the first rows of a chain, or the
+        path from the root), as if decoded one by one."""
+        rows = list(range(rows)) if isinstance(rows, int) else list(rows)
+        m = len(rows)
+        index = mx.array(rows)
         for i in range(self.layers):
             k, v = self.pending[i]
+            k, v = mx.take(k, index, axis=2), mx.take(v, index, axis=2)
             before = self.kv[i]
-            keys = k[:, :, :m] if before is None else mx.concatenate([before[0], k[:, :, :m]], axis=2)
-            values = v[:, :, :m] if before is None else mx.concatenate([before[1], v[:, :, :m]], axis=2)
+            keys = k if before is None else mx.concatenate([before[0], k], axis=2)
+            values = v if before is None else mx.concatenate([before[1], v], axis=2)
             if self.sliding[i]:
                 keep = min(keys.shape[2], self.window - 1)
                 keys, values = keys[:, :, -keep:], values[:, :, -keep:]
@@ -337,14 +408,10 @@ class Glimmer:
         mx.eval(h)
         decode = len(ids) == 1 and start > 0
         feats = []
-        if decode:
-            self._shrink()
-            ahead = self.reader.submit(self._load, 0)
+        layers = self._layers() if decode else iter(())
         for i in range(self.layers):
             if decode:
-                entries = ahead.result()
-                if i + 1 < self.layers:
-                    ahead = self.reader.submit(self._load, i + 1)
+                entries = next(layers)
                 h = self._layer(i, h, self._compressed(entries), start)
                 mx.async_eval(h)
                 continue
