@@ -161,6 +161,21 @@ class Weights:
             return qmv(x, (self.compressed[key],), kind.name, *shape)
         return x @ self.dense(key).T
 
+    def matvecs(self, key, xs):
+        """matvec for several one-row inputs, bit for bit. A packed matrix is
+        read once for all of them; FP16 products stay separate, because MLX
+        rounds a grouped one differently."""
+        first = self.matvec(key, xs[0]) if key not in self.compressed else None
+        if key not in self.compressed:
+            return [first] + [self.matvec(key, x) for x in xs[1:]]
+        from .qmv import qmm
+        shape, kind, _, _ = self.tensors[key]
+        out = []
+        for s in range(0, len(xs), 32):
+            y = qmm(mx.concatenate(xs[s:s+32]), self.compressed[key], kind.name, *shape)
+            out += [y[r:r+1] for r in range(y.shape[0])]
+        return out
+
     def dense(self, key):
         if key.endswith("_exps") or key in ("token_embd", "per_layer_token_embd"):
             raise ValueError("I pesi selettivi richiedono indici espliciti")

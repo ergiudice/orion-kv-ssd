@@ -277,3 +277,91 @@ def test_qsa_continuation_matches_single_prefill(first, total):
         a = np.concatenate([np.asarray(b) for b in one.blocks(0, pages=list(range(one.cold_count(total))))], 2)
         b = np.concatenate([np.asarray(b) for b in two.blocks(0, pages=list(range(two.cold_count(total))))], 2)
         np.testing.assert_allclose(a.astype(np.float32), b.astype(np.float32), atol=1e-2)
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="Metal")
+@pytest.mark.parametrize("mirrored", [False, True])
+@pytest.mark.parametrize("first", [30, 2046, 2100])
+def test_qsa_verify_equals_single_decode_steps_and_forgets_rejected_rows(first, mirrored):
+    """Several tokens at once give each row the bits of its own decode step,
+    dense and selected, across a page spill; rejected rows leave no trace."""
+    from ssd_kv.qsa import SparseLayer
+    from ssd_kv.qsa_mirror import MixedMirror
+    rng = np.random.default_rng(11)
+    d, total = 64, first + 44
+    shapes = {"indexer.k_proj": (128, d), "indexer.q_proj": (512, d), "attn_k": (512, d),
+              "attn_v": (512, d), "attn_q": (8192, d), "attn_output": (d, 4096)}
+    weights = {k: mx.array((rng.standard_normal(s) / np.sqrt(s[1])).astype('f2'))
+               for k, s in shapes.items()}
+    ones = {n: mx.ones(n, dtype=mx.float16) for n in (128, 256)}
+    w = lambda name: weights.get(name, ones[256 if name.startswith("attn") else 128])
+    x = mx.array(rng.standard_normal((total, d)).astype('f2'))
+    opts = dict(layers=1, heads=2, dim=256, page_tokens=32, ram_bytes=1 << 20,
+                disk_bytes=64 << 20, context=4096, ssd_bits="mixed")
+    one = lambda key, v: v @ w(key).T
+    many = lambda key, vs: [v @ w(key).T for v in vs]
+
+    def layer(cache):
+        if mirrored:
+            cache.store.mirror = MixedMirror(cache)
+        s = SparseLayer(3, w, cache, DecodePipeline(cache, 0, False))
+        s([x[:first]], False)
+        return s
+    with PagedKV(**opts) as a, PagedKV(**opts) as b:
+        s, ref = layer(a), []
+        for i in range(first, total):
+            ref.append(np.asarray(s([x[i:i+1]], True, project=one)[0]))
+            s.commit()
+        v, i, turn = layer(b), first, 0
+        while i < total:
+            room = min(32 - i % 32, total - i, 7)
+            good = max(1, room - turn % 3)     # the last ones are wrong guesses
+            rows = [x[j:j+1] for j in range(i, i+good)] + [x[j:j+1] * -1 for j in range(good, room)]
+            out, after = v.verify(rows, many)
+            for j in range(good):
+                np.testing.assert_array_equal(np.asarray(out[j]), ref[i+j-first])
+            v.bank, v.tail = after[good-1]
+            i, turn = i + good, turn + 1
+            b.positions[0] = i
+        assert a.store.written == b.store.written
+
+
+def test_exact_lookup_follows_the_greedy_text_whatever_it_proposes():
+    from ssd_kv.speculative import ExactLookup
+    base = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    truth = base[:9] + [40, 41] + base * 3 + [50, 99, 51]   # 99 ends the answer
+
+    class Session:
+        def __init__(self):
+            self.held, self.trial, self.passes = [], None, 0
+        def _after(self, seq):
+            n = len(seq)
+            y = np.zeros(128, 'f4')
+            y[truth[n] if seq == truth[:n] and n < len(truth) else 1] = 1
+            return mx.array(y)
+        def forward(self, t):
+            self.passes += 1
+            self.held += t
+            return self._after(self.held)
+        def verify_room(self):
+            return 32 - len(self.held) % 32
+        def verify(self, t):
+            assert len(t) <= self.verify_room()
+            self.passes += 1
+            self.trial = t
+            return [self._after(self.held + t[:i+1]) for i in range(len(t))]
+        def commit(self, n):
+            self.held += self.trial[:n]
+    s = Session()
+    spec = ExactLookup(s, base)
+    spec.cost = lambda n: .01      # always worth trying: no timing in the test
+    out = list(spec.iter_tokens(s._after([]), 200, {99}))
+    assert out == truth[:truth.index(99)] and s.held == spec.fed == out
+    assert spec.stats["accepted"] > 15 and s.passes < len(out) - 15
+    s = Session()
+    spec = ExactLookup(s, base)
+    spec.cost = lambda n: .01      # always worth trying: no timing in the test
+    g = spec.iter_tokens(s._after([]), 200, {99})
+    assert [next(g) for _ in range(20)] == truth[:20]
+    g.close()
+    assert s.held == spec.fed and s.held[:19] == truth[:19]

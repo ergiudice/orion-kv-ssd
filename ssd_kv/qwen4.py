@@ -71,6 +71,14 @@ def conv(x, kernel, history=None, dilation=1):
 
 def delta(x, w, prev, *, project=None):
     z = project('attn_qkv_gate', x) if project else x @ w('attn_qkv_gate').T
+    y, state = delta_state(x, z, w, prev)
+    out = project('ssm_out', y) if project else y @ w('ssm_out').T
+    if not project:
+        mx.eval(out, state)
+    return out, state
+
+
+def delta_state(x, z, w, prev):
     qkv, gate = mx.split(z, [8192], axis=-1)
     qkv, tail = conv(qkv, w('ssm_conv1d'), prev[0])
     q, k, v = mx.split(qkv, [2048, 4096], axis=-1)
@@ -82,18 +90,15 @@ def delta(x, w, prev, *, project=None):
     y, state = gated_delta_update(q, k, v.reshape(1, -1, 32, 128), a, b,
                                   mx.log(-w('ssm_a')), w('ssm_dt.bias'), prev[1])
     y = norm(y, w('ssm_norm')).reshape(-1, 4096)
-    y = y * mx.sigmoid(gate)
-    out = project('ssm_out', y) if project else y @ w('ssm_out').T
-    if not project:
-        mx.eval(out, state, tail)
-    return out, (tail, state)
+    return y * mx.sigmoid(gate), (tail, state)
 
 
-def route(x, w):
+def route(x, w, wait=True):
     logits = x.astype(mx.float32) @ w('ffn_gate_inp').T
     ids = mx.argpartition(-logits, 7, axis=1)[:, :8]
     prob = mx.softmax(mx.take_along_axis(logits, ids, axis=1), axis=1)
-    mx.eval(ids, prob)
+    if wait:
+        mx.eval(ids, prob)
     return ids, prob
 
 
@@ -294,6 +299,86 @@ class Qwen4:
         routed = self.bank.compute(i,h,choices)
         self.expert_counts.append(8)
         return x + inject*finish_ffn(h,w,routed)[:,None,:]
+
+    def verify_layer(self, i, rows, hashes, trial):
+        """decode_layer for consecutive tokens, with one wait for the router
+        instead of one per token. Same operations and shapes for each row."""
+        w = partial(self.layer_weight, i)
+        if i == 1:
+            for r, x in enumerate(rows):
+                rows[r] = self.ple(x, hashes[r:r+1], w)
+                trial["ple"].append(self.ple_state)
+        def project(key, values):
+            return self.weights.matvecs(f'blk.{i}.{key}', values)
+        mixed = [mix(x, w, 'hc_attn') for x in rows]
+        if i in self.sparse:
+            outs, trial["index"][i] = self.sparse[i].verify([h for h, _ in mixed], project)
+        else:
+            ys, states = [], []
+            for (h, _), z in zip(mixed, project('attn_qkv_gate', [h for h, _ in mixed])):
+                y, self.states[i] = delta_state(h, z, w, self.states[i])
+                ys.append(y)
+                states.append(self.states[i])
+            outs = project('ssm_out', ys)
+            trial["states"][i] = states
+        rows = [x + y[:,None,:]*inject for x, y, (_, inject) in zip(rows, outs, mixed)]
+        mixed = [mix(x, w, 'hc_ffn') for x in rows]
+        choices = [route(h, w, wait=False) for h, _ in mixed]
+        mx.eval(choices, rows)
+        weights = self.bank.active_rows(i, [tuple(map(int, np.asarray(ids)[0])) for ids, _ in choices])
+        return [x + inject*finish_ffn(h, w, self.bank.apply(i, h, prob, g))[:,None,:]
+                for x, (h, inject), (_, prob), g in zip(rows, mixed, choices, weights)]
+
+    def verify_room(self):
+        """How many tokens one verify may take: a rejected token must not have
+        moved a KV page to the file, so the rows after the first stay in its page."""
+        if (not self.bank or not self.tokens or self.shared is None
+                or any(s.key_observer or s.query_observer for s in self.sparse.values())):
+            return 0
+        pos, page = self.cache.positions[0], self.cache.page
+        return min(page - pos % page, self.cache.context - pos)
+
+    def verify(self, tokens):
+        """Logits after each of `tokens`, bit for bit those of forward([t]) one
+        at a time. Call commit(m) to keep the first m: the rest never happened."""
+        if not self.cache or not 1 <= len(tokens) <= self.verify_room():
+            raise ValueError("Verifica non possibile in questo punto")
+        self._claim()
+        self.cache.check_step(len(tokens))
+        n = len(self.tokens)
+        try:
+            gram = ngrams((self.tokens+list(tokens))[-len(tokens)-2:], self.meta)[-len(tokens):]
+            rows = [mx.tile(self.weights.embedding('token_embd', np.asarray([t]))[:, None], (1, 4, 1))
+                    for t in tokens]
+            trial = dict(start=n, tokens=list(tokens), ple=[], states={}, index={})
+            self.bank.resize()
+            for i in range(40):
+                rows = self.verify_layer(i, rows, gram, trial)
+            out = [y[0].astype(mx.float32) for y in self.weights.matvecs(
+                'output', [mix(x, self.weights.dense, 'output_hc') for x in rows])]
+            mx.eval(out)
+            if not all(mx.all(mx.isfinite(y)).item() for y in out):
+                raise FloatingPointError("Logits non finiti")
+            self.trial = trial
+            return out
+        except BaseException:
+            self.close()
+            raise
+
+    def commit(self, count):
+        """Keep the first `count` tokens of the last verify."""
+        trial, self.trial = self.trial, None
+        if not 1 <= count <= len(trial["tokens"]):
+            raise ValueError("Numero di token da tenere non valido")
+        self.tokens += trial["tokens"][:count]
+        self.cache.positions[:] = [trial["start"]+count]*len(self.cache.positions)
+        self.ple_state = trial["ple"][count-1]
+        for i, states in trial["states"].items():
+            self.states[i] = states[count-1]
+        for i, after in trial["index"].items():
+            self.sparse[i].bank, self.sparse[i].tail = after[count-1]
+        self.expert_counts += [8]*(40*count)
+        self.bank.advance(count)
 
     def layer(self, i, tiles, hashes, decode):
         w = partial(self.layer_weight, i)

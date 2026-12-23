@@ -302,3 +302,81 @@ class LookupSpeculator(Speculator):
         self.kind = int(size >= 8)
         drafts = self.repeats.text[at:at+super()._choose(width)]
         return drafts[:next((i for i, t in enumerate(drafts) if t in stops), len(drafts))]
+
+
+class ExactLookup:
+    """Repeated text proposed to a model whose verify() gives the very bits of
+    single steps (Qwen4). A rejected token leaves no trace, so there is no
+    replay and no near-tie guard: the answer is the greedy one by construction.
+
+    A pass over n tokens costs about (0.75 + 0.26 n) single steps
+    (results/qwen4-unsloth-22dec/verify.py); `scale` follows the machine."""
+
+    def __init__(self, session, text, width=15, ngram=3):
+        self.s, self.width = session, width
+        self.repeats = Repeats(text, ngram)
+        self.fed = []
+        self.rates = [0.5, 0.8]        # short and long matches
+        self.t_plain, self.scale = None, 1.0
+        self.stats = dict(cycles=0, drafted=0, accepted=0, plain=0, verify_s=0.0)
+
+    @staticmethod
+    def cost(n):
+        return 0.75 + 0.26 * n
+
+    def _width(self, room, kind):
+        a, best, value = min(self.rates[kind], 0.99), 0, 1.0
+        for w in range(1, room + 1):
+            speed = (1 - a ** (w + 1)) / (1 - a) / (self.cost(w + 1) * self.scale)
+            if speed > value:
+                best, value = w, speed
+        return best
+
+    def iter_tokens(self, logits, limit, stops=()):
+        s, st = self.s, self.stats
+        token = mx.argmax(logits).item()
+        while limit > 0 and token not in stops:
+            yield token
+            limit -= 1
+            if limit == 0:
+                return
+            at, size = self.repeats.find(self.fed, token)
+            kind = int(size >= 8)
+            room = 0 if at is None else min(self.width, limit - 1, s.verify_room() - 1,
+                                            len(self.repeats.text) - at)
+            width = self._width(room, kind) if room > 0 else 0
+            drafts = self.repeats.text[at:at+width] if width else []
+            drafts = drafts[:next((i for i, t in enumerate(drafts) if t in stops), len(drafts))]
+            tick = time.perf_counter()
+            if not drafts:
+                y = s.forward([token])
+                token, held = mx.argmax(y).item(), [token]
+                self.t_plain = Speculator._ema(self.t_plain, time.perf_counter() - tick)
+                st["plain"] += 1
+                if room > 0:
+                    # Not worth it now: let the estimate recover slowly.
+                    self.rates[kind] = min(0.8, self.rates[kind] + 0.02)
+                self.fed += held
+                continue
+            best = [mx.argmax(y).item() for y in s.verify([token, *drafts])]
+            accepted = 0
+            while accepted < len(drafts) and best[accepted] == drafts[accepted]:
+                accepted += 1
+            s.commit(accepted + 1)
+            self.fed += [token, *drafts[:accepted]]
+            spent = time.perf_counter() - tick
+            if self.t_plain:
+                seen = spent / (self.t_plain * self.cost(len(drafts) + 1))
+                self.scale = Speculator._ema(self.scale, min(3.0, max(0.5, seen)), 0.2)
+            self.rates[kind] = Speculator._ema(self.rates[kind],
+                                               accepted / min(accepted + 1, len(drafts)))
+            st["cycles"] += 1
+            st["drafted"] += len(drafts)
+            st["accepted"] += accepted
+            st["verify_s"] += spent
+            token = best[accepted]
+            for t in drafts[:accepted]:
+                yield t
+                limit -= 1
+                if limit == 0:
+                    return

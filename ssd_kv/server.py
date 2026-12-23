@@ -658,7 +658,7 @@ def load(args):
             live.append(m)
             return m
         return Engine(build, tok, args.context or 1 << 20, "orion-qwen4", stop=(248044, 248046),
-                      slots=args.slots, prefixes=prefixes, drafts=False)
+                      slots=args.slots, prefixes=prefixes, drafts=args.drafts)
     from .adapter import Session
     from .model import load_local
     model, tok = load_local(Path(".models") / args.model)

@@ -72,3 +72,33 @@ Per i modelli densi del percorso standard le nuove opzioni sono facoltative.
 ```
 
 `--fine` con selezione adattiva mantiene la pagina zero e sceglie il numero minimo di altre pagine necessario a coprire il 65% dei voti. La quantità varia a passi di una pagina. I voti servono a ordinare i candidati, senza garantire una frazione dell’attenzione reale. La modalità standard mantiene le quote 25/50/100%. Il percorso Qwen4 usa sempre il proprio indice QSA.
+
+## Verifica di più token
+
+`Qwen4.verify(tokens)` calcola più token in un passaggio e restituisce per ognuno gli stessi logits, bit per bit, di `forward([t])` un token alla volta. `commit(m)` tiene i primi `m`, gli altri non lasciano tracce. Serve a controllare parole proposte in anticipo (`speculative.ExactLookup`).
+
+- Ogni riga usa le operazioni e le forme del passo singolo. Si attende il router una volta per strato invece di una volta per token, e le matrici compresse si leggono una volta (`qmm`). I prodotti FP16 restano separati, perché MLX arrotonda in modo diverso quelli raggruppati (`gemm_bits.py`).
+- Stati ricorrenti, PLE e indice QSA si conservano dopo ogni token. Un passaggio resta dentro la pagina KV corrente, al massimo 32 token, così un token rifiutato non ha mai spostato una pagina su file.
+- Non servono ripetizioni né controlli sui quasi pareggi, a differenza di Defiant e Llama.
+
+| Prova del 23 dicembre 2026, M4 24 GiB, 12 GiB | Esito |
+|---|---|
+| 1.500 token di prompt, 96 token, gruppi da 1 a 16, proposte giuste e sbagliate | bit identici |
+| 3.000 token di prompt, gruppi da 1 a 32 | bit identici |
+| 131.072 token, pagine lette dall'SSD senza specchio, `--packed-reuse` | bit identici, 64 token in 13,0–14,9 s contro 21,1 |
+| Tempo per token a gruppi di 1 / 2 / 4 / 8 / 16 | 120 (passo singolo) / 74 / 62 / 48 / 42 ms |
+| Riscrivere un file con proposte dal testo | 6,2 → 13,3 tok/s |
+| Racconto nuovo | invariato |
+| 9 richieste reali di un agente | identiche, 7,0 → 7,8 tok/s, fino a +26% dove riscrive codice |
+
+L'ultima riga è il caso realistico. La verifica è la base per un modello ausiliario, che proporrebbe anche testo nuovo. Script in `results/qwen4-unsloth-22dec/`.
+
+**Budget di memoria**, stesse quattro richieste, 594 token identici. Una prova per 8 e 16 GiB, due per 12.
+
+| `--memory-gib` | Generazione | Esperti già in RAM | RAM disponibile, minimo | Swap in più |
+|---:|---:|---:|---:|---:|
+| 8 | 8,7 tok/s | 78% | 7,0 GiB | 0 |
+| 12 | 7,4 e 8,3 | 92% | 4,4–4,8 GiB | 0 |
+| 16 | 9,8 | 97% | 3,1 GiB | 3,7 GiB |
+
+A 16 GiB la prima parola arriva più tardi. I valori predefiniti restano 8 per la chat e 12 per il server. Chi usa il motore da uno script deve chiamare `mx.set_cache_limit(128 << 20)`, come fanno chat e server: senza, la riserva di MLX porta il processo a 18 GiB e lascia zero spazio agli esperti.

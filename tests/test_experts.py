@@ -160,3 +160,25 @@ def test_prefetch_skips_unrelated_routes_and_pauses_after_misses(monkeypatch):
         assert not bank.pending and bank.stats['pauses'] == 1
     finally:
         bank.close()
+
+
+@pytest.mark.parametrize('global_lru', [True, False])
+def test_several_tokens_share_reads_and_keep_their_own_order(monkeypatch, global_lru):
+    bank = _bank(monkeypatch, True, global_lru)
+    try:
+        bank.active(2, range(8))
+        rows = [tuple(range(7, -1, -1)), (3, 40, 41, 5, 42, 43, 44, 45), (45, 44, 3, 60, 61, 62, 63, 64)]
+        reads = bank.weights.calls['experts']
+        for ids, got in zip(rows, bank.active_rows(2, rows), strict=True):
+            assert [int(r.item()) for r in got[0]] == list(ids)
+            assert [int(r.item()) for r in got[2]] == [255-e for e in ids]
+        # 40..45 and 60..64, each once although 44 and 45 are wanted twice.
+        assert bank.weights.calls['experts'] - reads == 11*3
+        assert bank.held <= bank.limit or not global_lru
+        bank.step = 6
+        bank.advance(3)
+        assert bank.step == 9 and bank.matches is None
+        with pytest.raises(ValueError):
+            bank.active_rows(2, [[9]*8])
+    finally:
+        bank.close()

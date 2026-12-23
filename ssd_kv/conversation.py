@@ -109,9 +109,8 @@ class Conversation:
         and verifying every token (speculative.LookupSpeculator). Closing the
         generator early leaves a valid conversation: tokens the session holds
         beyond the ones taken are simply not part of the next prompt.
-        Without `drafts`, and on Qwen4 (no multi-token verification), one
-        token at a time."""
-        if self.qwen or not drafts:
+        Without `drafts`, one token at a time."""
+        if not drafts:
             for i in range(limit):
                 token = mx.argmax(self.logits).item()
                 if token in stops:
@@ -120,8 +119,8 @@ class Conversation:
                 if i + 1 < limit:
                     self.step(token)
             return
-        from .speculative import LookupSpeculator
-        spec = LookupSpeculator(self.session, self.tokens)
+        from .speculative import ExactLookup, LookupSpeculator
+        spec = (ExactLookup if self.qwen else LookupSpeculator)(self.session, self.tokens)
         before = len(self.tokens)
         try:
             yield from spec.iter_tokens(self.logits, limit, stops)

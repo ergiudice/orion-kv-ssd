@@ -243,19 +243,64 @@ class SparseLayer:
             self.pending = None
             self.cache.append(self.layer, np.asarray(k.swapaxes(0,1)),np.asarray(v.swapaxes(0,1)))
 
+    def _kv(self, x, offset):
+        k = (x @ self.w("attn_k").T).reshape(-1, 2, 256)
+        k = norm(k, self.w("attn_k_norm"))
+        if self.key_observer is not None:
+            self.key_observer(k, offset)
+        k = rope(k, offset)
+        v = (x @ self.w("attn_v").T).reshape(-1, 2, 256)
+        return k, v
+
+    def _query(self, projected, pos):
+        q, gate = mx.split(projected.reshape(-1, 16, 512), 2, axis=-1)
+        q = norm(q, self.w("attn_q_norm"))
+        if self.query_observer is not None:
+            self.query_observer(q)
+        return rope(q, pos), gate
+
+    def _attend_one(self, q, k, v, ids, pos):
+        """One new token over the cached history, at the cache's current position."""
+        mirror = self.cache.store.mirror
+        if mirror is not None and 0 < self.cache.cold_count(pos) <= mirror.n:
+            keys, values = mirror.gather(self.layer,k,v,ids)
+            return mx.fast.scaled_dot_product_attention(
+                q[:, :, None, :], keys.swapaxes(0, 1)[None],
+                values.swapaxes(0, 1)[None], scale=1/16,
+                mask=(ids >= 0)[:,None,None,:])[:, :, 0]
+        keys, values, ids = compact(self.cache, self.pipeline, self.layer, k, v, ids)
+        return attend(q, keys, values, ids)
+
+    def verify(self, rows, project):
+        """Consecutive decode steps of this layer: for every row the operations,
+        shapes and cached keys of __call__(decode=True), so the same bits. What
+        no row needs from another's attention (K, V and the selection) is
+        evaluated together. Returns the outputs and the index after each row."""
+        pos = self.cache.positions[self.layer]
+        parts, after = [], []
+        for r, (x, z) in enumerate(zip(rows, project("attn_q", rows))):
+            query = self.index(x, pos+r)
+            after.append((self.bank, self.tail))
+            q, gate = self._query(z, pos+r)
+            k, v = self._kv(x, pos+r)
+            ids = (top_tokens(query, self.bank, pos+r) if query is not None else
+                   mx.arange(pos+r+1)[None])
+            parts.append((q, gate, k, v, ids))
+        mx.eval([p[2:] for p in parts])
+        out = []
+        for r, (q, gate, k, v, ids) in enumerate(parts):
+            h = self._attend_one(q, k, v, ids, pos+r)
+            out.append((h * mx.sigmoid(gate)).reshape(-1, 4096))
+            # The next row reads this one from the hot ring.
+            self.cache.append(self.layer, np.asarray(k).swapaxes(0, 1), np.asarray(v).swapaxes(0, 1))
+        return project("attn_output", out), after
+
     def __call__(self, tiles, decode, project=None):
         def linear(key,x):
             return project(key,x) if project else x @ self.w(key).T
 
         pos = self.cache.positions[self.layer]
-        def kv(x, offset):
-            k = (x @ self.w("attn_k").T).reshape(-1, 2, 256)
-            k = norm(k, self.w("attn_k_norm"))
-            if self.key_observer is not None:
-                self.key_observer(k, offset)
-            k = rope(k, offset)
-            v = (x @ self.w("attn_v").T).reshape(-1, 2, 256)
-            return k, v
+        kv = self._kv
 
         if not decode:
             # Build the layer once. Each tile sees only its causal prefix.
@@ -282,25 +327,12 @@ class SparseLayer:
         out = []
         for x in tiles:
             query = self.index(x, pos)
-            q, gate = mx.split(linear("attn_q",x).reshape(-1, 16, 512), 2, axis=-1)
-            q = norm(q, self.w("attn_q_norm"))
-            if self.query_observer is not None:
-                self.query_observer(q)
-            q = rope(q, pos)
+            q, gate = self._query(linear("attn_q",x), pos)
             if decode:
                 k, v = kv(x, pos)
                 ids = (top_tokens(query, self.bank, pos) if query is not None else
                        mx.arange(pos+1)[None])
-                mirror = self.cache.store.mirror
-                if mirror is not None and 0 < self.cache.cold_count(pos) <= mirror.n:
-                    keys, values = mirror.gather(self.layer,k,v,ids)
-                    h = mx.fast.scaled_dot_product_attention(
-                        q[:, :, None, :], keys.swapaxes(0, 1)[None],
-                        values.swapaxes(0, 1)[None], scale=1/16,
-                        mask=(ids >= 0)[:,None,None,:])[:, :, 0]
-                else:
-                    keys, values, ids = compact(self.cache, self.pipeline, self.layer, k, v, ids)
-                    h = attend(q, keys, values, ids)
+                h = self._attend_one(q, k, v, ids, pos)
             else:
                 end = pos + len(x)
                 keys, values = all_k[:end], all_v[:end]

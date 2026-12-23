@@ -56,4 +56,4 @@ Pochi esercizi, una prova per caso salvo il compito da agente. Le differenze di 
 
 ## Prossimo passo utile
 
-La generazione è il punto debole di Orion. Serve prima una verifica esatta di più token con Qwen4, poi le proposte dal testo già presente, infine un modello ausiliario. Vedi lo studio di Codex su DFlash-2 nello [storico](storico.md).
+La generazione è il punto debole di Orion. Dal 23 dicembre Qwen4 [verifica più token insieme](qwen4.md#verifica-di-più-token) e ripropone il testo già presente: +11% con richieste reali, 2,1× quando riscrive un file. Le tabelle qui sopra sono precedenti. Per il testo nuovo serve un modello ausiliario. Vedi lo studio di Codex su DFlash-2 nello [storico](storico.md).

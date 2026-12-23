@@ -254,7 +254,7 @@ def main():
                 y = doc.start(prefix+suffix)
             out = []
             live = Live(tok.decode) if interactive else None
-            if args.chat and args.model in ("smol", "llama8", "defiant"):
+            if args.chat and args.model in ("smol", "llama8", "defiant", "qwen4"):
                 tokens = conv.generate(args.tokens, stop)  # same tokens, drafted from the chat
             else:
                 def one_by_one(y=y):

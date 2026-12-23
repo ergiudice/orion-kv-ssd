@@ -37,7 +37,7 @@ I template riscrivono l'apertura della risposta, per esempio `<think>`, quando l
 
 ## Testo già presente
 
-Con temperatura 0, quando le ultime parole generate compaiono già nella conversazione, Orion propone ciò che le seguiva e lo verifica in un solo passaggio (`Conversation.generate`, `LookupSpeculator`). I token restano quelli della generazione normale. Attivo con Defiant, Llama 8B e SmolLM2, e con Muse-Glimmer insieme a DFlash. `--no-drafts` lo spegne. Non è attivo con Qwen3 30B, non misurato, e con Qwen4, che non verifica ancora più token insieme.
+Con temperatura 0, quando le ultime parole generate compaiono già nella conversazione, Orion propone ciò che le seguiva e lo verifica in un solo passaggio (`Conversation.generate`, `LookupSpeculator`). I token restano quelli della generazione normale. Attivo con Defiant, Llama 8B, SmolLM2 e [Qwen4](qwen4.md#verifica-di-più-token), e con Muse-Glimmer insieme a DFlash. `--no-drafts` lo spegne. Non è attivo con Qwen3 30B, non misurato.
 
 | Prova del 22 dicembre 2026, M4 24 GiB | Normale | Con proposte | Token identici |
 |---|---:|---:|---|
@@ -46,9 +46,11 @@ Con temperatura 0, quando le ultime parole generate compaiono già nella convers
 | Llama 8B, riscrivere un file | 18,1 | 122,3 | 200/200 |
 | Llama 8B, citare un documento | 13,4 | 51,8 | 200/200 |
 | Defiant, racconto nuovo, circa 20.000 token | 7,4 | 7,7 | 60/60 |
-| Defiant, 12 richieste reali di OpenCode rieseguite | 8,4 | 10,4 | 12/12 richieste |
+| Defiant, 12 richieste reali di OpenCode rieseguite | 8,2 | 10,1 | 12/12 richieste |
+| Qwen4, riscrivere un file | 6,2 | 13,3 | 120/120 |
+| Qwen4, 9 richieste reali di OpenCode rieseguite | 7,0 | 7,8 | 9/9 richieste |
 
-I primi casi sono favorevoli per costruzione. Il guadagno atteso con un agente è quello dell'ultima riga. Dati in `results/lookup-22dec/` e `results/agente-22dec/`.
+I primi casi sono favorevoli per costruzione. Il guadagno atteso con un agente è quello delle richieste reali. Dati in `results/lookup-22dec/` e `results/agente-22dec/`.
 
 ## Prompt di sistema su disco
 

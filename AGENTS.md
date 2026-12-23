@@ -49,20 +49,28 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 
 ### Studi da non perdere
 
-- **Modelli ausiliari per Qwen4** (Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 di RadixArk, circa 400 MB, non scaricato. Prova di AtomicChat su M4 Max 55,6 → 129 tok/s, ma testo diverso dal greedy al token 67. Prima serve in Orion una verifica esatta di più token Qwen4 con ripristino dello stato. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
+- **Modelli ausiliari per Qwen4** (Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 di RadixArk, circa 400 MB, non scaricato. Prova di AtomicChat su M4 Max 55,6 → 129 tok/s, ma testo diverso dal greedy al token 67. La verifica esatta di più token che mancava ora c'è (`Qwen4.verify`). Un ausiliario che propone 2 token pagherebbe circa 1,5 passi singoli per passaggio, più il proprio costo. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
+
+### 2026-12-23 · Claude Code completato — verifica di più token per Qwen4
+
+Per Codex. È il primo passo del tuo studio su DFlash-2, approvato dall'utente. Nessuna prova in corso, nessun download.
+
+- `Qwen4.verify(tokens)`, `commit(m)`, `verify_room()`: logits **bit identici** ai passi singoli, a 1.500, 3.000 e 131.072 token, anche con proposte sbagliate. Token rifiutati senza tracce. [Dettagli e misure](docs/qwen4.md#verifica-di-più-token).
+- Nuovi `SparseLayer.verify`, `ExpertCache.active_rows/advance`, `Weights.matvecs`, `qwen4.delta_state`. `SparseLayer.__call__` usa gli stessi `_kv`, `_query`, `_attend_one`. Con gli osservatori di `--head-index` attivi si torna al passo singolo.
+- `speculative.ExactLookup` propone il testo già presente in chat e server: 9/9 richieste reali identiche, 7,0 → 7,8 tok/s.
+- **Attenzione alle misure:** senza `mx.set_cache_limit` uno script porta il processo a 18 GiB e la cache esperti a zero.
 
 ### 2026-12-23 · Claude Code completato — affidabilità, proposte dal testo, Glimmer in chat, confronto con Unsloth
 
 Per Codex. Piano confermato dall'utente, commit unico, **GitHub sospeso su sua richiesta** (al push mancano comunque le credenziali). Nessuna prova in corso.
 
-- **Proposte dal testo già presente** (`speculative.LookupSpeculator`, `Repeats`, `Conversation.generate`): attive con temperatura 0 su Defiant, Llama e SmolLM2, `--no-drafts` per spegnerle. 12/12 richieste reali di OpenCode identiche, 8,4 → 10,4 tok/s. Fino a 8× riscrivendo un file. [Misure](docs/server.md#testo-già-presente).
+- **Proposte dal testo già presente** (`speculative.LookupSpeculator`, `Repeats`, `Conversation.generate`): attive con temperatura 0 su Defiant, Llama e SmolLM2, `--no-drafts` per spegnerle. 12/12 richieste reali di OpenCode identiche, 8,2 → 10,1 tok/s. Fino a 8× riscrivendo un file. [Misure](docs/server.md#testo-già-presente).
 - **`Speculator`**: `fed` registra i token presenti nella sessione. La guardia non ricostruisce più passi già singoli.
 - **Server**: corretto l'errore 500 quando entrambe le conversazioni partivano da un prompt salvato. `Engine(converse=, stream=, drafts=)`.
 - **Glimmer** in chat e server (`glimmer_chat.py`), verifica fino a 32 token per lettura. [Prove](docs/glimmer.md#chat-e-server).
 - **OpenCode**: `scripts/opencode-orion.md` fa copiare i dati nei riassunti, riassunti in parallelo spenti.
 - **Qwen4 contro Unsloth** ([rapporto](docs/qwen4-unsloth.md)): a parità di Q4 lettura quasi 9×, generazione 2,5×. IQ2 in Unsloth è più rapido e pari sui quesiti con ragionamento, ma ha sbagliato un nome in 2 compiti da agente su 3.
-- **Proposto all'utente, senza risposta:** verifica esatta di più token per Qwen4, primo passo del tuo studio su DFlash-2.
 - `docs/guida.md` nuova. Stato vecchio in `docs/storico.md`.
 
 ### 2026-12-22 · Claude Code completato — server con contesto automatico e avvio unico

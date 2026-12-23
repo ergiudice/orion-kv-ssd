@@ -205,6 +205,43 @@ class ExpertCache:
             for i,c in enumerate(self.frequencies):
                 self.frequencies[i] = Counter({k:v//2 for k,v in c.items() if v>1})
 
+    def active_rows(self, i, rows):
+        """Packed weights for several tokens of layer i, each in router order.
+        Every missing expert is read once. No prediction: the drafts already
+        fill the wait."""
+        if self.pending:
+            raise RuntimeError("Prefetch fuori sequenza")
+        bank, ready = self.rows[i], {}
+        wanted = []
+        for ids in rows:
+            if len(ids)!=8 or min(ids)<0 or max(ids)>=256 or len(set(ids))!=8:
+                raise ValueError("Selezione degli esperti non valida")
+            self.stats['requests'] += 8
+            self.frequencies[i].update(ids)
+            for e in ids:
+                if e in ready or e in wanted:
+                    self.stats['hits'] += 1
+                elif e in bank:
+                    self.stats['hits'] += 1
+                    self._touch(i, e)
+                    ready[e] = bank[e]
+                else:
+                    wanted.append(e)
+        jobs = {e: [self.pool.submit(self._read_part, spec, e) for spec in self.layout[i]]
+                for e in wanted}
+        for e, parts in jobs.items():
+            ready[e] = self._admit(i, e, [job.result() for job in parts])
+            self._account(i)
+        return [tuple(zip(*(ready[e] for e in ids))) for ids in rows]
+
+    def advance(self, count):
+        """After a pass over several tokens, keep the predictor's alignment."""
+        self.matches = None
+        before, self.step = self.step, self.step + count
+        if self.step//8 != before//8:
+            for i,c in enumerate(self.frequencies):
+                self.frequencies[i] = Counter({k:v//2 for k,v in c.items() if v>1})
+
     def active(self, i, ids):
         """Return packed weights in router order, including all cache misses."""
         ids = tuple(map(int,ids))
@@ -262,7 +299,10 @@ class ExpertCache:
 
     def compute(self, i, x, choices):
         ids, prob = choices
-        g,u,d = self.active(i,np.asarray(ids)[0])
+        return self.apply(i, x, prob, self.active(i,np.asarray(ids)[0]))
+
+    def apply(self, i, x, prob, weights):
+        g,u,d = weights
         kg,ku,kd = [entry[1] for entry in self.layout[i]]
         gate = qmv(x,g,kg,512,2048)
         up = qmv(x,u,ku,512,2048)
