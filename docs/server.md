@@ -49,6 +49,7 @@ Con temperatura 0, quando le ultime parole generate compaiono già nella convers
 | Defiant, 12 richieste reali di OpenCode rieseguite | 8,2 | 10,1 | 12/12 richieste |
 | Qwen4, riscrivere un file | 6,2 | 13,3 | 120/120 |
 | Qwen4, 9 richieste reali di OpenCode rieseguite | 7,0 | 7,8 | 9/9 richieste |
+| Le stesse con il [modello ausiliario DFlash-2](qwen4.md#modello-ausiliario-dflash-2) | 6,8–7,0 | 8,6–8,8 | 9/9 richieste |
 
 I primi casi sono favorevoli per costruzione. Il guadagno atteso con un agente è quello delle richieste reali. Dati in `results/lookup-22dec/` e `results/agente-22dec/`.
 

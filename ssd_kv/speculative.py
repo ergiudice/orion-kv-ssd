@@ -310,7 +310,10 @@ class ExactLookup:
     replay and no near-tie guard: the answer is the greedy one by construction.
 
     A pass over n tokens costs about (0.75 + 0.26 n) single steps
-    (results/qwen4-unsloth-22dec/verify.py); `scale` follows the machine."""
+    (results/qwen4-unsloth-22dec/verify.py); `scale` follows the machine.
+
+    With a DFlash-2 draft on the session (qwen4_dflash.py) new text is proposed
+    too, wherever a long repeat is not found."""
 
     def __init__(self, session, text, width=15, ngram=3):
         self.s, self.width = session, width
@@ -318,11 +321,26 @@ class ExactLookup:
         self.fed = []
         self.rates = [0.5, 0.8]        # short and long matches
         self.t_plain, self.scale = None, 1.0
-        self.stats = dict(cycles=0, drafted=0, accepted=0, plain=0, verify_s=0.0)
+        self.draft = getattr(session, "draft", None)
+        # single steps saved per proposal asked, how many asked, tokens to wait
+        self.gain, self.asked, self.pause = 0.0, 0, 0
+        self.stats = dict(cycles=0, drafted=0, accepted=0, plain=0, verify_s=0.0,
+                          draft_s=0.0, model_drafted=0, model_accepted=0)
 
     @staticmethod
     def cost(n):
         return 0.75 + 0.26 * n
+
+    def _weigh(self, saved):
+        """`saved`: single steps saved by one request to the draft. Leave it
+        alone for a while when it keeps costing more than it gives. Slow and
+        bounded on purpose: the first passes read cold experts from the SSD,
+        and a brake on raw seconds stopped drafts that paid
+        (results/qwen4-dflash2-23dec/perche.log)."""
+        self.asked += 1
+        self.gain = Speculator._ema(self.gain, max(-1.0, saved), 0.05)
+        if self.asked >= 24 and self.gain < -0.08:
+            self.gain, self.asked, self.pause = 0.0, 0, 32
 
     def _width(self, room, kind):
         a, best, value = min(self.rates[kind], 0.99), 0, 1.0
@@ -331,6 +349,23 @@ class ExactLookup:
             if speed > value:
                 best, value = w, speed
         return best
+
+    def _model(self, token, room):
+        """The draft model's proposal, cut where one more token stops paying.
+        The selector is somewhat too sure of itself, hence the exponent
+        (results/qwen4-dflash2-23dec/accept.log)."""
+        if self.pause:
+            self.pause -= 1
+            return []
+        drafts, sure = self.draft.chain(token, len(self.s.tokens), room)
+        best, value, chance, expected = 0, 1.0, 1.0, 1.0
+        for w, p in enumerate(sure, 1):
+            chance *= p ** 1.5
+            expected += chance
+            speed = expected / (self.cost(w + 1) * self.scale)
+            if speed > value:
+                best, value = w, speed
+        return drafts[:best]
 
     def iter_tokens(self, logits, limit, stops=()):
         s, st = self.s, self.stats
@@ -346,6 +381,16 @@ class ExactLookup:
                                             len(self.repeats.text) - at)
             width = self._width(room, kind) if room > 0 else 0
             drafts = self.repeats.text[at:at+width] if width else []
+            spent, asked = 0.0, False
+            if self.draft and not (drafts and kind):
+                open_ = min(limit, s.verify_room()) - 1
+                # One plain step first, to know what a draft has to beat.
+                if open_ > 0 and self.t_plain:
+                    tick, asked = time.perf_counter(), not self.pause
+                    drafts = self._model(token, open_) or drafts
+                    spent = time.perf_counter() - tick
+                    st["draft_s"] += spent
+            model = asked and bool(drafts)
             drafts = drafts[:next((i for i, t in enumerate(drafts) if t in stops), len(drafts))]
             tick = time.perf_counter()
             if not drafts:
@@ -353,7 +398,9 @@ class ExactLookup:
                 token, held = mx.argmax(y).item(), [token]
                 self.t_plain = Speculator._ema(self.t_plain, time.perf_counter() - tick)
                 st["plain"] += 1
-                if room > 0:
+                if asked:
+                    self._weigh(-spent / self.t_plain)
+                elif room > 0:
                     # Not worth it now: let the estimate recover slowly.
                     self.rates[kind] = min(0.8, self.rates[kind] + 0.02)
                 self.fed += held
@@ -364,12 +411,19 @@ class ExactLookup:
                 accepted += 1
             s.commit(accepted + 1)
             self.fed += [token, *drafts[:accepted]]
-            spent = time.perf_counter() - tick
+            waited, spent = spent, time.perf_counter() - tick
             if self.t_plain:
                 seen = spent / (self.t_plain * self.cost(len(drafts) + 1))
                 self.scale = Speculator._ema(self.scale, min(3.0, max(0.5, seen)), 0.2)
-            self.rates[kind] = Speculator._ema(self.rates[kind],
-                                               accepted / min(accepted + 1, len(drafts)))
+                if asked:
+                    self._weigh(accepted + 1 - self.cost(len(drafts) + 1) * self.scale
+                                - waited / self.t_plain)
+            if model:
+                st["model_drafted"] += len(drafts)
+                st["model_accepted"] += accepted
+            else:
+                self.rates[kind] = Speculator._ema(self.rates[kind],
+                                                   accepted / min(accepted + 1, len(drafts)))
             st["cycles"] += 1
             st["drafted"] += len(drafts)
             st["accepted"] += accepted

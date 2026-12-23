@@ -1,0 +1,172 @@
+"""DFlash-2 drafts for Qwen4-35B-A3B (RadixArk, Apache-2.0), checked by Qwen4.verify.
+
+Same network as dflash.Draft with three differences: BF16 Safetensors instead
+of GGUF, a causal block (a shorter block gives the same first proposals), and
+target features taken after the hyper-connection mix that feeds attention, in
+the layer after each one listed by the checkpoint. References: the model card
+and config.json, and llama.cpp fork 92dac8bff (LLAMA_LAYER_INPUT_ATTN_MIX).
+
+The draft only proposes. A missing or stale context lowers the number of
+accepted tokens and never changes the text.
+"""
+import copy
+import json
+from pathlib import Path
+
+import mlx.core as mx
+import numpy as np
+
+from .dflash import Draft as Block
+
+NAMES = {
+    "candidate_selector.hidden_projection": "selector_hidden",
+    "candidate_selector.predecessor_codebook": "selector_predecessor",
+    "candidate_selector.successor_codebook": "selector_successor",
+    "fc": "fc", "hidden_norm": "enc.output_norm", "norm": "output_norm",
+    "input_layernorm": "attn_norm", "post_attention_layernorm": "ffn_norm",
+    "attention_conv.base_kernel": "attn_conv_base",
+    "attention_conv.kernel_projection": "attn_conv_proj",
+    "mlp_conv.base_kernel": "ffn_conv_base", "mlp_conv.kernel_projection": "ffn_conv_proj",
+    "mlp.gate_proj": "ffn_gate", "mlp.up_proj": "ffn_up", "mlp.down_proj": "ffn_down",
+    "self_attn.q_proj": "attn_q", "self_attn.k_proj": "attn_k", "self_attn.v_proj": "attn_v",
+    "self_attn.o_proj": "attn_output", "self_attn.q_norm": "attn_q_norm",
+    "self_attn.k_norm": "attn_k_norm",
+}
+
+
+def rename(key):
+    key = key.removesuffix(".weight")
+    if key.startswith("layers."):
+        _, layer, rest = key.split(".", 2)
+        return f"blk.{layer}.{NAMES[rest]}"
+    return NAMES[key]
+
+
+class Draft(Block):
+    causal = True
+    traditional = False
+    bits = 8
+
+    def __init__(self, folder, target):
+        folder = Path(folder)
+        c = json.loads((folder / "config.json").read_text())
+        d = c["dflash_config"]
+        if (c.get("architectures") != ["DFlash2DraftModel"] or not c.get("is_causal")
+                or c["hidden_size"] != 2048 or c["vocab_size"] != 248320
+                or c["rope_theta"] != c["rope_parameters"]["rope_theta"]
+                or d["output_multiplier"] != 1.0 or d["final_logit_softcapping"] is not None):
+            raise ValueError("Bozza DFlash-2 non compatibile con Qwen4-35B-A3B")
+        self.layers, self.dim = c["num_hidden_layers"], c["hidden_size"]
+        self.heads, self.kv_heads = c["num_attention_heads"], c["num_key_value_heads"]
+        self.head_dim, self.eps = c["head_dim"], c["rms_norm_eps"]
+        self.base, self.window = float(c["rope_theta"]), c["sliding_window"]
+        self.block, self.mask_token = d["block_size"], d["mask_token_id"]
+        self.kernel, self.group = d["conv_kernel_size"], d["conv_group_size"]
+        self.top_k = d["selector_top_k"]
+        # The checkpoint lists the blocks whose output it reads.
+        self.targets = [i + 1 for i in d["target_layer_ids"]]
+        self.layers_read = frozenset(self.targets)
+        self.weights = target.weights
+        self.q, self.vec = {}, {}
+        for key, w in mx.load(str(folder / "model.safetensors")).items():
+            name = rename(key)
+            if w.ndim == 2 and "selector_p" not in name and "selector_s" not in name:
+                self.q[name] = mx.quantize(w.astype(mx.float16), group_size=64, bits=self.bits)
+                mx.eval(self.q[name])
+            else:
+                self.vec[name] = w if w.ndim == 2 else w.astype(mx.float32)
+                mx.eval(self.vec[name])
+            del w
+        self.nbytes = (sum(v.nbytes for v in self.vec.values())
+                       + sum(t.nbytes for v in self.q.values() for t in v))
+        self.reset()
+
+    def sibling(self):
+        """The same weights for another conversation, with its own context."""
+        other = copy.copy(self)
+        other.reset()
+        return other
+
+    def reset(self):
+        super().reset()
+        self.pending, self.pending_end = [], 0
+
+    def _mm(self, name, x):
+        w, s, b = self.q[name]
+        return mx.quantized_matmul(x, w, s, b, transpose=True, group_size=64, bits=self.bits)
+
+    def _embed(self, tokens):
+        return self.weights.embedding("token_embd", tokens)
+
+    def _logits(self, hidden):
+        rows = [hidden[r:r+1].astype(mx.float16) for r in range(hidden.shape[0])]
+        return mx.concatenate(self.weights.matvecs("output", rows)).astype(mx.float32)
+
+    # -- context -------------------------------------------------------------
+    def last(self, tiles):
+        """The rows of a long prompt that the sliding window can still see."""
+        kept, size = [], 0
+        for x in reversed(tiles):
+            kept.insert(0, x[-(self.window - size):])
+            size += len(kept[0])
+            if size == self.window:
+                break
+        out = mx.contiguous(mx.concatenate(kept).astype(mx.float16))
+        mx.eval(out)
+        return out
+
+    def note(self, start, taps):
+        """Features of the tokens kept at `start`. They enter the draft's
+        context when it is next needed."""
+        rows = mx.concatenate(taps, axis=1).astype(mx.float16)
+        end = self.pending_end if self.pending else self.kv_end
+        if start != end:
+            self.flush()
+            self._keep(start)
+        self.pending.append((start, rows))
+        self.pending_end = start + len(rows)
+        if sum(len(r) for _, r in self.pending) >= 64:
+            self.flush()
+
+    def _keep(self, end):
+        """Forget what follows `end` (a rewound conversation) or, if the
+        context would have a hole, all of it."""
+        drop = self.kv_end - end
+        n = 0 if self.kv[0] is None else self.kv[0][0].shape[2]
+        if 0 <= drop < n:
+            self.kv = [(k[:, :, :n-drop], v[:, :, :n-drop]) for k, v in self.kv]
+            self.kv_end = end
+        else:
+            self.kv, self.kv_end = [None] * self.layers, 0
+
+    def flush(self):
+        if self.pending:
+            start = self.pending[0][0]
+            rows = mx.concatenate([r for _, r in self.pending])
+            self.pending = []
+            self.inject(rows, start)
+
+    # -- proposals -----------------------------------------------------------
+    def chain(self, anchor, start, n):
+        """Up to n tokens after `anchor`, and how sure the selector is of each."""
+        self.flush()
+        n = min(n, self.block - 1)
+        if n < 1 or self.kv_end != start:
+            return [], []
+        cand, scores = self._lattice(anchor, start, n)
+        tokens, sure, j = [], [], 0
+        for p in range(n):
+            row = scores[p, j]
+            j = int(np.argmax(row))
+            tokens.append(int(cand[p, j]))
+            sure.append(float(1 / np.exp(row - row[j]).sum()))
+        return tokens, sure
+
+
+def attach(session, folder=Path(".models/qwen4-dflash2")):
+    """Give a Qwen4 session the draft if it was downloaded. Its memory comes
+    out of the same budget: the expert cache measures the whole process."""
+    folder = Path(folder)
+    if session.bank and all((folder / f).is_file() for f in ("config.json", "model.safetensors")):
+        session.draft = Draft(folder, session)
+    return session

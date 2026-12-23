@@ -54,6 +54,6 @@ Orion rende praticabili con Q4 contesti che Unsloth accetta ma legge troppo lent
 
 Pochi esercizi, una prova per caso salvo il compito da agente. Le differenze di uno o due punti non sono significative. La correzione è automatica e severa sul formato. Gli errori di IQ2 sui nomi sono stati osservati in un solo compito. Script in `results/qwen4-unsloth-22dec/` e `results/agente-22dec/`, non versionati.
 
-## Prossimo passo utile
+## Dopo il confronto
 
-La generazione è il punto debole di Orion. Dal 23 dicembre Qwen4 [verifica più token insieme](qwen4.md#verifica-di-più-token) e ripropone il testo già presente: +11% con richieste reali, 2,1× quando riscrive un file. Le tabelle qui sopra sono precedenti. Per il testo nuovo serve un modello ausiliario. Vedi lo studio di Codex su DFlash-2 nello [storico](storico.md).
+Le tabelle qui sopra precedono due aggiunte del 23 dicembre: la [verifica di più token](qwen4.md#verifica-di-più-token) e il [modello ausiliario DFlash-2](qwen4.md#modello-ausiliario-dflash-2). Misurato rispetto a Orion stesso: 1,64× su testi nuovi, 1,93× su un documento di 14.000 token, +25% con richieste reali di un agente, sempre con gli stessi token. Il confronto con Unsloth non è stato ripetuto.

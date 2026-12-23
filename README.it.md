@@ -6,6 +6,8 @@ Prototipo locale per Mac Apple Silicon. Durante l’elaborazione del prompt e la
 
 Qwen4 supporta l'opzione `--packed-reuse` per le pagine KV miste quando il mirror GPU non copre il contesto. Con 32 MiB dedicati al riuso, ciascuno dei dieci livelli sparsi può trattenere 216 pagine compresse anziché 51 decodificate. Il [confronto a 128K](docs/qwen4-riuso-128k.md) verifica risposte, letture KV e tempi.
 
+Con il modello ausiliario DFlash-2 di RadixArk in `.models/qwen4-dflash2`, chat e server Qwen4 propongono più token alla volta e li verificano tutti in modo esatto. A temperatura 0 il testo resta identico token per token: 5,3 → 8,8 tok/s su cinque testi nuovi a 8 GiB, 6,8–7,0 → 8,6–8,8 su nove richieste reali di un agente a 12 GiB (M4, 24 GiB). [Installazione e misure](docs/qwen4.md#modello-ausiliario-dflash-2).
+
 Con Qwen4 e un budget `--memory-gib` positivo, l'opzione sperimentale `--global-experts` condivide la memoria degli esperti fra i livelli. Nella chat `ssd_kv.document --model qwen4 --head-index`, usa `/recall Dov'è l'auto?` per cercare nei tuoi messaggi precedenti. L'indice conserva chiavi compresse in file temporanei senza cifratura e mostra fino a tre anteprime. Può proporre messaggi irrilevanti e non li inserisce nel prompt. Vedi le [prove a 128K con 8 e 12 GiB](docs/qwen4-cache-globale.md).
 
 **Muse-Glimmer 1.5 30B** (GGUF Q4_K_M) risponde in chat e dal server leggendo dall'SSD i pesi che non entrano in RAM. Le bozze DFlash vengono verificate e i token restano quelli del decode normale, a circa 1 s per token. [Uso, misure e limiti](docs/glimmer.md).

@@ -91,7 +91,31 @@ Per i modelli densi del percorso standard le nuove opzioni sono facoltative.
 | Racconto nuovo | invariato |
 | 9 richieste reali di un agente | identiche, 7,0 → 7,8 tok/s, fino a +26% dove riscrive codice |
 
-L'ultima riga è il caso realistico. La verifica è la base per un modello ausiliario, che proporrebbe anche testo nuovo. Script in `results/qwen4-unsloth-22dec/`.
+L'ultima riga è il caso realistico con le sole proposte dal testo. Script in `results/qwen4-unsloth-22dec/`.
+
+## Modello ausiliario DFlash-2
+
+[RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (Apache 2.0) propone fino a 7 token di testo nuovo, `verify` li controlla tutti. **La risposta resta quella greedy, token per token.** Chat e server lo usano da soli se trovano i file, `--no-drafts` lo spegne nel server. Serve un `--memory-gib` positivo e temperatura 0.
+
+```bash
+mkdir -p .models/qwen4-dflash2 && for f in config.json model.safetensors; do curl -fL -o .models/qwen4-dflash2/$f https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/main/$f; done
+```
+
+- **File:** 790 MB, SHA-256 `50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d`. In RAM 514 MiB a 8 bit, dentro lo stesso budget: li cede la cache degli esperti.
+- **Ingressi:** l'uscita del mix che precede l'attenzione negli strati 20, 24, 28, 32 e 36, come nel [fork di llama.cpp](https://github.com/n-belokopytov/llama.cpp/commit/92dac8bff80215025c82274d9760259e159ce340). Contesto proprio di 2.048 token, riallineato quando la conversazione torna indietro (`qwen4_dflash.py`).
+- **Quanti token verificare:** decide la sicurezza del selettore contro il costo del passaggio. Le ripetizioni lunghe hanno la precedenza. Se per almeno 24 proposte il bilancio è in perdita, pausa di 32 token.
+- L'ausiliario è addestrato sul Qwen4 originale. Con la variante Uncensored locale un ciclo rende in media 3,3 token su un racconto, 3,4 sul codice, 4,6 in matematica, se si verificano tutte le 7 proposte.
+
+| Prova del 23 dicembre 2026, M4 24 GiB | Un token alla volta | Con DFlash-2 | Token identici |
+|---|---:|---:|---|
+| Cinque testi nuovi, 8 GiB | 5,3 tok/s | 8,8 (1,64×) | 1.500/1.500 |
+| di cui racconto / codice / matematica / spiegazione / JSON | | 1,28 / 1,70 / 1,87 / 1,61 / 1,80× | |
+| Documento di circa 14.000 token, tre domande, 8 GiB | 5,1 | 9,8 (1,93×) | 1.050/1.050 |
+| 9 richieste reali di un agente, 12 GiB, due prove | 6,8–7,0 | 8,6–8,8 (+25–26%) | 9/9 richieste |
+
+Con le richieste reali il guadagno va da zero a +68% secondo la richiesta. Il documento è stato misurato prima di rendere meno sensibile la pausa. La lettura del prompt non cambia. Una prova per riga salvo l'ultima, con altre app aperte: contano i rapporti. Dati in `results/qwen4-dflash2-23dec/`.
+
+## Budget e velocità
 
 **Budget di memoria**, stesse quattro richieste, 594 token identici. Una prova per 8 e 16 GiB, due per 12.
 

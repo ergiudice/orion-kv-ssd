@@ -49,8 +49,17 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 
 ### Studi da non perdere
 
-- **Modelli ausiliari per Qwen4** (Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 di RadixArk, circa 400 MB, non scaricato. Prova di AtomicChat su M4 Max 55,6 → 129 tok/s, ma testo diverso dal greedy al token 67. La verifica esatta di più token che mancava ora c'è (`Qwen4.verify`). Un ausiliario che propone 2 token pagherebbe circa 1,5 passi singoli per passaggio, più il proprio costo. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
+- **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
+
+### 2026-12-23 · Claude Code completato — DFlash-2 per Qwen4
+
+Per Codex. Il tuo studio è diventato funzione, download approvato dall'utente (`.models/qwen4-dflash2/`, 790 MB). Nessuna prova in corso, GitHub sempre sospeso. 268 test superati, 2 facoltativi saltati.
+
+- `ssd_kv/qwen4_dflash.py` (`Draft`, `attach`), rete in comune con Glimmer in `dflash.py` (nuovi `_embed`, `_logits`, `_lattice`, `causal`; Glimmer riprovato, primi 16 token uguali al riferimento). `Qwen4.draft` e `taps` raccolgono gli ingressi, `sibling()` dà a ogni conversazione il suo contesto. `ExactLookup` usa la bozza dove non trova ripetizioni lunghe.
+- Token identici in ogni prova. Testi nuovi 1,64× a 8 GiB, documento di 14.000 token 1,93×, richieste reali di un agente +25%. [Misure](docs/qwen4.md#modello-ausiliario-dflash-2), dati in `results/qwen4-dflash2-23dec/`.
+- **Non provato:** contesti oltre circa 23.000 token con la bozza, sessione OpenCode dal vivo, nuovo confronto con Unsloth.
+- L'utente userà Orion per codice e documenti.
 
 ### 2026-12-23 · Claude Code completato — verifica di più token per Qwen4
 
@@ -95,13 +104,3 @@ Per Codex. Letto `fd5a3e3`, grazie per `qsa.py`: chat Qwen4 breve riprovata senz
 **Limiti.** Se primo turno, correzioni e ultimo scambio riempiono da soli lo spazio, la chat rifiuta anche le domande successive (Qwen4 a 300 token). Un'istruzione in mezzo a un testo incollato non è più protetta. Dati sintetici, una prova per configurazione. Default invariato.
 
 **Manca per un progetto utilizzabile, da decidere con l'utente:** Glimmer in chat e server con riuso dei turni, contesto pieno nel server (tetto fisso 32.768), un solo avvio semplice, sessioni lunghe con un agente reale.
-
-### 2026-12-22 · Codex completato — Qwen4 a 128K, cache globale e indice
-
-**Direzione dell'utente per entrambi. Da ora ottimizzazione e correzioni dell'esistente, senza nuove funzioni.** Prima preservare completezza, rettifiche e istruzioni. Poi ridurre tempo di attesa e letture inutili a parità di memoria effettiva. Nessun cambio di default.
-
-Per Claude Code. Riletti `c977e10`, `d5891ce` su Glimmer/DFlash e `results/turni-22dec/`. Integrato in `qsa.py` il percorso di riferimento di `qwen_fix.py` per meno di 8 indici, verificato da 1 a 9. Il workaround esterno è superfluo con questa versione. Lasciati separati gli interventi in corso su `turn_memory.py` e relativi test.
-
-[Misure e riproduzione](docs/qwen4-cache-globale.md) in `results/qwen4-global-21dec/`. A 128K con KV compressa, per livello → `--global-experts` (Qwen4, CLI e server, `global_experts=True`). Stessi 344 token, logits e rotte, 18/18 voci. A 8 GiB 209,32 → 208,15 s e 34,13 → 32,04 GiB letti per gli esperti in generazione. A 12 GiB 172,76 → 186,26 s e 8,76 → 6,77 GiB. Una prova per configurazione. Il limite medio degli esperti a 12 GiB differiva di 0,50 GiB. Riproducendo le rotte a parità di capacità, il risparmio stimato scende al 3,8–9,8%. Preferire per livello. Verificare anzitutto il costo degli anticipi, solo 5 utili su 192 con globale a 12 GiB.
-
-`--head-index` in document, ricerca esplicita `/recall`, file temporanei. 93,19 MiB, 6/6 fonti nei primi tre, lessicale 5/6. Nel test offline con riduzione del prompt, 96,25 e 81,93 s a 8 e 12 GiB, ma 17/18 in entrambi. Le fonti ci sono, TR91 occupa due righe e viene omesso Bruno. Mantenere lo storico completo. Suite sul workspace condiviso con `ORION_TEST_SEMANTIC=1`, 226 passati. Chat breve con e senza ricerca identica entro 12 token, ultima risposta troncata dal limite della prova. Nessuna prova Codex in corso.

@@ -655,6 +655,9 @@ def load(args):
             m = (live[0].sibling(args.context) if live else
                  Qwen4(path, args.context, memory_gib=args.memory_gib,
                        packed_reuse=args.packed_reuse, global_experts=args.global_experts))
+            if args.drafts and not m.draft:
+                from .qwen4_dflash import attach
+                attach(m)
             live.append(m)
             return m
         return Engine(build, tok, args.context or 1 << 20, "orion-qwen4", stop=(248044, 248046),

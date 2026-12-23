@@ -10,6 +10,8 @@ This is a research prototype for single-request, text-only inference. The standa
 
 Qwen4 supports optional `--packed-reuse` for mixed KV pages outside the full GPU mirror. At a 32 MiB reuse budget, each of the ten sparse layers can retain 216 compressed pages instead of 51 decoded pages. See the [128K comparison](docs/qwen4-riuso-128k.md) for answer checks, KV reads and latency.
 
+With RadixArk's DFlash-2 draft in `.models/qwen4-dflash2`, Qwen4 chat and server propose several tokens at a time and verify each one exactly. Greedy output stays identical token for token: 5.3 → 8.8 tok/s on five new texts at 8 GiB, 6.8–7.0 → 8.6–8.8 on nine real agent requests at 12 GiB (M4, 24 GiB). [Setup and measurements](docs/qwen4.md#modello-ausiliario-dflash-2).
+
 Qwen4's experimental `--global-experts` pools expert memory across layers at a positive `--memory-gib` target. In `ssd_kv.document --model qwen4 --head-index`, type `/recall Where is the car?` to search earlier user messages. The index stores unencrypted compressed keys in temporary files and returns up to three candidate previews. It can suggest unrelated messages and never inserts them into the prompt. See the [128K tests at 8 and 12 GiB](docs/qwen4-cache-globale.md).
 
 **Muse-Glimmer 1.5 30B** (Q4_K_M GGUF) answers in the terminal chat and through the server while reading from the SSD the weights that do not fit in RAM. DFlash drafts are verified and the tokens are those of the normal decode, at about 1 s per token. [Usage, measurements and limits](docs/glimmer.md).

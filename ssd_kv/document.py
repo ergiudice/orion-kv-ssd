@@ -117,6 +117,9 @@ def main():
         limit = None if args.suffix is None else len(prefix) + args.suffix
         session = Qwen4(model_path, limit, memory_gib=args.memory_gib,
                         packed_reuse=args.packed_reuse, global_experts=args.global_experts)
+        if args.chat:
+            from .qwen4_dflash import attach
+            attach(session)
     else:
         model_path = Path(".models") / args.model
         model, tok = load_local(model_path)

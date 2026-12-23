@@ -161,6 +161,8 @@ class Qwen4:
         # Weights and the expert cache, shared with sibling conversations.
         self.shared = dict(users=1, owner=None)
         self.prediction = None
+        self.draft = None       # qwen4_dflash.Draft, fed with the inputs of its layers
+        self.taps = {}
         self.options = (page, bits, scratch, reuse, ram, disk, memory_gib)
         self.packed_reuse = packed_reuse
         try:
@@ -192,6 +194,7 @@ class Qwen4:
         other = Qwen4.__new__(Qwen4)
         other.weights, other.bank, other.shared = self.weights, self.bank, self.shared
         other.cache, other.progress, other.prediction = None, None, None
+        other.draft, other.taps = self.draft and self.draft.sibling(), {}
         other.options = self.options
         other.packed_reuse = self.packed_reuse
         page, bits, scratch, reuse, ram, disk, memory_gib = self.options
@@ -285,6 +288,8 @@ class Qwen4:
         if i == 1:
             x = self.ple(x, hashes, w)
         h, inject = mix(x, w, 'hc_attn')
+        if self.draft and i in self.draft.layers_read:
+            self.taps[i] = h
         def project(key, values):
             return self.weights.matvec(f'blk.{i}.{key}', values)
         if i in self.sparse:
@@ -311,6 +316,8 @@ class Qwen4:
         def project(key, values):
             return self.weights.matvecs(f'blk.{i}.{key}', values)
         mixed = [mix(x, w, 'hc_attn') for x in rows]
+        if self.draft and i in self.draft.layers_read:
+            self.taps[i] = [h for h, _ in mixed]
         if i in self.sparse:
             outs, trial["index"][i] = self.sparse[i].verify([h for h, _ in mixed], project)
         else:
@@ -379,6 +386,9 @@ class Qwen4:
             self.sparse[i].bank, self.sparse[i].tail = after[count-1]
         self.expert_counts += [8]*(40*count)
         self.bank.advance(count)
+        if self.draft:
+            self.draft.note(trial["start"], [mx.concatenate(self.taps[i][:count])
+                                             for i in self.draft.targets])
 
     def layer(self, i, tiles, hashes, decode):
         w = partial(self.layer_weight, i)
@@ -387,6 +397,8 @@ class Qwen4:
                 tiles[j] = self.ple(x, hashes[j], w)
                 mx.eval(tiles[j], self.ple_state)
         mixed = [mix(x, w, 'hc_attn') for x in tiles]
+        if self.draft and i in self.draft.layers_read:
+            self.taps[i] = self.draft.last([m[0] for m in mixed])
         if i in self.sparse:
             outputs = self.sparse[i]([m[0] for m in mixed], decode)
         else:
@@ -488,6 +500,9 @@ class Qwen4:
                 raise FloatingPointError("Logits non finiti")
             if self.bank and not decode:
                 self.weights.finish_dense()
+            if self.draft:
+                taps = [self.taps[i] for i in self.draft.targets]
+                self.draft.note(len(self.tokens)-len(taps[0]), taps)
             return y
         except BaseException:
             self.close()

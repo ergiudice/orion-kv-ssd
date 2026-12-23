@@ -39,6 +39,8 @@ def q4_0_to_mlx(raw, rows, cols):
 
 
 class Draft:
+    causal = False   # whether a block position sees only those before it
+
     def __init__(self, path, target):
         reader = gguf.GGUFReader(str(path), mode="r")
         meta = {k: v.contents() for k, v in reader.fields.items()}
@@ -101,6 +103,9 @@ class Draft:
         w, s, b = self.q[name]
         return mx.quantized_matmul(x, w, s, b, transpose=True, group_size=32, bits=4)
 
+    def _embed(self, tokens):
+        return self.target.weights.embedding("token_embd", tokens)
+
     def _rope(self, t, start):
         return mx.fast.rope(t, self.head_dim, traditional=self.traditional, base=self.base,
                             scale=1.0, offset=start)
@@ -142,7 +147,7 @@ class Draft:
 
     def _forward(self, tokens, start):
         T = len(tokens)
-        h = self.target.weights.embedding("token_embd", np.asarray(tokens, np.int64)).astype(mx.float32)
+        h = self._embed(np.asarray(tokens, np.int64)).astype(mx.float32)
         qpos = mx.arange(start, start + T)[:, None]
         for i in range(self.layers):
             b = f"blk.{i}."
@@ -162,9 +167,12 @@ class Draft:
             if n:
                 k = mx.concatenate([ctx[0], k], axis=2)
                 v = mx.concatenate([ctx[1], v], axis=2)
-            # non-causal: the block sees itself and the context inside the window
+            # the block sees the context inside the window and itself
             kpos = mx.concatenate([mx.arange(self.kv_end - n, self.kv_end), mx.arange(start, start + T)])[None]
-            mask = mx.where(qpos - kpos < self.window, 0.0, -mx.inf).astype(mx.float16)
+            seen = qpos - kpos < self.window
+            if self.causal:
+                seen = seen & (kpos <= qpos)
+            mask = mx.where(seen, 0.0, -mx.inf).astype(mx.float16)
             o = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.head_dim ** -0.5, mask=mask)
             o = o[0].transpose(1, 0, 2).reshape(T, -1)
             o = self._mm(b + "attn_output", o).astype(mx.float32)
@@ -177,6 +185,28 @@ class Draft:
             h = h + self._conv(f.astype(mx.float32), dyn, self.vec[b + "ffn_conv_base"], 1)
         return mx.fast.rms_norm(h, self.vec["output_norm"], self.eps)
 
+    def _logits(self, hidden):
+        from .qmv import qmm
+        if not hasattr(self.target, "head"):
+            self.target.head = self.target._packed("output")
+        packed, kind, (height, width) = self.target.head
+        return qmm(hidden.astype(mx.float16), packed, kind, height, width).astype(mx.float32)
+
+    def _lattice(self, anchor, start, n):
+        """Candidates (n, K) for the n positions after `anchor`, and the score
+        of each one after each candidate of the previous position (n, K, K)."""
+        hidden = self._forward([anchor] + [self.mask_token] * n, start)[1:]
+        logits = self._logits(hidden)
+        cand = mx.argpartition(-logits, self.top_k - 1, axis=1)[:, :self.top_k]
+        unary = mx.take_along_axis(logits, cand, axis=1)
+        gate = self._mm("selector_hidden", hidden)                                     # (n, rank)
+        succ = self.vec["selector_successor"][cand].astype(mx.float32)                 # (n, K, rank)
+        prev_ids = mx.concatenate([mx.array([[anchor]] * self.top_k).T, cand[:-1]])     # (n, K)
+        pred = self.vec["selector_predecessor"][prev_ids].astype(mx.float32)           # (n, K, rank)
+        scores = (pred * gate[:, None]) @ succ.transpose(0, 2, 1) + unary[:, None]     # (n, Kprev, K)
+        mx.eval(cand, scores)
+        return np.array(cand), np.array(scores)
+
     def propose(self, anchor, start, n=None, branches=((0, 3), (1, 2))):
         """A small tree after `anchor` (at `start`): the greedy walk of the
         selector lattice, plus for each (position, length) in `branches` the
@@ -185,22 +215,7 @@ class Draft:
         n = self.block - 1 if n is None else min(n, self.block - 1)
         if n < 1:
             return [anchor], [-1]
-        hidden = self._forward([anchor] + [self.mask_token] * n, start)
-        from .qmv import qmm
-        if not hasattr(self.target, "head"):
-            self.target.head = self.target._packed("output")
-        packed, kind, (height, width) = self.target.head
-        logits = qmm(hidden.astype(mx.float16), packed, kind, height, width).astype(mx.float32)
-        # selector lattice over positions 1..n of the block
-        cand = mx.argpartition(-logits[1:], self.top_k - 1, axis=1)[:, :self.top_k]   # (n, K)
-        unary = mx.take_along_axis(logits[1:], cand, axis=1)
-        gate = self._mm("selector_hidden", hidden[1:])                                 # (n, rank)
-        succ = self.vec["selector_successor"][cand].astype(mx.float32)                 # (n, K, rank)
-        prev_ids = mx.concatenate([mx.array([[anchor]] * self.top_k).T, cand[:-1]])     # (n, K)
-        pred = self.vec["selector_predecessor"][prev_ids].astype(mx.float32)           # (n, K, rank)
-        scores = (pred * gate[:, None]) @ succ.transpose(0, 2, 1) + unary[:, None]     # (n, Kprev, K)
-        mx.eval(cand, scores)
-        cand, scores = np.array(cand), np.array(scores)
+        cand, scores = self._lattice(anchor, start, n)
         # near the end of the text fewer rows are left: drop branches the main walk cannot reach
         branches = [(at, size) for at, size in branches if size > 0 and at + size <= n]
         while branches and n - sum(size for _, size in branches) < max(max(at for at, _ in branches), 1):
