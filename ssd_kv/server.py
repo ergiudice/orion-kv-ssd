@@ -21,7 +21,9 @@ import argparse
 import json
 import os
 import queue
+import select
 import signal
+import socket
 import sys
 import threading
 import time
@@ -440,7 +442,64 @@ def parse_tools(tok, blocks, tools):
     return calls
 
 
+class Turns:
+    """One request at a time, in order, except that a small request without
+    tools gives way to an agent at work. OpenCode asks for a session title next
+    to the first message: served in between, it delayed the agent's next step
+    by 10-14 s on Qwen4 (results/avvio-23dec/tempi.log). A summary of the
+    history also has no tools, but it is long and the agent waits for it."""
+    SMALL = 8000      # characters of messages
+    IDLE = 3.0        # after an answer, before a side request may start
+    TOOL = 60.0       # after a tool call: the agent is running it and will be back
+    LONGEST = 240.0   # a side request never waits more than this
+
+    def __init__(self):
+        self.ready = threading.Condition()
+        # arrival order; the held ones among them; agents waiting or served
+        self.queue, self.held = [], set()
+        self.busy, self.agents, self.quiet = False, 0, 0.0
+
+    def side(self, body):
+        return not body.get("tools") and len(json.dumps(body.get("messages") or [])) < self.SMALL
+
+    def enter(self, body, gone=lambda: False):
+        """Waits for the turn. False if the client left in the meantime."""
+        me, agent, side = object(), bool(body.get("tools")), self.side(body)
+        limit = time.monotonic() + self.LONGEST
+        with self.ready:
+            self.queue.append(me)
+            self.agents += agent
+            try:
+                while True:
+                    now = time.monotonic()
+                    held = side and now < limit and (self.agents or now < self.quiet)
+                    first = next(q for q in self.queue if q is me or q not in self.held)
+                    if not self.busy and not held and first is me:
+                        self.busy = True
+                        return True
+                    if side:
+                        self.held.add(me) if held else self.held.discard(me)
+                    self.ready.wait(0.25 if side else 1.0)
+                    if gone():
+                        self.agents -= agent
+                        return False
+            finally:
+                self.queue.remove(me)
+                self.held.discard(me)
+                self.ready.notify_all()
+
+    def leave(self, body, finish=None):
+        with self.ready:
+            self.busy = False
+            if body.get("tools"):
+                self.agents -= 1
+                self.quiet = time.monotonic() + (self.TOOL if finish == "tool_calls" else self.IDLE)
+            self.ready.notify_all()
+
+
 def make_handler(engine, api_key=None, stats=False):
+    turns = Turns()
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "Orion"
 
@@ -505,6 +564,23 @@ def make_handler(engine, api_key=None, stats=False):
                     raise RequestError("Corpo JSON non valido")
             except (ValueError, json.JSONDecodeError):
                 return self._error(400, "Corpo JSON non valido")
+            if not turns.enter(body, self._gone):
+                return
+            self.result = {}
+            try:
+                self._serve(body)
+            finally:
+                turns.leave(body, self.result.get("finish"))
+
+        def _gone(self):
+            """The client closed the connection while waiting."""
+            try:
+                return bool(select.select([self.connection], [], [], 0)[0]
+                            and not self.connection.recv(1, socket.MSG_PEEK))
+            except OSError:
+                return True
+
+        def _serve(self, body):
             with engine.lock:
                 self.result, self.streaming = dict(error=None), False
                 start = time.time()
@@ -700,7 +776,7 @@ def main():
                         help="cartella privata dove restano i prompt di sistema degli agenti")
     parser.add_argument("--no-prefix-cache", dest="prefix_cache", action="store_const", const=None,
                         help="non salvare i prompt di sistema su disco")
-    parser.add_argument("--prefix-min", type=int, default=1024,
+    parser.add_argument("--prefix-min", type=int, default=256,
                         help="token minimi del prompt di sistema da salvare")
     parser.add_argument("--no-drafts", dest="drafts", action="store_false",
                         help="non proporre testo già presente nella conversazione")

@@ -33,6 +33,8 @@ Durante la lettura di un prompt lungo lo streaming manda un commento SSE ogni 5 
 
 Gli agenti rimandano tutta la conversazione a ogni richiesta. Il server tiene aperte fino a `--slots` conversazioni (2 per impostazione predefinita; con Qwen4 le conversazioni condividono pesi e cache esperti, ognuna con la sua KV) e manda ogni richiesta a quella che ha già il prefisso più lungo. Così la parte già vista non viene ricalcolata (`ssd_kv/conversation.py`). Le richieste non collegate, come il titolo di una sessione, vanno in un'altra conversazione e non cancellano quella dell'agente.
 
+Il server lavora su una richiesta alla volta, in ordine d'arrivo, con un'eccezione (`Turns` in `ssd_kv/server.py`): una richiesta breve senza strumenti, come il titolo di OpenCode, lascia passare l'agente. Parte 3 secondi dopo una risposta finale, oppure se l'agente tace per 60 secondi dopo una chiamata di strumento, e comunque entro 240 secondi. I riassunti della conversazione sono lunghi e non aspettano. Se il client si chiude mentre attende, il posto si libera.
+
 I template riscrivono l'apertura della risposta, per esempio `<think>`, quando la risposta diventa storia. Per questo il server salva un punto di ripresa anche alla fine dei messaggi, prima dell'apertura. `usage.prompt_tokens_details.cached_tokens` riporta i token riusati.
 
 ## Testo già presente
@@ -58,7 +60,7 @@ I primi casi sono favorevoli per costruzione. Il guadagno atteso con un agente �
 Il prompt di sistema di un agente, con la descrizione degli strumenti, è uguale in ogni sessione: per OpenCode circa 9.300 token. Il server lo salva su disco la prima volta e alle sessioni successive lo rilegge, anche dopo un riavvio, invece di ricalcolarlo. Usa le stesse istantanee dei documenti salvati (`ssd_kv/persistence.py`).
 
 - Il confine è la fine dei messaggi di sistema e degli strumenti, ricavata dal template: si rende il prompt di sistema seguito da un messaggio utente segnaposto e si prende il testo fino al segnaposto. Se quei token non sono l'inizio esatto del prompt, non si salva nulla.
-- Si salvano solo prompt di sistema di almeno `--prefix-min` token (1.024). Le richieste senza prompt di sistema, come il titolo, non cambiano.
+- Si salvano solo prompt di sistema di almeno `--prefix-min` token (256, prima 1.024): così anche le istruzioni per il titolo si leggono una volta sola. Le richieste senza prompt di sistema non cambiano.
 - Con il salvataggio attivo il prompt viene sempre elaborato in due pezzi, il prompt di sistema e il resto, sia quando l'istantanea esiste sia quando va creata. Per questo la risposta con il prompt riletto dal disco è identica bit a bit a quella con il prompt calcolato. Rispetto a un unico prefill possono cambiare gli ultimi bit, come per i documenti salvati.
 - La cartella predefinita è `~/Library/Caches/Orion/prefixes` (privata, 0700), condivisa con `ssd_kv.document` e limitata a 24 GiB: oltre si eliminano le copie usate meno di recente. `--prefix-cache CARTELLA` la cambia, `--no-prefix-cache` spegne il salvataggio.
 - La chiave comprende i token, il modello e la configurazione della KV. Se cambia uno dei tre, si crea una nuova copia.
@@ -66,7 +68,7 @@ Il prompt di sistema di un agente, con la descrizione degli strumenti, è uguale
 
 ## OpenCode
 
-`Avvia Orion.command` usa la configurazione [scripts/opencode.json](../scripts/opencode.json) tramite `OPENCODE_CONFIG`, senza modificare quella personale. Con Qwen4 parte dal modello senza ragionamento (`ORION_MODE=-nothink`). A mano, con il server sulla porta 8080:
+`Avvia Orion.command` usa la configurazione [scripts/opencode.json](../scripts/opencode.json) tramite `OPENCODE_CONFIG`, senza modificare quella personale. Con Qwen4 parte dal modello senza ragionamento (`ORION_MODE=-nothink`). Le istruzioni aggiuntive si leggono da `~/Library/Caches/Orion/opencode.md`, che l'avvio copia ogni volta: a mano serve prima `cp scripts/opencode-orion.md ~/Library/Caches/Orion/opencode.md`. Con il server sulla porta 8080:
 
 ```sh
 ORION_PORT=8080 ORION_MODEL=orion-defiant OPENCODE_CONFIG="$PWD/scripts/opencode.json" opencode CARTELLA
@@ -168,6 +170,16 @@ Defiant 9B con OpenCode 2.2, M4 24 GiB, 10,8 GB di swap già in uso alla fine de
   | Otto domande e risposte da due documenti | 24 min 55 s, numeri tutti presenti nelle fonti | 16 min 16 s, numeri tutti presenti nelle fonti |
 
   Il tempo dipende da quanto il modello scrive. Nel terzo compito con ragionamento 16 minuti sono andati in una richiesta che si è ripetuta fino al limite di 8.192 token. La modifica alla chat scritta dall'agente è quella ora nel progetto.
+- **Tempi dei messaggi semplici** con `orion-qwen4-nothink` (23 dicembre 2026, `opencode run`, cartella con un solo file, una prova per caso, `results/avvio-23dec/`). Server pronto in 6 s.
+
+  | Messaggio | Cartella nuova, prima → dopo | Cartella già usata, prima → dopo |
+  |---|---:|---:|
+  | «ciao» | 57 → 52 s | 10 → 5 s |
+  | «Come stai?» | 28 → 6 s | 27 → 7 s |
+  | «Leggi note.txt e dimmi di che colore è il progetto» | 47 → 29 s | 46 → 30 s |
+
+  Contano il titolo servito dopo l'agente e le istruzioni di [scripts/opencode-orion.md](../scripts/opencode-orion.md): risposta diretta ai saluti e percorsi relativi. Vietare a Qwen4 ogni frase introduttiva era più veloce ma peggiore: cercava i file in cartelle inventate. L'avvio copia le istruzioni in `~/Library/Caches/Orion/opencode.md`, perché OpenCode ne mostra il percorso al modello e Qwen4 cercava lì i file dell'utente. Con le due correzioni, 11 prime mosse su 11 nella cartella giusta. Sui file, prima, 1 su 5 era sbagliata.
+- **Strumenti MCP lenti a partire:** se un server MCP si collega dopo il primo messaggio, OpenCode manda al modello il nuovo catalogo. Con uno da 170 funzioni sono circa 2.400 token in più per sessione, circa 15 s con Qwen4.
 - **Dato perso:** «Ricorda: il codice del progetto è K7431» non compare in nessuno dei riassunti scritti da Defiant, che riportano «Requirements: (none)». Con le istruzioni di [scripts/opencode-orion.md](../scripts/opencode-orion.md), ora incluse nell'avvio, codice e data sono stati copiati parola per parola in 2 prove su 2.
 - **Elenco strumenti che cambia:** se i server MCP si collegano dopo il primo messaggio, OpenCode aggiorna le istruzioni iniziali al primo riassunto e Orion le rilegge una volta, circa un minuto con Defiant. Poi entrambe le versioni arrivano dal disco.
 

@@ -74,7 +74,10 @@ until curl -sf "http://127.0.0.1:$port/health" >/dev/null; do
     sleep .5
 done
 if [[ "$modo" == 2 ]]; then
-    export ORION_ROOT=$root ORION_PORT=$port ORION_MODEL="orion-$model" OPENCODE_CONFIG="$root/scripts/opencode.json"
+    # Copiate fuori da qui: OpenCode mostra il percorso al modello, che poi cercava i file dell'utente in questa cartella.
+    mkdir -p ~/Library/Caches/Orion && cp "$root/scripts/opencode-orion.md" ~/Library/Caches/Orion/opencode.md ||
+        fine "Impossibile scrivere in ~/Library/Caches/Orion."
+    export ORION_PORT=$port ORION_MODEL="orion-$model" OPENCODE_CONFIG="$root/scripts/opencode.json"
     # Qwen4 parte senza ragionamento: metà del tempo nella prova su un progetto reale (docs/server.md).
     export ORION_MODE=
     if [[ "$model" == qwen4 ]]; then

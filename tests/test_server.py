@@ -1,6 +1,7 @@
 """OpenAI-compatible server: wire format, streaming, tools, reuse between requests."""
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -352,3 +353,66 @@ def test_unrelated_request_replaces_a_conversation_that_starts_from_a_saved_prom
         assert again == cut and (e.cached >= cut or e.prefix_status == "hit")
     finally:
         e.close()
+
+
+def test_small_side_request_lets_the_agent_finish_its_turn():
+    from ssd_kv.server import Turns
+    turns, order = Turns(), []
+    turns.IDLE, turns.TOOL = 0.2, 5.0
+    agent, title = dict(tools=[1], messages=["a"]), dict(messages=["name this"])
+    summary = dict(messages=["h" * 9000])
+    assert turns.enter(agent)
+    threads = []
+
+    def ask(name, body):
+        def run():
+            if turns.enter(body):
+                order.append(name)
+                turns.leave(body)
+        threads.append(threading.Thread(target=run, daemon=True))
+        threads[-1].start()
+        time.sleep(0.05)
+    ask("title", title)
+    turns.leave(agent, "tool_calls")          # the agent runs its tool and comes back
+    time.sleep(0.4)
+    assert order == []
+    ask("summary", summary)                   # long: the agent is waiting for it
+    threads[-1].join(2)
+    assert order == ["summary"]
+    assert turns.enter(agent)
+    turns.leave(agent, "stop")
+    threads[0].join(3)
+    assert order == ["summary", "title"] and not turns.queue and not turns.held
+    began = time.monotonic()                  # no agent around: no waiting
+    turns.quiet = 0
+    assert turns.enter(title) and time.monotonic() - began < 0.1
+    turns.leave(title)
+
+
+def test_side_request_does_not_wait_forever_nor_for_a_client_that_left():
+    from ssd_kv.server import Turns
+    turns = Turns()
+    agent, title = dict(tools=[1], messages=[]), dict(messages=["x"])
+    turns.quiet = time.monotonic() + 60
+    assert not turns.enter(title, gone=lambda: True)
+    turns.LONGEST = 0.3
+    assert turns.enter(title)
+    turns.leave(title)
+    assert turns.enter(agent)
+    turns.leave(agent, None)                  # failed or closed: counted out all the same
+    assert turns.agents == 0 and not turns.busy
+
+
+def test_waiting_client_that_leaves_frees_its_place(server):
+    url, engine = server
+    title = dict(messages=[dict(role="user", content="t")], max_tokens=2)
+    tools = dict(tools=[dict(type="function", function=dict(name="f"))])
+    try:
+        call(url, "/v1/chat/completions", title | tools)      # refused or not, it was an agent
+    except urllib.error.HTTPError:
+        pass
+    with pytest.raises(OSError):
+        req = urllib.request.Request(url + "/v1/chat/completions", data=json.dumps(title).encode(),
+                                     headers={"Authorization": "Bearer k"})
+        urllib.request.urlopen(req, timeout=0.3)
+    assert json.loads(call(url, "/v1/chat/completions", title))["usage"]["completion_tokens"] <= 2

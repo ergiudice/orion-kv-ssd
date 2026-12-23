@@ -25,7 +25,7 @@ Mac M4 con 24 GiB. I tempi variano con la memoria occupata dalle altre app.
 
 - **Qwen4 con OpenCode.** Dal 23 dicembre 2026 l'avvio lo apre senza ragionamento: nella [prova su un progetto reale](server.md) ha impiegato da un terzo a due terzi del tempo, con risultati corretti. Per i problemi difficili scegli «Qwen4 35B (Orion)» con `/models`.
 - **Memoria.** Chiudi le app pesanti: più RAM libera significa meno letture dall'SSD, soprattutto con Qwen4 e Muse-Glimmer.
-- **Prima volta con OpenCode.** Il primo messaggio richiede circa un minuto con Defiant, poi le istruzioni iniziali arrivano dal disco. Se l'elenco degli strumenti cambia, si ripaga una volta.
+- **Prima volta con OpenCode.** In ogni cartella nuova il primo messaggio richiede circa un minuto, con Defiant e con Qwen4, poi le istruzioni iniziali arrivano dal disco. Se l'elenco degli strumenti cambia, si ripaga una volta.
 - **Conversazioni lunghe.** OpenCode riassume da solo quando lo spazio finisce. Orion gli chiede di copiare parola per parola dati, codici e correzioni, ma il riassunto lo scrive il modello: metti in un file ciò che non deve andare perso.
 - **Dopo un riavvio** la conversazione viene riletta dall'inizio, tranne le istruzioni iniziali dell'agente.
 - **`AGENTS.md` molto lunghi** rallentano ogni sessione: l'agente li legge per intero.
