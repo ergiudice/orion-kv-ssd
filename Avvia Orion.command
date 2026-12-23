@@ -75,6 +75,12 @@ until curl -sf "http://127.0.0.1:$port/health" >/dev/null; do
 done
 if [[ "$modo" == 2 ]]; then
     export ORION_ROOT=$root ORION_PORT=$port ORION_MODEL="orion-$model" OPENCODE_CONFIG="$root/scripts/opencode.json"
+    # Qwen4 parte senza ragionamento: metà del tempo nella prova su un progetto reale (docs/server.md).
+    export ORION_MODE=
+    if [[ "$model" == qwen4 ]]; then
+        ORION_MODE=-nothink
+        echo "Qwen4 parte senza ragionamento. Per i problemi difficili scegli «Qwen4 35B (Orion)» con /models."
+    fi
     cd "$dir" && opencode --standalone
 else
     echo

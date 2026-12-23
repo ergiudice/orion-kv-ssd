@@ -66,7 +66,7 @@ Il prompt di sistema di un agente, con la descrizione degli strumenti, è uguale
 
 ## OpenCode
 
-`Avvia Orion.command` usa la configurazione [scripts/opencode.json](../scripts/opencode.json) tramite `OPENCODE_CONFIG`, senza modificare quella personale. A mano, con il server sulla porta 8080:
+`Avvia Orion.command` usa la configurazione [scripts/opencode.json](../scripts/opencode.json) tramite `OPENCODE_CONFIG`, senza modificare quella personale. Con Qwen4 parte dal modello senza ragionamento (`ORION_MODE=-nothink`). A mano, con il server sulla porta 8080:
 
 ```sh
 ORION_PORT=8080 ORION_MODEL=orion-defiant OPENCODE_CONFIG="$PWD/scripts/opencode.json" opencode CARTELLA

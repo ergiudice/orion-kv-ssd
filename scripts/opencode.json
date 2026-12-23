@@ -63,7 +63,7 @@
       }
     }
   },
-  "model": "orion/{env:ORION_MODEL}",
+  "model": "orion/{env:ORION_MODEL}{env:ORION_MODE}",
   "small_model": "orion/{env:ORION_MODEL}-nothink",
   "instructions": [
     "{env:ORION_ROOT}/scripts/opencode-orion.md"
