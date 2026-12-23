@@ -5,7 +5,7 @@
 Apri **Avvia Orion.command** dal Finder. Compaiono solo i modelli presenti sul Mac. Scegli il modello, poi:
 
 1. **Chat nel Terminale.** Una domanda per riga, `esci` per chiudere. Orion ricorda la conversazione finché resta aperta.
-2. **OpenCode su una cartella.** Trascina la cartella del progetto nella finestra. La tua configurazione di OpenCode non viene modificata.
+2. **OpenCode su una cartella.** Trascina la cartella del progetto nella finestra. La tua configurazione di OpenCode non viene modificata. Le preferenze valide solo con Orion, come gli [strumenti da spegnere](server.md), stanno in `private/opencode.json`.
 3. **Server per altre app.** Compaiono indirizzo e nome del modello da inserire nell'app. Ctrl-C per chiudere.
 
 ## Quale modello

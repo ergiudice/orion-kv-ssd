@@ -84,6 +84,8 @@ if [[ "$modo" == 2 ]]; then
         ORION_MODE=-nothink
         echo "Qwen4 parte senza ragionamento. Per i problemi difficili scegli «Qwen4 35B (Orion)» con /models."
     fi
+    # Preferenze di questo Mac, fuori da Git: per esempio strumenti MCP da spegnere solo qui (docs/server.md).
+    [[ -f "$root/private/opencode.json" ]] && export OPENCODE_CONFIG_CONTENT="$(<"$root/private/opencode.json")"
     cd "$dir" && opencode --standalone
 else
     echo
