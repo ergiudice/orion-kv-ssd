@@ -23,6 +23,7 @@ Mac M4 con 24 GiB. I tempi variano con la memoria occupata dalle altre app.
 
 ## Da sapere
 
+- **Qwen4 con OpenCode.** Per modifiche piccole e testi scegli «Qwen4 35B senza ragionamento» nell'elenco dei modelli: nella [prova su un progetto reale](server.md) ha impiegato da un terzo a due terzi del tempo, con risultati corretti. Tieni il ragionamento per i problemi difficili.
 - **Memoria.** Chiudi le app pesanti: più RAM libera significa meno letture dall'SSD, soprattutto con Qwen4 e Muse-Glimmer.
 - **Prima volta con OpenCode.** Il primo messaggio richiede circa un minuto con Defiant, poi le istruzioni iniziali arrivano dal disco. Se l'elenco degli strumenti cambia, si ripaga una volta.
 - **Conversazioni lunghe.** OpenCode riassume da solo quando lo spazio finisce. Orion gli chiede di copiare parola per parola dati, codici e correzioni, ma il riassunto lo scrive il modello: metti in un file ciò che non deve andare perso.

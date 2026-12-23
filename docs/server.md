@@ -37,7 +37,7 @@ I template riscrivono l'apertura della risposta, per esempio `<think>`, quando l
 
 ## Testo già presente
 
-Con temperatura 0, quando le ultime parole generate compaiono già nella conversazione, Orion propone ciò che le seguiva e lo verifica in un solo passaggio (`Conversation.generate`, `LookupSpeculator`). I token restano quelli della generazione normale. Attivo con Defiant, Llama 8B, SmolLM2 e [Qwen4](qwen4.md#verifica-di-più-token), e con Muse-Glimmer insieme a DFlash. `--no-drafts` lo spegne. Non è attivo con Qwen3 30B, non misurato.
+Con temperatura 0, quando le ultime parole generate compaiono già nella conversazione, Orion propone ciò che le seguiva e lo verifica in un solo passaggio (`Conversation.generate`, `LookupSpeculator`). I token restano quelli della generazione normale. Attivo con Defiant, Llama 8B, SmolLM2 e [Qwen4](qwen4.md#verifica-di-più-token), e con Muse-Glimmer insieme a DFlash. `--no-drafts` lo spegne, anche nella chat `ssd_kv.document`. Non è attivo con Qwen3 30B, non misurato.
 
 | Prova del 22 dicembre 2026, M4 24 GiB | Normale | Con proposte | Token identici |
 |---|---:|---:|---|
@@ -159,6 +159,15 @@ Defiant 9B con OpenCode 2.2, M4 24 GiB, 10,8 GB di swap già in uso alla fine de
 - **Client chiuso durante la lettura:** il server ha risposto correttamente alla richiesta successiva.
 - **Richieste insieme, server ucciso, memoria occupata** (`results/affidabilita-22dec/stress.py`): quattro richieste simultanee corrette, stessa risposta dopo `kill -9` e riavvio, stesso testo con altri 4 GiB occupati da un programma attivo.
 - **Compito di programmazione** in tre passaggi con OpenCode, sei controlli nascosti all'agente: 6/6 con Defiant (circa 8–13 minuti) e con Qwen4 (circa 19).
+- **Progetto reale con Qwen4 e DFlash-2** (23 dicembre 2026, 12 GiB, `results/opencode-qwen4-23dec/`): OpenCode su una copia di questo repository, fino a 40.387 token di prompt, nessun errore del server. Una prova per caso, esiti controllati a mano.
+
+  | Compito | `orion-qwen4` | `orion-qwen4-nothink` |
+  |---|---:|---:|
+  | Aggiungere `--no-drafts` alla chat, eseguire i test | 24 min 43 s, corretto | 7 min 34 s, corretto |
+  | Aggiornare la documentazione, test, resoconto | 6 min 6 s, corretto | 3 min 30 s, corretto |
+  | Otto domande e risposte da due documenti | 24 min 55 s, numeri tutti presenti nelle fonti | 16 min 16 s, numeri tutti presenti nelle fonti |
+
+  Il tempo dipende da quanto il modello scrive. Nel terzo compito con ragionamento 16 minuti sono andati in una richiesta che si è ripetuta fino al limite di 8.192 token. La modifica alla chat scritta dall'agente è quella ora nel progetto.
 - **Dato perso:** «Ricorda: il codice del progetto è K7431» non compare in nessuno dei riassunti scritti da Defiant, che riportano «Requirements: (none)». Con le istruzioni di [scripts/opencode-orion.md](../scripts/opencode-orion.md), ora incluse nell'avvio, codice e data sono stati copiati parola per parola in 2 prove su 2.
 - **Elenco strumenti che cambia:** se i server MCP si collegano dopo il primo messaggio, OpenCode aggiorna le istruzioni iniziali al primo riassunto e Orion le rilegge una volta, circa un minuto con Defiant. Poi entrambe le versioni arrivano dal disco.
 
@@ -166,5 +175,6 @@ Defiant 9B con OpenCode 2.2, M4 24 GiB, 10,8 GB di swap già in uso alla fine de
 
 - Una richiesta alla volta: le altre aspettano in coda.
 - Qwen4 paga circa 35 s fissi per ogni messaggio nuovo di almeno 192 token, per espandere gli esperti. Defiant resta il più rapido per gli agenti.
+- Con Qwen4 ogni nuovo messaggio dell'utente fa rileggere il lavoro del turno precedente (risposte e risultati degli strumenti): il template ufficiale toglie il ragionamento dai turni passati, anche quando è vuoto, quindi il testo cambia davvero. Nelle prove 38–129 s. Dentro lo stesso turno il riuso è completo.
 - Il primo prompt di un agente viene letto per intero solo la prima volta (per OpenCode circa 9.000 token: 49 s con Defiant, 67 s con Qwen4). Dalla volta dopo il prompt di sistema arriva dal disco: la prima richiesta scende a 7,6 s con Defiant e 20,5 s con Qwen4.
 - Solo contenuti di testo, niente immagini.

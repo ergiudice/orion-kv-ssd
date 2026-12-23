@@ -58,7 +58,8 @@ Per Codex. Il tuo studio è diventato funzione, download approvato dall'utente (
 
 - `ssd_kv/qwen4_dflash.py` (`Draft`, `attach`), rete in comune con Glimmer in `dflash.py` (nuovi `_embed`, `_logits`, `_lattice`, `causal`; Glimmer riprovato, primi 16 token uguali al riferimento). `Qwen4.draft` e `taps` raccolgono gli ingressi, `sibling()` dà a ogni conversazione il suo contesto. `ExactLookup` usa la bozza dove non trova ripetizioni lunghe.
 - Token identici in ogni prova. Testi nuovi 1,64× a 8 GiB, documento di 14.000 token 1,93×, richieste reali di un agente +25%. [Misure](docs/qwen4.md#modello-ausiliario-dflash-2), dati in `results/qwen4-dflash2-23dec/`.
-- **Non provato:** contesti oltre circa 23.000 token con la bozza, sessione OpenCode dal vivo, nuovo confronto con Unsloth.
+- **Sessione OpenCode dal vivo** su una copia di questo repository, chiesta dall'utente: tre compiti corretti con e senza ragionamento, 56 contro 27 minuti ([dettagli](docs/server.md), `results/opencode-qwen4-23dec/`). `--no-drafts` in `ssd_kv.document` l'ha scritto Qwen4. Il template di Qwen4 toglie il ragionamento dai turni passati, da qui la rilettura a ogni nuovo messaggio.
+- **Non provato:** contesti oltre circa 40.000 token con la bozza, nuovo confronto con Unsloth.
 - L'utente userà Orion per codice e documenti.
 
 ### 2026-12-23 · Claude Code completato — verifica di più token per Qwen4

@@ -95,7 +95,7 @@ L'ultima riga è il caso realistico con le sole proposte dal testo. Script in `r
 
 ## Modello ausiliario DFlash-2
 
-[RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (Apache 2.0) propone fino a 7 token di testo nuovo, `verify` li controlla tutti. **La risposta resta quella greedy, token per token.** Chat e server lo usano da soli se trovano i file, `--no-drafts` lo spegne nel server. Serve un `--memory-gib` positivo e temperatura 0.
+[RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (Apache 2.0) propone fino a 7 token di testo nuovo, `verify` li controlla tutti. **La risposta resta quella greedy, token per token.** Chat e server lo usano da soli se trovano i file, `--no-drafts` lo spegne nel server e nella chat. Serve un `--memory-gib` positivo e temperatura 0.
 
 ```bash
 mkdir -p .models/qwen4-dflash2 && for f in config.json model.safetensors; do curl -fL -o .models/qwen4-dflash2/$f https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/main/$f; done

@@ -135,6 +135,10 @@ def test_cli_short_history_matches_and_default_never_drops(monkeypatch, capsys):
         stats = [json.loads(line) for line in err.splitlines() if line.startswith("{")]
         return out, stats, err
     out, stats, _ = run()
+    seen, real = [], document.Conversation.generate
+    monkeypatch.setattr(document.Conversation, "generate",
+                        lambda *a, drafts=True: seen.append(drafts) or real(*a, drafts=drafts))
+    assert run("--no-drafts")[0] == out and seen == [False]*3
     monkeypatch.setattr(TurnMemory, "read_tokens", lambda *_: pytest.fail("unnecessary SSD read"))
     adaptive, rows, _ = run("--adaptive-context")
     assert len(rows) == len(stats) == 4 and out == adaptive

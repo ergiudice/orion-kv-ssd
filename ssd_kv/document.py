@@ -64,6 +64,8 @@ def main():
                         help="riusa il documento tra sessioni (predefinito); --no-persist per disattivare")
     parser.add_argument("--cache-dir", type=Path, help="directory privata, implica --persist")
     parser.add_argument("--refresh", action="store_true", help="ricalcola la copia persistente")
+    parser.add_argument("--no-drafts", dest="drafts", action="store_false",
+                        help="non proporre testo già presente nella conversazione")
     args = parser.parse_args()
     if args.global_experts and (args.model != "qwen4" or not args.memory_gib):
         parser.error("--global-experts richiede Qwen4 con --memory-gib")
@@ -117,7 +119,7 @@ def main():
         limit = None if args.suffix is None else len(prefix) + args.suffix
         session = Qwen4(model_path, limit, memory_gib=args.memory_gib,
                         packed_reuse=args.packed_reuse, global_experts=args.global_experts)
-        if args.chat:
+        if args.chat and args.drafts:
             from .qwen4_dflash import attach
             attach(session)
     else:
@@ -258,7 +260,7 @@ def main():
             out = []
             live = Live(tok.decode) if interactive else None
             if args.chat and args.model in ("smol", "llama8", "defiant", "qwen4"):
-                tokens = conv.generate(args.tokens, stop)  # same tokens, drafted from the chat
+                tokens = conv.generate(args.tokens, stop, drafts=args.drafts)  # same tokens, drafted from the chat
             else:
                 def one_by_one(y=y):
                     for i in range(args.tokens):
