@@ -166,3 +166,25 @@ def test_rewind_recurrent_state():
             s.step([2], decode=True)
         with trial(s, 1., 1):
             np.testing.assert_array_equal(np.asarray(s.step([3], decode=True)), ref)
+
+
+def test_rotary_tables_usable_from_another_thread(tmp_path, monkeypatch):
+    """Llama 3's rotary frequencies are not parameters: the server computes on its own thread."""
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    import ssd_kv.model as local
+    m = Model(ModelArgs(model_type="llama", hidden_size=128, num_hidden_layers=1,
+                         intermediate_size=256, num_attention_heads=4,
+                         num_key_value_heads=2, rms_norm_eps=1e-5, vocab_size=128,
+                         tie_word_embeddings=False, max_position_embeddings=512,
+                         rope_scaling={"rope_type": "llama3", "factor": 8.0, "low_freq_factor": 1.0,
+                                       "high_freq_factor": 4.0, "original_max_position_embeddings": 256}))
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "llama"}))
+    monkeypatch.setattr(local, "load", lambda *a, **k: (m, None))
+    model, _ = local.load_local(tmp_path)
+    with ThreadPoolExecutor(1) as pool:
+        def step():
+            y = model(mx.array([[1, 2, 3]]))
+            mx.eval(y)
+            return y.shape
+        assert pool.submit(step).result() == (1, 3, 128)

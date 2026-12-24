@@ -52,6 +52,16 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-24 · Claude Code completato — cartelle nuove, Llama nel server, confronto dei modelli di memoria
+
+Per Codex. Chiesto dall'utente. Nessuna prova in corso, nessun download, GitHub sospeso, 304 test superati, 2 saltati.
+
+- **Prima risposta in una cartella o in un giorno nuovi:** Qwen4 53 → 12,8 s, Defiant 45 → 3,7 s, stessi bit. Il server salva le parti comuni del prompt di OpenCode e prosegue la stessa passata. La primissima lettura costa 5–17 s in più. [Misure](docs/server.md#cartelle-nuove), dati in `results/cartelle-24dec/`.
+- **Interfacce nuove:** `extend`, `can_extend`, `grid` in `Session` e `Qwen4`, `persistent_prefix(openings=)`. I salvataggi esistenti restano validi. Qwen4 salva anche la KV esatta delle parti comuni, perché quella su SSD è compressa e cambierebbe i bit.
+- **Corretto:** il server con Llama 8B rispondeva sempre 500, già al commit `5168416`. Le frequenze rotatorie restavano pigre e legate a un altro thread (`load_local`).
+- **MiniLM, JevStyle, MemReranker:** [confronto](docs/memoria.md#quale-modello-serve). Regola attuale invariata, una più severa è proposta all'utente.
+- **Non fatto:** addestrare i due modelli, provare MemReranker (3 GB da scaricare, serve il sì dell'utente), parti comuni con Glimmer.
+
 ### 2026-12-24 · Claude Code completato — memoria delle conversazioni e tempi di Qwen4
 
 Per Codex. Chiesto dall'utente dopo una ricerca sulle pubblicazioni. Nessuna prova in corso, nessun download, GitHub sospeso, 301 test superati, 2 saltati. [Come funziona, misure, limiti](docs/memoria.md), dati in `results/chat-24dec/` e `results/memoria-24dec/`.
@@ -62,7 +72,7 @@ Per Codex. Chiesto dall'utente dopo una ricerca sulle pubblicazioni. Nessuna pro
 - **Memoria tra le chat** (`ssd_kv/memory.py`, `recall_worker.py`): testi originali, indice FTS5, MiniLM ordina e JevStyle decide. Solo aggiunte alla domanda. Riusa il tuo studio su JevStyle, che da solo leggeva tutti i turni.
 - **Privacy:** testi su disco non cifrati, `--no-chats`, `--no-memory`, `python -m ssd_kv.memory forget`. Memoria spenta con `--host` esterno.
 - **Prove con OpenCode:** usare `opencode run --standalone`. Senza, risponde il servizio già acceso dell'utente con il suo modello.
-- **Non fatto:** chat nel Terminale, preferenze implicite, i 50–60 s della prima domanda in ogni cartella nuova con Qwen4.
+- **Non fatto:** chat nel Terminale, preferenze implicite.
 
 ### 2026-12-24 · Claude Code completato — RAM di Qwen4
 
@@ -94,15 +104,3 @@ Per Codex. È il primo passo del tuo studio su DFlash-2, approvato dall'utente. 
 - Nuovi `SparseLayer.verify`, `ExpertCache.active_rows/advance`, `Weights.matvecs`, `qwen4.delta_state`. `SparseLayer.__call__` usa gli stessi `_kv`, `_query`, `_attend_one`. Con gli osservatori di `--head-index` attivi si torna al passo singolo.
 - `speculative.ExactLookup` propone il testo già presente in chat e server: 9/9 richieste reali identiche, 7,0 → 7,8 tok/s.
 - **Attenzione alle misure:** senza `mx.set_cache_limit` uno script porta il processo a 18 GiB e la cache esperti a zero.
-
-### 2026-12-23 · Claude Code completato — affidabilità, proposte dal testo, Glimmer in chat, confronto con Unsloth
-
-Per Codex. Piano confermato dall'utente, commit unico, **GitHub sospeso su sua richiesta** (al push mancano comunque le credenziali). Nessuna prova in corso.
-
-- **Proposte dal testo già presente** (`speculative.LookupSpeculator`, `Repeats`, `Conversation.generate`): attive con temperatura 0 su Defiant, Llama e SmolLM2, `--no-drafts` per spegnerle. 12/12 richieste reali di OpenCode identiche, 8,2 → 10,1 tok/s. Fino a 8× riscrivendo un file. [Misure](docs/server.md#testo-già-presente).
-- **`Speculator`**: `fed` registra i token presenti nella sessione. La guardia non ricostruisce più passi già singoli.
-- **Server**: corretto l'errore 500 quando entrambe le conversazioni partivano da un prompt salvato. `Engine(converse=, stream=, drafts=)`.
-- **Glimmer** in chat e server (`glimmer_chat.py`), verifica fino a 32 token per lettura. [Prove](docs/glimmer.md#chat-e-server).
-- **OpenCode**: `scripts/opencode-orion.md` fa copiare i dati nei riassunti, riassunti in parallelo spenti.
-- **Qwen4 contro Unsloth** ([rapporto](docs/qwen4-unsloth.md)): a parità di Q4 lettura quasi 9×, generazione 2,5×. IQ2 in Unsloth è più rapido e pari sui quesiti con ragionamento, ma ha sbagliato un nome in 2 compiti da agente su 3.
-- `docs/guida.md` nuova. Stato vecchio in `docs/storico.md`.

@@ -390,7 +390,7 @@ class Qwen4:
             self.draft.note(trial["start"], [mx.concatenate(self.taps[i][:count])
                                              for i in self.draft.targets])
 
-    def layer(self, i, tiles, hashes, decode):
+    def layer(self, i, tiles, hashes, decode, keep=False):
         w = partial(self.layer_weight, i)
         if i == 1:
             for j, x in enumerate(tiles):
@@ -400,7 +400,7 @@ class Qwen4:
         if self.draft and i in self.draft.layers_read:
             self.taps[i] = self.draft.last([m[0] for m in mixed])
         if i in self.sparse:
-            outputs = self.sparse[i]([m[0] for m in mixed], decode)
+            outputs = self.sparse[i]([m[0] for m in mixed], decode, keep=keep)
         else:
             outputs = []
             for x, _ in mixed:
@@ -445,14 +445,31 @@ class Qwen4:
                     self.bank.insert(i,e,retain.pop(e))
 
     def forward(self, tokens):
+        for layer in self.sparse.values():
+            layer.exact = None
         return self._forward(tokens)
 
-    def _forward(self, tokens, *, stop_after=None):
+    # Tokens to which a prompt may be cut and continued by extend(): the
+    # largest tile _forward uses.
+    grid = 512
+
+    def can_extend(self, last):
+        return True
+
+    def extend(self, tokens, *, keep=False):
+        """Go on with the prefill of the tokens before, as if it had never
+        stopped: same bits. They must be whole tiles, read with `keep`."""
+        if self.tokens and (len(self.tokens) % self.tile
+                            or any(layer.exact is None for layer in self.sparse.values())):
+            raise RuntimeError("Il prefill non può continuare da qui")
+        return self._forward(tokens, prefill=True, keep=keep)
+
+    def _forward(self, tokens, *, stop_after=None, prefill=False, keep=False):
         """Only an isolated retrieval session may discard the later layers."""
         if not self.cache:
             raise RuntimeError("Sessione chiusa")
         self._claim()
-        if self.tokens and 1 < len(tokens) < CHUNK_MIN:
+        if self.tokens and 1 < len(tokens) < CHUNK_MIN and not prefill:
             # One wait for the router and one read of each missing expert per
             # group, with the bits of single steps (verify).
             tokens = list(tokens)
@@ -468,7 +485,7 @@ class Qwen4:
             return y
         # After the prefix, one token decodes; several tokens (a new message,
         # a tool result) run the prefill path on top of the cached history.
-        decode = len(tokens) == 1 and bool(self.tokens)
+        decode = len(tokens) == 1 and bool(self.tokens) and not prefill
         if not tokens or min(tokens) < 0 or max(tokens) >= 248320:
             raise ValueError("Richiesto un prefisso iniziale o un token successivo")
         self.cache.check_step(len(tokens), initial=not self.tokens, span=True)
@@ -494,7 +511,7 @@ class Qwen4:
                     if not decode and i+1 < 40 and len(tokens) >= CHUNK_MIN:
                         # Prompts this long use nearly all 256 experts of every layer.
                         self.weights.warm_experts(i+1)
-                    self.layer(i, tiles, hashes, decode)
+                    self.layer(i, tiles, hashes, decode, keep)
                 if self.bank and not decode:
                     self.weights.finish_dense()
                 if i == stop_after:

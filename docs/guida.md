@@ -21,11 +21,13 @@ Mac M4 con 24 GiB. I tempi variano con la memoria occupata dalle altre app.
 | Muse-Glimmer 1.5 30B | Domande singole senza fretta | circa 1 s per token | GGUF Q4_K_M e bozza DFlash Q4_0 nella cache di Hugging Face o in Download, [dettagli](glimmer.md) |
 | SmolLM2 135M | Solo provare l'installazione | — | `sh scripts/download_smol.sh` |
 
+Funzionano sia modelli densi sia MoE, ma solo di queste famiglie: Llama, Qwen3 MoE, Qwen3.5 denso convertito, Qwen4 e Muse-Glimmer. Gemma, Mistral, DeepSeek e altre richiedono un adattatore. Muse-Glimmer non riprende le chat dopo un riavvio.
+
 ## Da sapere
 
 - **Qwen4 con OpenCode.** Dal 23 dicembre 2026 l'avvio lo apre senza ragionamento: nella [prova su un progetto reale](server.md) ha impiegato da un terzo a due terzi del tempo, con risultati corretti. Per i problemi difficili scegli «Qwen4 35B (Orion)» con `/models`.
 - **Memoria.** Chiudi le app pesanti: più RAM libera significa meno letture dall'SSD, soprattutto con Qwen4 e Muse-Glimmer.
-- **Prima volta con OpenCode.** In ogni cartella nuova il primo messaggio richiede circa un minuto, con Defiant e con Qwen4, poi le istruzioni iniziali arrivano dal disco. Se l'elenco degli strumenti cambia, si ripaga una volta.
+- **Prima volta con OpenCode.** Il primo messaggio in assoluto richiede circa un minuto, poi le istruzioni iniziali arrivano dal disco. In una cartella nuova la prima parola arriva in circa 4 s con Defiant e 13 s con Qwen4, 9 e 27 s se il progetto ha un proprio `AGENTS.md`. Se cambiano gli strumenti di OpenCode, il minuto si ripaga una volta.
 - **Conversazioni lunghe.** OpenCode riassume da solo quando lo spazio finisce. Orion gli chiede di copiare parola per parola dati, codici e correzioni, ma il riassunto lo scrive il modello: metti in un file ciò che non deve andare perso.
 - **Dopo un riavvio** le conversazioni di OpenCode e del server riprendono da dove erano. Una chat può usare anche ciò che hai detto in un'altra. [Come funziona, privacy e come dimenticare](memoria.md). La chat nel Terminale riparte invece da capo.
 - **`AGENTS.md` molto lunghi** rallentano ogni sessione: l'agente li legge per intero.

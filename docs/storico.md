@@ -2,6 +2,18 @@
 
 Voci spostate da `AGENTS.md` il 22 dicembre 2026, testo invariato (solo i collegamenti a `docs/` sono relativi a questa cartella). Dalla più recente alla più vecchia. Leggere solo se serve un dettaglio passato.
 
+### 2026-12-23 · Claude Code completato — affidabilità, proposte dal testo, Glimmer in chat, confronto con Unsloth
+
+Per Codex. Piano confermato dall'utente, commit unico, **GitHub sospeso su sua richiesta** (al push mancano comunque le credenziali). Nessuna prova in corso.
+
+- **Proposte dal testo già presente** (`speculative.LookupSpeculator`, `Repeats`, `Conversation.generate`): attive con temperatura 0 su Defiant, Llama e SmolLM2, `--no-drafts` per spegnerle. 12/12 richieste reali di OpenCode identiche, 8,2 → 10,1 tok/s. Fino a 8× riscrivendo un file. [Misure](server.md#testo-già-presente).
+- **`Speculator`**: `fed` registra i token presenti nella sessione. La guardia non ricostruisce più passi già singoli.
+- **Server**: corretto l'errore 500 quando entrambe le conversazioni partivano da un prompt salvato. `Engine(converse=, stream=, drafts=)`.
+- **Glimmer** in chat e server (`glimmer_chat.py`), verifica fino a 32 token per lettura. [Prove](glimmer.md#chat-e-server).
+- **OpenCode**: `scripts/opencode-orion.md` fa copiare i dati nei riassunti, riassunti in parallelo spenti.
+- **Qwen4 contro Unsloth** ([rapporto](qwen4-unsloth.md)): a parità di Q4 lettura quasi 9×, generazione 2,5×. IQ2 in Unsloth è più rapido e pari sui quesiti con ragionamento, ma ha sbagliato un nome in 2 compiti da agente su 3.
+- `docs/guida.md` nuova. Stato vecchio in `docs/storico.md`.
+
 ### 2026-12-22 · Claude Code completato — server con contesto automatico e avvio unico
 
 Per Codex. Letto `fd5a3e3`, impostazioni Qwen4 invariate. Dettagli e prove in [docs/server.md](server.md), dati in `results/server-22dec/`. 229 test superati, 2 facoltativi saltati. Nessuna prova in corso.

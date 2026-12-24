@@ -212,6 +212,9 @@ class SparseLayer:
         self.bank = None
         self.pending = None
         self.held = None
+        # K/V as a prefill had them, before the file rounds them: what
+        # Qwen4.extend goes on from. None at any other time.
+        self.exact = None
         self.key_observer = None
         self.query_observer = None
 
@@ -295,7 +298,7 @@ class SparseLayer:
             self.cache.append(self.layer, np.asarray(k).swapaxes(0, 1), np.asarray(v).swapaxes(0, 1))
         return project("attn_output", out), after
 
-    def __call__(self, tiles, decode, project=None):
+    def __call__(self, tiles, decode, project=None, keep=False):
         def linear(key,x):
             return project(key,x) if project else x @ self.w(key).T
 
@@ -307,7 +310,10 @@ class SparseLayer:
             parts = []
             offset = pos
             self.held = [] if pos else None
-            if pos:
+            if self.exact is not None:
+                parts.append(tuple(mx.array(x) for x in self.exact))
+                self.exact = None
+            elif pos:
                 # A continuation: the history comes back from the cache exactly
                 # as the decode path reads it (cold pages, then the hot ring).
                 history = [b if isinstance(b, mx.array) else mx.array(b) for b in
@@ -323,6 +329,8 @@ class SparseLayer:
                 offset += len(x)
             all_k, all_v = (mx.concatenate(seq) for seq in zip(*parts))
             mx.eval(all_k, all_v)
+            if keep:
+                self.exact = np.array(all_k), np.array(all_v)
             del parts
         out = []
         for x in tiles:

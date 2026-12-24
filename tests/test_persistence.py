@@ -5,6 +5,7 @@ import mlx.core as mx
 import numpy as np
 import pytest
 
+from ssd_kv import accelerated
 from ssd_kv.adapter import Session
 from ssd_kv.persistence import (cache_key, model_revision, persistent_prefix,
                                 snapshot_path, write_snapshot)
@@ -153,3 +154,49 @@ def test_prune_removes_least_recently_used_snapshots(tmp_path):
     removed = prune(tmp_path, keep=tmp_path / "a.kv", limit=250)
     assert sorted(p.name for p in removed) == ["b.kv"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a.kv", "c.kv", "other.txt"]
+
+
+def test_openings_shared_by_other_prefixes(tmp_path, monkeypatch):
+    """Two folders of one agent: the second reads only what differs, with the
+    bits of a prefix read at once, without openings."""
+    monkeypatch.setattr(Session, "grid", 32)
+    model = small()
+    common = [(7*i) % 90 + 1 for i in range(96)]
+    one, two = common + [3]*41, common + [4]*41
+    opts = dict(OPTS, workspace_bytes=1 << 22)
+    def read(directory, ids, openings=(32, 96)):
+        with Session(model, **opts) as s:
+            s.tile = 32
+            seen, real = [], accelerated._sweep
+            monkeypatch.setattr(accelerated, "_sweep",
+                                lambda s, x, *a: (seen.append(len(x)), real(s, x, *a))[1])
+            doc, status = persistent_prefix(s, ids, tmp_path/directory, Path(__file__), openings=openings)
+            read = sum(seen)
+            monkeypatch.setattr(accelerated, "_sweep", real)
+            out = [np.asarray(doc.logits), np.asarray(doc.start(ids + [1]*30)),
+                   np.asarray(s.step([17], decode=True))]
+            return np.stack(out), status, doc.restored, read
+    whole, status, restored, _ = read("a", two, ())
+    assert (status, restored) == ("created", 0)
+    first, status, _, _ = read("b", one)
+    assert status == "created"
+    np.testing.assert_array_equal(read("a", one, ())[0], first)
+    warm, status, restored, count = read("b", two)
+    assert (status, restored, count) == ("shared", 96, 41)
+    np.testing.assert_array_equal(whole, warm)
+    again, status, restored, count = read("b", two)
+    assert (status, restored, count) == ("hit", len(two), 0)
+    np.testing.assert_array_equal(whole, again)
+    # A project with other instructions shares only the first opening.
+    other = common[:32] + [5]*80
+    cut, status, restored, count = read("b", other, (32, 64))
+    assert (status, restored, count) == ("shared", 32, 80)
+    np.testing.assert_array_equal(read("a", other, ())[0], cut)
+    # A damaged opening is read again.
+    for path in (tmp_path/"b").glob("*.kv"):
+        raw = bytearray(path.read_bytes())
+        raw[-1] ^= 1
+        path.write_bytes(raw)
+    rebuilt, status, restored, _ = read("b", two)
+    assert restored == 0
+    np.testing.assert_array_equal(whole, rebuilt)

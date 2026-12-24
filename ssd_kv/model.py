@@ -39,7 +39,10 @@ def load_local(path, expert_bytes="auto"):
         model.expert_store = stream_experts(model, path, budget, cast=mx.float16)
     model.set_dtype(mx.float16)
     model.eval()
-    mx.eval(model.parameters())
+    # Tables outside the parameters (Llama 3's rotary frequencies) too: left
+    # lazy they belong to this thread, and the server computes on another.
+    mx.eval(model.parameters(), [v for m in model.modules() for v in m.values()
+                                 if isinstance(v, mx.array)])
     return model, tokenizer
 
 

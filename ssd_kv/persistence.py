@@ -88,6 +88,9 @@ def state_tensors(doc, index=True):
             if index:
                 put(f"bank.{i}", bank)
             put(f"tail.{i}", tail)
+        for i, kv in doc.exact.items() if index else ():
+            for j, x in enumerate(kv):
+                put(f"exact.{i}.{j}", x)
         if s.bank and index:
             put("routes", np.stack(s.bank.history))
     return save(data)
@@ -192,9 +195,6 @@ def read_snapshot(path, key, s, ids):
         if hot.shape != data["hot"].shape or hot.dtype != data["hot"].dtype:
             raise InvalidSnapshot("Layout KV non compatibile")
         c.store.attach(f, offset, length)
-    if hasattr(s, "sparse") and prefix != cold:
-        s.close()
-        raise ValueError("Layout Qwen4 non valido")
     return apply_state(s, ids, data, prefix, tile, layers)
 
 
@@ -226,6 +226,8 @@ def apply_state(s, ids, data, prefix, tile, layers):
                 if i in s.sparse:
                     s.sparse[i].bank = tensor(f"bank.{i}")
                     s.sparse[i].tail = tensor(f"tail.{i}")
+                    if f"exact.{i}.0" in data:
+                        s.sparse[i].exact = data[f"exact.{i}.0"], data[f"exact.{i}.1"]
                 else:
                     s.states[i] = tuple(tensor(f"state.{i}.{j}") for j in range(2))
             if s.bank and "routes" in data:
@@ -243,8 +245,39 @@ def apply_state(s, ids, data, prefix, tile, layers):
         raise
 
 
-def persistent_prefix(session, ids, directory, model_path, *, refresh=False):
-    """Return a prefix and cache outcome. Never save a question or continuation."""
+# An opening also holds the FP16 K/V of Qwen4, 20 KiB per token.
+LONGEST_OPENING = 1 << 16
+
+
+def _opening(session, ids, cuts, directory, revision):
+    """Bring a fresh session to ids[:cuts[-1]], from disk or by reading, and
+    keep that point on disk. Returns how many tokens came from disk."""
+    end = cuts[-1]
+    key = hashlib.sha256(b"opening" + cache_key(session, ids[:end], revision)).digest()
+    path = snapshot_path(directory, key)
+    try:
+        read_snapshot(path, key, session, ids[:end])
+        os.utime(path)
+        return end
+    except (FileNotFoundError, InvalidSnapshot):
+        pass
+    before = _opening(session, ids, cuts[:-1], directory, revision) if cuts[:-1] else 0
+    start = cuts[-2] if cuts[:-1] else 0
+    doc = SharedPrefix.__new__(SharedPrefix)
+    doc._capture(session, ids[:end], session.extend(list(ids[start:end]), keep=True))
+    write_snapshot(path, key, doc)
+    prune(path.parent, keep=path)
+    return before
+
+
+def persistent_prefix(session, ids, directory, model_path, *, refresh=False, openings=()):
+    """Return a prefix and cache outcome. Never save a question or continuation.
+
+    openings: increasing lengths, multiples of session.grid, at which other
+    prefixes may start to differ from this one. Each opening is kept on disk
+    too, and a prefix that shares one reads only the rest, with the bits of a
+    single prefill. Then the outcome is "shared"; doc.restored counts the
+    tokens that were not computed."""
     revision = model_revision(model_path)
     key = cache_key(session, ids, revision)
     path = snapshot_path(directory, key)
@@ -253,12 +286,22 @@ def persistent_prefix(session, ids, directory, model_path, *, refresh=False):
         try:
             doc = read_snapshot(path, key, session, ids)
             os.utime(path)  # most recently used, for prune()
+            doc.restored = len(ids)
             return doc, "hit"
         except FileNotFoundError:
             pass
         except InvalidSnapshot:
             status = "rebuilt"
-    doc = SharedPrefix(session, ids)
+    if openings and openings[-1] <= LONGEST_OPENING and session.can_extend(len(ids)):
+        restored = _opening(session, ids, openings, directory, revision)
+        doc = SharedPrefix.__new__(SharedPrefix)
+        doc._capture(session, ids, session.extend(list(ids[openings[-1]:])))
+        doc.restored = restored
+        if restored:
+            status = "shared"
+    else:
+        doc = SharedPrefix(session, ids)
+        doc.restored = 0
     if model_revision(model_path) != revision:
         raise RuntimeError("Il modello è cambiato durante il prefill")
     write_snapshot(path, key, doc)

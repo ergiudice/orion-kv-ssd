@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import queue
+import re
 import select
 import signal
 import socket
@@ -372,7 +373,9 @@ class Engine:
             if hasattr(session, "_claim"):
                 session._claim()  # Qwen4: the restored routes go to this conversation
             doc, self.prefix_status = persistent_prefix(
-                session, ids[:cut], self.prefixes["directory"], self.prefixes["model"])
+                session, ids[:cut], self.prefixes["directory"], self.prefixes["model"],
+                openings=self._openings(session, ids[:cut]))
+            self.unread = cut - doc.restored
             best["conv"] = Conversation(session, start=doc)
         elif best["conv"].match(ids) <= 0:
             empty = [sl for sl in self.slots if not sl["conv"].tokens]
@@ -440,6 +443,25 @@ class Engine:
             return None
         return n
 
+    # Lines where the system prompts of one agent start to differ: the project's
+    # instructions, then the date and the folder.
+    PROJECT = re.compile(r"^Instructions from: ", re.M)
+    TODAY = re.compile(r"^[ \t]*(?:(?:today'?s|current) date\b[^:\n]{0,20}:|<env>|<cwd>|"
+                       r"(?:(?:primary|current) )?working directory\b[^:\n]{0,20}:)", re.M | re.I)
+
+    def _openings(self, session, ids):
+        """Lengths of the parts of a system prompt that other folders and other
+        days share, where the prefill may stop and go on with the same bits."""
+        text, out = self.tok.decode(ids), []
+        for line in (self.PROJECT, self.TODAY):
+            found = line.search(text)
+            head = self.tok.encode(text[:found.start()].rstrip(), add_special_tokens=False) if found else []
+            n = next((i for i, (a, b) in enumerate(zip(head, ids)) if a != b), min(len(head), len(ids)))
+            n = min(n, len(ids) - 1) // session.grid * session.grid
+            if n > (out[-1] if out else 0):
+                out.append(n)
+        return tuple(out)
+
     def _head(self, messages, tools, kwargs):
         """Tokens of `messages` as they appear before a new user message."""
         try:
@@ -504,8 +526,8 @@ class Engine:
                 y = conv.prompt(ids, mark)
                 if cancel.is_set():
                     return
-                if self.prefix_status not in (None, "hit", "chat"):
-                    self.cached -= cut  # computed now, only saved for the next time
+                if self.prefix_status not in (None, "chat"):
+                    self.cached -= self.unread  # computed now, only saved for the next time
                 if sampler is None:
                     answer = conv.generate(max_tokens, self.stop, drafts=self.drafts)
                     count = 0

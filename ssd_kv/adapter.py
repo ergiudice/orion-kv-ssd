@@ -160,6 +160,35 @@ class Session:
         self._release_pool()
         return y
 
+    # Tokens to which a prompt may be cut and continued by extend().
+    grid = 1024
+
+    def can_extend(self, last):
+        """Would a prompt of `last` tokens, cut on the grid and continued with
+        extend(), have the bits of one prefill? For a session still empty."""
+        initial, _, tile = self.prefill_plan(last)
+        return self.cache.store.bits == 16 and self.cache.index is None and (
+            initial, tile) == (last, self.tile)
+
+    def extend(self, ids, *, keep=False):
+        """Go on with the prefill of the tokens before, whole tiles of them."""
+        start = self.cache.positions[0]
+        if not start:
+            return self.prefill(ids)
+        if self.closed or start != self.layer_first_tokens or start % self.tile:
+            raise RuntimeError("Il prefill non può continuare da qui")
+        self.cache.check_step(len(ids), span=True)
+        if not ids or min(ids) < 0 or max(ids) >= self.model.args.vocab_size:
+            raise ValueError("ID token non valido")
+        try:
+            y = layer_prefill(self, ids, spill=self.spill_hidden)
+            self.layer_first_tokens = start + len(ids)
+            self._release_pool()
+            return y
+        except BaseException:
+            self.close()
+            raise
+
     def _release_pool(self):
         """After a prefill MLX's pool of freed buffers (tiles, expert stacks)
         can hold gigabytes. With automatic reuse that RAM belongs to the KV

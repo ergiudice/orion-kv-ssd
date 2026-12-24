@@ -44,7 +44,21 @@ Servono MiniLM e JevStyle in `.models/context` ([installazione](prefill.md)). Se
 
 Le due fonti mancate del secondo gruppo sono preferenze implicite: «fammi un grafico» non richiama «per i grafici uso lo sfondo bianco». Quando sbaglia, aggiunge uno o due brani inutili. Circa 0,5 s per domanda, 2 s la prima volta.
 
-Con OpenCode e Qwen4, una decisione presa in un progetto è stata ritrovata da un'altra cartella dopo un riavvio, senza usare strumenti: 61 s, quasi tutti per leggere le istruzioni di OpenCode nella cartella nuova. Prima dell'ultima regola il brano veniva scartato e il modello aveva cercato la risposta con otto chiamate di strumenti in 200 s. Nella stessa sessione il messaggio successivo ha richiesto 4 s e quello dopo il riavvio 7 s, con 10.700 token di storia. Dati in `results/memoria-24dec/`.
+Con OpenCode e Qwen4, una decisione presa in un progetto è stata ritrovata da un'altra cartella dopo un riavvio, senza usare strumenti: 61 s, quasi tutti per leggere le istruzioni di OpenCode nella cartella nuova, attesa poi [ridotta](server.md#cartelle-nuove). Prima dell'ultima regola il brano veniva scartato e il modello aveva cercato la risposta con otto chiamate di strumenti in 200 s. Nella stessa sessione il messaggio successivo ha richiesto 4 s e quello dopo il riavvio 7 s, con 10.700 token di storia. Dati in `results/memoria-24dec/`.
+
+### Quale modello serve
+
+Confronto del 24 dicembre 2026 su 70 domande in quattro gruppi: 30 con una fonte da ritrovare, 40 estranee. L'ultimo gruppo, 22 domande, è stato scritto prima di confrontare le regole.
+
+| Chi decide | Fonti trovate | Domande estranee lasciate in pace | Brani inutili |
+|---|---:|---:|---:|
+| Solo MiniLM (punteggio da 0 in su) | 21 su 30 | 39 su 40 | 2 |
+| Insieme, regola attuale | 26 su 30 | 28 su 40 | 24 |
+| Insieme, regola più severa (MiniLM da 0 in su, oppure JevStyle da 0,6 in su) | 24 su 30 | 36 su 40 | 9 |
+
+La regola più severa è una proposta, non è attiva. JevStyle da solo, sull'ultimo gruppo, trova quanto la regola attuale con più brani inutili. RAM del processo: 1,5 GB con il solo MiniLM, 1,2 GB con il solo JevStyle, 2,0 GB con entrambi. Il peso di MiniLM viene in gran parte da pesi a 32 bit e vocabolario: una versione ufficiale a 8 bit da 119 MB esiste, non provata.
+
+[MemReranker](https://arxiv.org/abs/2605.06132) è addestrato per la memoria degli agenti, ma dichiara solo inglese e cinese. I pesi pubblici trovati sono quelli da 4B: 8,8 GB, 3,0 GB a 4 bit. La versione da 0,6B è offerta come servizio online, che riceverebbe i testi. Non provato. Dati in `results/memoria-24dec/`.
 
 **Limiti.** L'indice cerca parole: «aereo» non trova «volo». I file letti dagli strumenti non vengono ricordati, solo domande e risposte. Titoli e riassunti chiesti da un agente sono esclusi: per questo, nei dieci minuti dopo una richiesta con strumenti, anche una chat semplice sullo stesso server non viene ricordata. La chat nel Terminale non usa ancora queste memorie.
 

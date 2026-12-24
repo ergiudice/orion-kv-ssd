@@ -61,10 +61,24 @@ Il prompt di sistema di un agente, con la descrizione degli strumenti, è uguale
 
 - Il confine è la fine dei messaggi di sistema e degli strumenti, ricavata dal template: si rende il prompt di sistema seguito da un messaggio utente segnaposto e si prende il testo fino al segnaposto. Se quei token non sono l'inizio esatto del prompt, non si salva nulla.
 - Si salvano solo prompt di sistema di almeno `--prefix-min` token (256, prima 1.024): così anche le istruzioni per il titolo si leggono una volta sola. Le richieste senza prompt di sistema non cambiano.
-- Con il salvataggio attivo il prompt viene sempre elaborato in due pezzi, il prompt di sistema e il resto, sia quando l'istantanea esiste sia quando va creata. Per questo la risposta con il prompt riletto dal disco è identica bit a bit a quella con il prompt calcolato. Rispetto a un unico prefill possono cambiare gli ultimi bit, come per i documenti salvati.
+- Con il salvataggio attivo il prompt viene sempre elaborato in due pezzi (il primo può a sua volta riprendere da una parte comune, vedi sotto), il prompt di sistema e il resto, sia quando l'istantanea esiste sia quando va creata. Per questo la risposta con il prompt riletto dal disco è identica bit a bit a quella con il prompt calcolato. Rispetto a un unico prefill possono cambiare gli ultimi bit, come per i documenti salvati.
 - La cartella predefinita è `~/Library/Caches/Orion/prefixes` (privata, 0700), condivisa con `ssd_kv.document` e limitata a 24 GiB: oltre si eliminano le copie usate meno di recente. `--prefix-cache CARTELLA` la cambia, `--no-prefix-cache` spegne il salvataggio.
 - La chiave comprende i token, il modello e la configurazione della KV. Se cambia uno dei tre, si crea una nuova copia.
-- Nelle statistiche, `prefix` vale `created` alla prima lettura e `hit` quando il prompt arriva dal disco.
+- Nelle statistiche, `prefix` vale `created` alla prima lettura, `hit` quando il prompt arriva dal disco e `shared` quando ne arriva solo la parte comune.
+
+### Cartelle nuove
+
+Il prompt di OpenCode cambia tra una cartella e l'altra solo verso la fine: le istruzioni del progetto (`Instructions from:`), poi cartella e data. Dal 24 dicembre 2026 Orion salva anche le parti comuni prima di quei punti (`_openings` in `ssd_kv/server.py`) e in una cartella nuova, o in un giorno nuovo, legge solo il resto. La lettura prosegue la stessa passata da un confine di blocco (`extend`, `can_extend`, `grid` in `Session` e `Qwen4`), quindi i bit sono quelli di una lettura unica: verificato su logits, stato e 12 passi successivi con Defiant e Qwen4, sui logits e i passi successivi con Llama 8B e Qwen3 30B.
+
+| Prima parola, prompt di circa 9.480 token, una prova per caso | Qwen4 | Defiant |
+|---|---:|---:|
+| Senza parti comuni | 53,0 s | 45,0 s |
+| Prima volta in assoluto, con il salvataggio | 68,6–69,8 s | 48,9–50,3 s |
+| Altra cartella | 12,8 s | 3,7 s |
+| Progetto con un proprio `AGENTS.md` | 27,0 s | 9,3 s |
+| Stessa cartella | 4,2 s | 1,8 s |
+
+I primi 60 token (27 con Qwen4, risposta completa) sono identici nelle prove con lo stesso prompt. Le tre cartelle insieme occupano 1,2 GB con Qwen4 e 2,0 GB con Defiant, entro il limite di 24 GiB. Dati in `results/cartelle-24dec/`.
 
 ## OpenCode
 
@@ -188,5 +202,5 @@ Defiant 9B con OpenCode 2.2, M4 24 GiB, 10,8 GB di swap già in uso alla fine de
 - Una richiesta alla volta: le altre aspettano in coda.
 - Qwen4 legge un messaggio sotto i 192 token a gruppi fino a 32 (95 token: 8 s, prima 17–20), quelli più lunghi con un costo fisso di 9–14 s per espandere gli esperti. Defiant resta il più rapido per gli agenti.
 - Con Qwen4 ogni nuovo messaggio dell'utente fa rileggere il lavoro del turno precedente (risposte e risultati degli strumenti): il template ufficiale toglie il ragionamento dai turni passati, anche quando è vuoto, quindi il testo cambia davvero. Nelle prove 38–129 s. Dal 24 dicembre 2026 lo fa subito dopo aver risposto, mentre leggi: se rispondi prima che finisca, aspetti il resto. Dentro lo stesso turno il riuso è completo.
-- Il primo prompt di un agente viene letto per intero solo la prima volta (per OpenCode circa 9.000 token: 49 s con Defiant, 67 s con Qwen4). Dalla volta dopo il prompt di sistema arriva dal disco: la prima richiesta scende a 7,6 s con Defiant e 20,5 s con Qwen4.
+- Il primo prompt di un agente viene letto per intero solo la prima volta (per OpenCode circa 9.480 token: 50 s con Defiant, 70 s con Qwen4). Poi arriva dal disco, e nelle [cartelle nuove](#cartelle-nuove) si legge solo ciò che cambia.
 - Solo contenuti di testo, niente immagini.

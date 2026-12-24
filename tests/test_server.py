@@ -236,6 +236,39 @@ def test_system_prompt_restored_from_disk_gives_the_same_answer(tmp_path):
     assert len(list((tmp_path / "prefixes").glob("*.kv"))) == 1
 
 
+def test_another_folder_reads_only_what_differs(tmp_path, monkeypatch):
+    monkeypatch.setattr(Session, "grid", 32)
+    model = small()
+    weights = tmp_path / "model.bin"
+    weights.write_bytes(b"x")
+    def build():
+        s = Session(model, context_limit=512, page_tokens=32, ram_bytes="auto",
+                    disk_bytes="auto", workspace_bytes="auto", directory=tmp_path)
+        s.tile = 32
+        return s
+    def engine(directory):
+        return Engine(build, CharTokenizer(), 512, "orion-test", prefixes=dict(
+            directory=tmp_path / directory, model=weights, minimum=40))
+    def ask(directory, day, folder):
+        system = ("you are an agent with tools, in the working directory: " +
+                  f"be brief\n\nToday's date: {day}\n<env>\n  Working directory: {folder}\n</env>")
+        body = dict(messages=[dict(role="system", content=system), dict(role="user", content="hi")])
+        e = engine(directory)
+        try:
+            ids, _, mark, cut = e.render(body)
+            out = list(e.generate(ids, 12, body, mark, cut))
+            return out, e.prefix_status, e.cached
+        finally:
+            e.close()
+    alone = ask("a", "Fri", "/other")
+    assert alone[1:] == ("created", 0)
+    ask("b", "Thu", "/one")
+    warm = ask("b", "Fri", "/other")
+    shared = len("s:you are an agent with tools, in the working directory: be brief")
+    assert warm[0] == alone[0] and warm[1] == "shared"
+    assert warm[2] == shared // 32 * 32
+
+
 def test_full_context_is_a_plain_error_even_when_streaming(server):
     """Agents compact their history on this code: it must arrive as HTTP 400,
     not inside a stream that already answered 200."""

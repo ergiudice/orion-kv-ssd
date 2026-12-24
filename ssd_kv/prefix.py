@@ -35,6 +35,7 @@ class SharedPrefix:
             self.states = session.states.copy()
             self.ple = session.ple_state
             self.index = {i: (layer.bank, layer.tail) for i, layer in session.sparse.items()}
+            self.exact = {i: layer.exact for i, layer in session.sparse.items() if layer.exact}
         else:
             self.states = {i: list(state.cache) for i, state in session.recurrent.items()}
         self.used = False
