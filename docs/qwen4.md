@@ -75,7 +75,7 @@ Per i modelli densi del percorso standard le nuove opzioni sono facoltative.
 
 ## Verifica di più token
 
-`Qwen4.verify(tokens)` calcola più token in un passaggio e restituisce per ognuno gli stessi logits, bit per bit, di `forward([t])` un token alla volta. `commit(m)` tiene i primi `m`, gli altri non lasciano tracce. Serve a controllare parole proposte in anticipo (`speculative.ExactLookup`).
+`Qwen4.verify(tokens)` calcola più token in un passaggio e restituisce per ognuno gli stessi logits, bit per bit, di `forward([t])` un token alla volta. `commit(m)` tiene i primi `m`, gli altri non lasciano tracce. Serve a controllare parole proposte in anticipo (`speculative.ExactLookup`) e, dal 24 dicembre 2026, a leggere i messaggi sotto i 192 token: a 3.000 token di contesto, 150 token in 10–11 s invece di 23–24, 95 in 8 invece di 17–20, 24 in 1–2,4 contro 1,7–2,1. Stessi bit in 12 prove su 12 (`results/chat-24dec/gruppi.py`).
 
 - Ogni riga usa le operazioni e le forme del passo singolo. Si attende il router una volta per strato invece di una volta per token, e le matrici compresse si leggono una volta (`qmm`). I prodotti FP16 restano separati, perché MLX arrotonda in modo diverso quelli raggruppati (`gemm_bits.py`).
 - Stati ricorrenti, PLE e indice QSA si conservano dopo ogni token. Un passaggio resta dentro la pagina KV corrente, al massimo 32 token, così un token rifiutato non ha mai spostato una pagina su file.

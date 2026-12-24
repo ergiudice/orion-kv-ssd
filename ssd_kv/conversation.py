@@ -34,6 +34,7 @@ class Conversation:
             start = self._point((), None)
         self.base = start
         self.points = [start]
+        self.anchor = start     # the point the next request most likely shares
         self.tokens = list(start.ids)
         self.logits = start.logits
         self.reused = self.computed = 0
@@ -85,17 +86,22 @@ class Conversation:
             # Later points are gone with the pages the rewind truncated.
             self.points = [p for p in self.points if len(p.ids) <= start]
         self.reused += start
+        marked = False
         if mark is not None and start < mark < len(ids):
             self.logits = self._run(ids[start:mark])
             self.computed += mark - start
             self.tokens = ids[:mark]
             self._save()
+            self.anchor = self.points[-1]
             start = mark
+            marked = True
         if start < len(ids):
             self.logits = self._run(ids[start:])
             self.computed += len(ids) - start
             self.tokens = ids
         self._save()
+        if not marked:
+            self.anchor = self.points[-1]
         return self.logits
 
     def step(self, token):

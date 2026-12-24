@@ -48,16 +48,22 @@ def cache_key(s, ids, revision):
     return h.digest()
 
 
-def snapshot_path(directory, key):
+def private_directory(directory):
     root = Path(directory).expanduser()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     st = root.lstat()
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
         raise PermissionError("Serve una cartella cache privata di proprietà dell'utente (0700)")
-    return root / (key.hex()+".kv")
+    return root
 
 
-def _tensors(doc):
+def snapshot_path(directory, key):
+    return private_directory(directory) / (key.hex()+".kv")
+
+
+def state_tensors(doc, index=True):
+    """Everything of a saved point but its cold pages, serialized. Without `index`, also
+    without the QSA rows, which only grow, and the expert predictor."""
     s = doc.session
     c = s.cache
     # The unfilled tail of np.empty may contain unrelated process data.
@@ -79,9 +85,10 @@ def _tensors(doc):
     if doc.qwen:
         put("ple", doc.ple)
         for i, (bank, tail) in doc.index.items():
-            put(f"bank.{i}", bank)
+            if index:
+                put(f"bank.{i}", bank)
             put(f"tail.{i}", tail)
-        if s.bank:
+        if s.bank and index:
             put("routes", np.stack(s.bank.history))
     return save(data)
 
@@ -90,7 +97,7 @@ def write_snapshot(path, key, doc):
     s = doc.session
     if doc.used or s.cache.store.written != doc.end:
         raise ValueError("Salvare prima di iniziare le domande")
-    state = _tensors(doc)
+    state = state_tensors(doc)
     header = _HEADER.pack(_MAGIC, key, doc.end, len(state), s.cache.store.prefix_pages,
                           s.tile, getattr(s, "layer_first_tokens", 0))
     h = hashlib.sha256()
@@ -155,13 +162,23 @@ def _restore_mirror(store, cold):
     if store.mirror is None:
         return
     step = max(1, _BLOCK // store.record_bytes)
+    prefix = min(cold, store.prefix_pages)
     for layer in range(store.layers):
-        for start in range(0, cold, step):
-            count = min(step, cold-start)
+        for start in range(0, prefix, step):
+            count = min(step, prefix-start)
             buf = memoryview(store.raw_read(store.offset(layer, start), count*store.record_bytes))
             for j in range(count):
                 row = store._verify(buf, j*store.record_bytes, layer, start+j)
                 store.mirror.append(layer, start+j, row)
+    # Pages written after the first prompt: every layer of a page, then the next.
+    cold = min(cold, store.mirror.n)
+    step = max(1, step // store.layers)
+    for start in range(prefix, cold, step):
+        count = min(step, cold-start) * store.layers
+        buf = memoryview(store.raw_read(store.offset(0, start), count*store.record_bytes))
+        for j in range(count):
+            page, layer = start + j//store.layers, j%store.layers
+            store.mirror.append(layer, page, store._verify(buf, j*store.record_bytes, layer, page))
 
 
 def read_snapshot(path, key, s, ids):
@@ -175,6 +192,20 @@ def read_snapshot(path, key, s, ids):
         if hot.shape != data["hot"].shape or hot.dtype != data["hot"].dtype:
             raise InvalidSnapshot("Layout KV non compatibile")
         c.store.attach(f, offset, length)
+    if hasattr(s, "sparse") and prefix != cold:
+        s.close()
+        raise ValueError("Layout Qwen4 non valido")
+    return apply_state(s, ids, data, prefix, tile, layers)
+
+
+def apply_state(s, ids, data, prefix, tile, layers):
+    """Continue from saved tensors, once the store has the cold pages."""
+    c = s.cache
+    n = len(ids)
+    cold = c.cold_count(n)
+    hot = c.hot[:, :min(c.slots, (n+c.page-1)//c.page)]
+    if hot.shape != data["hot"].shape or hot.dtype != data["hot"].dtype:
+        raise InvalidSnapshot("Layout KV non compatibile")
 
     def tensor(name):
         return mx.array(data[name]) if name in data else None
@@ -189,8 +220,6 @@ def read_snapshot(path, key, s, ids):
             c.index.bounds[:, :cold] = data["bounds"]
             c.index.count[:] = [cold]*len(c.positions)
         if hasattr(s, "sparse"):
-            if prefix != cold:
-                raise ValueError("Layout Qwen4 non valido")
             s.tokens.extend(ids)
             s.ple_state = tensor("ple")
             for i in range(len(c.positions)*4):
@@ -199,7 +228,7 @@ def read_snapshot(path, key, s, ids):
                     s.sparse[i].tail = tensor(f"tail.{i}")
                 else:
                     s.states[i] = tuple(tensor(f"state.{i}.{j}") for j in range(2))
-            if s.bank:
+            if s.bank and "routes" in data:
                 s.bank.history = list(data["routes"])
             _restore_mirror(c.store, cold)
         else:

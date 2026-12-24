@@ -15,7 +15,7 @@ Mac M4 con 24 GiB. I tempi variano con la memoria occupata dalle altre app.
 | Modello | Per cosa | Velocità indicativa | Dove deve stare |
 |---|---|---|---|
 | Defiant 9B | Agenti e uso quotidiano | circa 10 token/s, 4 con 30.000 token di conversazione, 30–80 quando riscrive testo già presente | `.models/defiant`, [note](selezione.md) |
-| Qwen4 35B | Risposte più curate | 3–11 token/s, almeno 35 s fissi per messaggi nuovi di 192 token o più | GGUF Q4_K_M nella cache di Hugging Face, tokenizzatore con `sh scripts/download_qwen_tokenizer.sh`, facoltativo ma consigliato il [modello ausiliario](qwen4.md#modello-ausiliario-dflash-2) |
+| Qwen4 35B | Risposte più curate | 3–11 token/s, almeno 9–14 s per messaggi nuovi di 192 token o più | GGUF Q4_K_M nella cache di Hugging Face, tokenizzatore con `sh scripts/download_qwen_tokenizer.sh`, facoltativo ma consigliato il [modello ausiliario](qwen4.md#modello-ausiliario-dflash-2) |
 | Llama 3.1 8B | Chat | 13–18 token/s su conversazioni brevi | `sh scripts/download_8b.sh` |
 | Qwen3 30B MoE | Prove | 2–7 token/s | `.models/qwen3moe` |
 | Muse-Glimmer 1.5 30B | Domande singole senza fretta | circa 1 s per token | GGUF Q4_K_M e bozza DFlash Q4_0 nella cache di Hugging Face o in Download, [dettagli](glimmer.md) |
@@ -27,7 +27,7 @@ Mac M4 con 24 GiB. I tempi variano con la memoria occupata dalle altre app.
 - **Memoria.** Chiudi le app pesanti: più RAM libera significa meno letture dall'SSD, soprattutto con Qwen4 e Muse-Glimmer.
 - **Prima volta con OpenCode.** In ogni cartella nuova il primo messaggio richiede circa un minuto, con Defiant e con Qwen4, poi le istruzioni iniziali arrivano dal disco. Se l'elenco degli strumenti cambia, si ripaga una volta.
 - **Conversazioni lunghe.** OpenCode riassume da solo quando lo spazio finisce. Orion gli chiede di copiare parola per parola dati, codici e correzioni, ma il riassunto lo scrive il modello: metti in un file ciò che non deve andare perso.
-- **Dopo un riavvio** la conversazione viene riletta dall'inizio, tranne le istruzioni iniziali dell'agente.
+- **Dopo un riavvio** le conversazioni di OpenCode e del server riprendono da dove erano. Una chat può usare anche ciò che hai detto in un'altra. [Come funziona, privacy e come dimenticare](memoria.md). La chat nel Terminale riparte invece da capo.
 - **`AGENTS.md` molto lunghi** rallentano ogni sessione: l'agente li legge per intero.
 - **Spazio.** Le copie per ripartire in fretta stanno in `~/Library/Caches/Orion/prefixes`, non cifrate, fino a 24 GiB. Puoi cancellare la cartella quando Orion è chiuso.
 

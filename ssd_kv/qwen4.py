@@ -453,8 +453,18 @@ class Qwen4:
             raise RuntimeError("Sessione chiusa")
         self._claim()
         if self.tokens and 1 < len(tokens) < CHUNK_MIN:
-            for token in tokens:
-                y = self.forward([token])
+            # One wait for the router and one read of each missing expert per
+            # group, with the bits of single steps (verify).
+            tokens = list(tokens)
+            while tokens:
+                room = self.verify_room()
+                if room > 1 and len(tokens) > 1:
+                    y = self.verify(tokens[:room])[-1]
+                    room = min(room, len(tokens))
+                    self.commit(room)
+                else:
+                    room, y = 1, self.forward(tokens[:1])
+                del tokens[:room]
             return y
         # After the prefix, one token decodes; several tokens (a new message,
         # a tool result) run the prefill path on top of the cached history.

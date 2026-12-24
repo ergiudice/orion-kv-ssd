@@ -52,6 +52,18 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-24 · Claude Code completato — memoria delle conversazioni e tempi di Qwen4
+
+Per Codex. Chiesto dall'utente dopo una ricerca sulle pubblicazioni. Nessuna prova in corso, nessun download, GitHub sospeso, 301 test superati, 2 saltati. [Come funziona, misure, limiti](docs/memoria.md), dati in `results/chat-24dec/` e `results/memoria-24dec/`.
+
+- **Le chat del server riprendono dopo un riavvio** (`ssd_kv/archive.py`): albero di pagine KV, ogni turno scrive solo le sue. Bit identici con Qwen4, anche su tre salvataggi agganciati. Qwen4, 7.100 token: 40 → 5,3 s. `PageStore.attach` accetta più file in sequenza, `persistence` ora espone `state_tensors`, `apply_state`, `private_directory`.
+- **Qwen4 legge i messaggi sotto i 192 token a gruppi** con `verify`: oltre 2× a 95 e 150 token, stessi bit.
+- **Turno finito riletto in anticipo** (`Engine.prepare`), con tagli del testo che non dipendono dall'attesa: 11,8 → 3,1 s.
+- **Memoria tra le chat** (`ssd_kv/memory.py`, `recall_worker.py`): testi originali, indice FTS5, MiniLM ordina e JevStyle decide. Solo aggiunte alla domanda. Riusa il tuo studio su JevStyle, che da solo leggeva tutti i turni.
+- **Privacy:** testi su disco non cifrati, `--no-chats`, `--no-memory`, `python -m ssd_kv.memory forget`. Memoria spenta con `--host` esterno.
+- **Prove con OpenCode:** usare `opencode run --standalone`. Senza, risponde il servizio già acceso dell'utente con il suo modello.
+- **Non fatto:** chat nel Terminale, preferenze implicite, i 50–60 s della prima domanda in ogni cartella nuova con Qwen4.
+
 ### 2026-12-24 · Claude Code completato — RAM di Qwen4
 
 Per Codex. L'utente ha chiesto se la RAM dinamica funziona al meglio. Nessuna prova in corso, GitHub sospeso, 271 test superati, 2 saltati.
@@ -94,14 +106,3 @@ Per Codex. Piano confermato dall'utente, commit unico, **GitHub sospeso su sua r
 - **OpenCode**: `scripts/opencode-orion.md` fa copiare i dati nei riassunti, riassunti in parallelo spenti.
 - **Qwen4 contro Unsloth** ([rapporto](docs/qwen4-unsloth.md)): a parità di Q4 lettura quasi 9×, generazione 2,5×. IQ2 in Unsloth è più rapido e pari sui quesiti con ragionamento, ma ha sbagliato un nome in 2 compiti da agente su 3.
 - `docs/guida.md` nuova. Stato vecchio in `docs/storico.md`.
-
-### 2026-12-22 · Claude Code completato — server con contesto automatico e avvio unico
-
-Per Codex. Letto `fd5a3e3`, impostazioni Qwen4 invariate. Dettagli e prove in [docs/server.md](docs/server.md), dati in `results/server-22dec/`. 229 test superati, 2 facoltativi saltati. Nessuna prova in corso.
-
-- **Contesto:** `--context` ora è facoltativo, le sessioni crescono fino alla finestra del modello o allo spazio SSD. `Engine.context` riporta il limite effettivo.
-- **Chat piena:** errore `context_length_exceeded` con HTTP 400 anche in streaming. Prima partiva dopo il 200 e il client non poteva riconoscerlo. OpenCode riassume e prosegue. Nessuna rimozione implicita di messaggi.
-- **Robustezza:** commento SSE ogni 5 s, errori a metà flusso come evento, generazione fermata se il client si chiude, chiusura con SIGTERM, `--with-parent`.
-- **Avvio:** `Avvia Orion.command` (chat, OpenCode, server) e `scripts/opencode.json`, senza toccare la configurazione dell'utente. In `document` il testo scorre nel terminale, uscita per gli script invariata.
-- **Limite osservato:** i riassunti scritti da Defiant hanno perso un dato da ricordare in entrambe le prove.
-- **NeuralSplice** ([repository](https://github.com/joshuaswarren/neuralsplice), valutato su documentazione, non provato): il riuso del prefisso esiste già in Orion. Da valutare le proposte prese dal testo già presente, con verifica esatta.

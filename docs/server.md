@@ -35,7 +35,7 @@ Gli agenti rimandano tutta la conversazione a ogni richiesta. Il server tiene ap
 
 Il server lavora su una richiesta alla volta, in ordine d'arrivo, con un'eccezione (`Turns` in `ssd_kv/server.py`): una richiesta breve senza strumenti, come il titolo di OpenCode, lascia passare l'agente. Parte 3 secondi dopo una risposta finale, oppure se l'agente tace per 60 secondi dopo una chiamata di strumento, e comunque entro 240 secondi. I riassunti della conversazione sono lunghi e non aspettano. Se il client si chiude mentre attende, il posto si libera.
 
-I template riscrivono l'apertura della risposta, per esempio `<think>`, quando la risposta diventa storia. Per questo il server salva un punto di ripresa anche alla fine dei messaggi, prima dell'apertura. `usage.prompt_tokens_details.cached_tokens` riporta i token riusati.
+I template riscrivono l'apertura della risposta, per esempio `<think>`, quando la risposta diventa storia. Per questo il server salva un punto di ripresa anche alla fine dei messaggi, prima dell'apertura. Un altro punto sta alla fine dei turni conclusi, così il server può leggerli in anticipo. `usage.prompt_tokens_details.cached_tokens` riporta i token riusati.
 
 ## Testo già presente
 
@@ -105,7 +105,7 @@ Da Impostazioni → Connections → Add Provider scegli un endpoint compatibile 
 
 ## Sicurezza
 
-Il server ascolta solo su `127.0.0.1`. Per aprirlo ad altri dispositivi servono `--host` e `--api-key` insieme, e i client devono mandare `Authorization: Bearer CHIAVE`. Il server non registra prompt né risposte. `--stats` scrive su stderr una riga per richiesta con soli numeri: token del prompt, token riusati, token generati, secondi e numero di chiamate di strumenti.
+Il server ascolta solo su `127.0.0.1`. Per aprirlo ad altri dispositivi servono `--host` e `--api-key` insieme, e i client devono mandare `Authorization: Bearer CHIAVE`. Dal 24 dicembre 2026 le conversazioni restano in due cartelle private di questo Mac, non cifrate, per riprenderle e collegarle: [cosa contengono, come spegnerle e dimenticare](memoria.md). Con un `--host` aperto ad altri dispositivi il collegamento fra le chat è spento, perché mescolerebbe quelle di persone diverse. I log non contengono testi: `--stats` scrive su stderr una riga per richiesta con soli numeri: token del prompt, token riusati, token generati, secondi e numero di chiamate di strumenti.
 
 ## Misure (20/12/2026, Defiant 9B, M4 24 GiB)
 
@@ -186,7 +186,7 @@ Defiant 9B con OpenCode 2.2, M4 24 GiB, 10,8 GB di swap già in uso alla fine de
 ## Limiti
 
 - Una richiesta alla volta: le altre aspettano in coda.
-- Qwen4 paga circa 35 s fissi per ogni messaggio nuovo di almeno 192 token, per espandere gli esperti. Defiant resta il più rapido per gli agenti.
-- Con Qwen4 ogni nuovo messaggio dell'utente fa rileggere il lavoro del turno precedente (risposte e risultati degli strumenti): il template ufficiale toglie il ragionamento dai turni passati, anche quando è vuoto, quindi il testo cambia davvero. Nelle prove 38–129 s. Dentro lo stesso turno il riuso è completo.
+- Qwen4 legge un messaggio sotto i 192 token a gruppi fino a 32 (95 token: 8 s, prima 17–20), quelli più lunghi con un costo fisso di 9–14 s per espandere gli esperti. Defiant resta il più rapido per gli agenti.
+- Con Qwen4 ogni nuovo messaggio dell'utente fa rileggere il lavoro del turno precedente (risposte e risultati degli strumenti): il template ufficiale toglie il ragionamento dai turni passati, anche quando è vuoto, quindi il testo cambia davvero. Nelle prove 38–129 s. Dal 24 dicembre 2026 lo fa subito dopo aver risposto, mentre leggi: se rispondi prima che finisca, aspetti il resto. Dentro lo stesso turno il riuso è completo.
 - Il primo prompt di un agente viene letto per intero solo la prima volta (per OpenCode circa 9.000 token: 49 s con Defiant, 67 s con Qwen4). Dalla volta dopo il prompt di sistema arriva dal disco: la prima richiesta scende a 7,6 s con Defiant e 20,5 s con Qwen4.
 - Solo contenuti di testo, niente immagini.

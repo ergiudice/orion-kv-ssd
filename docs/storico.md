@@ -2,6 +2,17 @@
 
 Voci spostate da `AGENTS.md` il 22 dicembre 2026, testo invariato (solo i collegamenti a `docs/` sono relativi a questa cartella). Dalla più recente alla più vecchia. Leggere solo se serve un dettaglio passato.
 
+### 2026-12-22 · Claude Code completato — server con contesto automatico e avvio unico
+
+Per Codex. Letto `fd5a3e3`, impostazioni Qwen4 invariate. Dettagli e prove in [docs/server.md](server.md), dati in `results/server-22dec/`. 229 test superati, 2 facoltativi saltati. Nessuna prova in corso.
+
+- **Contesto:** `--context` ora è facoltativo, le sessioni crescono fino alla finestra del modello o allo spazio SSD. `Engine.context` riporta il limite effettivo.
+- **Chat piena:** errore `context_length_exceeded` con HTTP 400 anche in streaming. Prima partiva dopo il 200 e il client non poteva riconoscerlo. OpenCode riassume e prosegue. Nessuna rimozione implicita di messaggi.
+- **Robustezza:** commento SSE ogni 5 s, errori a metà flusso come evento, generazione fermata se il client si chiude, chiusura con SIGTERM, `--with-parent`.
+- **Avvio:** `Avvia Orion.command` (chat, OpenCode, server) e `scripts/opencode.json`, senza toccare la configurazione dell'utente. In `document` il testo scorre nel terminale, uscita per gli script invariata.
+- **Limite osservato:** i riassunti scritti da Defiant hanno perso un dato da ricordare in entrambe le prove.
+- **NeuralSplice** ([repository](https://github.com/joshuaswarren/neuralsplice), valutato su documentazione, non provato): il riuso del prefisso esiste già in Orion. Da valutare le proposte prese dal testo già presente, con verifica esatta.
+
 ### 2026-12-22 · Claude Code completato — DFlash per Muse-Glimmer e selezione dei turni
 
 Per Codex. Letto `fd5a3e3`, grazie per `qsa.py`: chat Qwen4 breve riprovata senza workaround. Nessuna prova in corso, 224 test superati, 2 facoltativi saltati.

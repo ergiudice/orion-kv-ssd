@@ -37,7 +37,8 @@ class PageStore:
         # 1 MiB pieces halved throughput (scripts/decode_io_bench.py).
         self.merge_bytes = 8 << 20
         self.snapshot = None
-        self.base_offset = self.base_bytes = 0
+        self.parts = []     # read-only files under this one: (start, end, file, offset)
+        self.base_bytes = 0
         self.file = tempfile.TemporaryFile(dir=directory, buffering=0)
         self.nocache = False
         try:
@@ -56,19 +57,24 @@ class PageStore:
         return (page * self.layers + layer) * self.record_bytes
 
     def attach(self, source, start, length):
-        """Keep verified records in the read-only snapshot, even after replacement."""
-        if self.written or self.snapshot is not None or not 0 <= length <= self.limit:
+        """Keep verified records in the read-only snapshot, even after replacement.
+        Called again, the next file continues where the last one ends."""
+        end = self.base_bytes + length
+        if self.written != self.base_bytes or length < 0 or end > self.limit:
             raise ValueError("Archivio KV non vuoto o troppo grande")
-        self.snapshot = os.fdopen(os.dup(source.fileno()), "rb", buffering=0)
-        self.base_offset, self.base_bytes = start, length
-        self.written = length
+        part = os.fdopen(os.dup(source.fileno()), "rb", buffering=0)
+        self.snapshot = self.snapshot or part
+        self.parts.append((self.base_bytes, end, part, start))
+        self.base_bytes = self.written = end
 
     def raw_read(self, offset, length):
-        if offset < self.base_bytes:
-            if offset+length > self.base_bytes:
-                raise ValueError("Lettura oltre il prefisso persistente")
-            return os.pread(self.snapshot.fileno(), length, self.base_offset+offset)
-        return os.pread(self.file.fileno(), length, offset-self.base_bytes)
+        end = offset + length
+        out = [os.pread(f.fileno(), min(stop, end)-max(start, offset), at+max(start, offset)-start)
+               for start, stop, f, at in self.parts if start < end and offset < stop]
+        if end > self.base_bytes:
+            start = max(offset, self.base_bytes)
+            out.append(os.pread(self.file.fileno(), end-start, start-self.base_bytes))
+        return out[0] if len(out) == 1 else b"".join(out)
 
     def rewind(self, end):
         if not self.base_bytes <= end <= self.written:
@@ -151,9 +157,9 @@ class PageStore:
         if self.mirror is not None:
             self.mirror.close()
             self.mirror = None
-        if self.snapshot is not None:
-            self.snapshot.close()
-            self.snapshot = None
+        for _, _, part, _ in self.parts:
+            part.close()
+        self.parts, self.snapshot = [], None
         self.file.close()
 
     def __enter__(self):

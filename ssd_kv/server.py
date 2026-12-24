@@ -14,7 +14,9 @@ token for token. A temperature above 0 samples with MLX-LM's sampler.
 A conversation grows up to the model's window (or --context, or the SSD). Past
 it the request fails with OpenAI's context_length_exceeded, on which agents
 compact their own history: Orion never drops messages by itself.
-Prompts and answers are never logged. Reference for the wire format:
+Prompts and answers never reach the logs. Conversations are kept in two private
+folders on this Mac (ssd_kv/archive.py, ssd_kv/memory.py) unless --no-chats and
+--no-memory. Reference for the wire format:
 MLX-LM's server (mlx_lm/server.py) and the OpenAI chat completions API.
 """
 import argparse
@@ -168,12 +170,25 @@ class Engine:
     MLX binds lazy work to the thread that created it, so every MLX call
     runs on one worker thread; HTTP threads only exchange token ids."""
 
+    # Seconds without requests before the conversations are saved, and before
+    # the finished turn is read as the next request will show it.
+    QUIET, SOON = 10.0, 1.0
+    # A request without tools this soon after an agent's serves the agent (a
+    # title, a summary): it is not a conversation of its own.
+    AGENT = 600.0
+
     def __init__(self, build, tok, context, name, stop=(), slots=2, prefixes=None,
-                 drafts=True, converse=Conversation, stream=Stream):
+                 drafts=True, converse=Conversation, stream=Stream, archive=None, memory=None):
         """prefixes: dict(directory=, model=, minimum=) to keep the system
         prompt of agents on disk (ssd_kv.persistence), or None.
         drafts: greedy answers propose text already in the conversation and
-        verify it (Conversation.generate); same tokens, fewer passes."""
+        verify it (Conversation.generate); same tokens, fewer passes.
+        archive: ssd_kv.archive.Archive to resume conversations after a
+        restart, or None. Saved when the server is quiet, when a conversation
+        makes way for another, and at the end."""
+        # ssd_kv.memory.Memory: what other conversations add to a question, or None
+        self.memory, self.recalled = memory, 0
+        self.archive, self.timers, self.agent_at = archive, {}, -self.AGENT
         self.drafts, self.converse, self.stream = drafts, converse, stream
         self.build, self.tok, self.context, self.name = build, tok, context, name
         self.prefixes = prefixes
@@ -198,20 +213,139 @@ class Engine:
         return self.slots[0]["session"]
 
     def close(self):
+        for timer in list(self.timers.values()):
+            timer.cancel()
         def shut():
             for slot in self.slots:
+                self._keep(slot)
                 slot["session"].close()
         self.worker.submit(shut).result()
+        if self.memory:
+            self.memory.close()
         self.worker.shutdown()
 
-    def _open(self, slot=None):
+    def _keep(self, slot):
+        """Save a conversation. Never at the cost of an answer: a full disk
+        only means that it will be read again."""
+        if self.archive is None:
+            return
+        try:
+            self.archive.save(slot["conv"])
+        except Exception as exc:
+            print(json.dumps(dict(archive=type(exc).__name__)), file=sys.stderr, flush=True)
+
+    def _later(self):
+        """After an answer: save once nobody has asked anything for a while."""
+        if self.archive is not None:
+            def save():
+                for slot in list(self.slots):
+                    self._keep(slot)
+            self._idle("save", self.QUIET, save)
+
+    def _idle(self, name, seconds, job):
+        """Run `job` on the worker after that long, unless a request came first."""
+        if name in self.timers:
+            self.timers[name].cancel()
+        turn = self.clock
+        def fire():
+            try:
+                self.worker.submit(lambda: job() if turn == self.clock else None)
+            except RuntimeError:
+                pass    # closed meanwhile
+        self.timers[name] = timer = threading.Timer(seconds, fire)
+        timer.daemon = True
+        timer.start()
+
+    def aside(self, body):
+        """Called once per request: is it a side request of an agent at work?"""
+        now = time.monotonic()
+        if body.get("tools"):
+            self.agent_at = now
+        return not body.get("tools") and now - self.agent_at < self.AGENT
+
+    def recollect(self, body, search=True):
+        """The request with the passages other conversations add to it. Never
+        an error: without the memory, the request as it is."""
+        self.recalled = 0
+        messages = normalize(body.get("messages") or [])
+        if self.memory is None or not messages:
+            return body
+        try:
+            messages, self.recalled = self.memory.recall(messages, search)
+        except Exception as exc:
+            print(json.dumps(dict(memory=type(exc).__name__)), file=sys.stderr, flush=True)
+            return body
+        return dict(body, messages=messages)
+
+    def remember(self, body, answer):
+        if self.memory is not None:
+            try:
+                self.memory.add(normalize(body["messages"]), answer)
+            except Exception as exc:
+                print(json.dumps(dict(memory=type(exc).__name__)), file=sys.stderr, flush=True)
+
+    def prepare(self, body, answer):
+        """After an answer, while the user reads it. Templates that drop the
+        reasoning render a finished turn differently, so the next request
+        shares the session only up to the last question: read the rest now.
+        generate() cuts the history at the same place, waited or not, so the
+        bits are the same."""
+        if self.converse is not Conversation or not answer:
+            return
+        messages, tools, kwargs = self._request(body)
+        messages.append(dict(role="assistant", content=answer))
+        ids = self._head(messages, tools, kwargs)
+        if not ids or len(ids) >= self.context:
+            return
+        def read():
+            slot = max(self.slots, key=lambda sl: (sl["conv"].match(ids), sl["used"]))
+            if 0 < slot["conv"].match(ids) < len(ids):
+                try:
+                    slot["conv"].prompt(ids)
+                except Exception:
+                    self._open(slot, keep=False)
+        self._idle("read", self.SOON, read)
+
+    def _open(self, slot=None, keep=True):
         if slot is not None:
+            if keep:
+                self._keep(slot)
             slot["session"].close()
             self.slots.remove(slot)
         session = self.build()
         slot = dict(session=session, conv=self.converse(session), used=self.clock)
         self.slots.insert(0, slot)
         return slot
+
+    def _fresh(self):
+        """A slot whose session has read nothing yet."""
+        for sl in self.slots:
+            store = sl["session"].cache.store
+            if not sl["conv"].tokens and store.written == 0 and store.snapshot is None:
+                return sl
+        if len(self.slots) < self.max_slots:
+            return self._open()
+        return self._open(min(self.slots, key=lambda sl: sl["used"]))
+
+    def _resume(self, ids, held):
+        """The conversation from disk, if it saves more reading than the best
+        one in memory, which already holds `held` tokens."""
+        from .archive import MIN_NEW
+        from .persistence import InvalidSnapshot
+        found = self.archive.find(self.session, ids)
+        if found is None or len(found[1]) < max(held, 0) + MIN_NEW:
+            return None
+        slot = self._fresh()
+        session = slot["session"]
+        if hasattr(session, "_claim"):
+            session._claim()
+        try:
+            slot["conv"] = Conversation(session, start=self.archive.restore(session, found))
+            return slot
+        except InvalidSnapshot:
+            self.archive.drop(found)
+            self._open(slot, keep=False)
+            return None
 
     def _pick(self, ids, cut=None):
         """The conversation sharing the longest prefix; else an empty one, a
@@ -225,17 +359,15 @@ class Engine:
         the same bits as a computed one."""
         best = max(self.slots, key=lambda sl: (sl["conv"].match(ids), sl["used"]))
         self.prefix_status = None
-        if cut and best["conv"].match(ids) < cut:
+        saved = self._resume(ids, best["conv"].match(ids)) if self.archive else None
+        if saved is None and best not in self.slots:    # a damaged file cost its slot
+            best = max(self.slots, key=lambda sl: (sl["conv"].match(ids), sl["used"]))
+        if saved is not None:
+            best = saved
+            self.prefix_status = "chat"
+        elif cut and best["conv"].match(ids) < cut:
             from .persistence import persistent_prefix
-            fresh = [sl for sl in self.slots if not sl["conv"].tokens
-                     and sl["session"].cache.store.written == 0
-                     and sl["session"].cache.store.snapshot is None]
-            if fresh:
-                best = fresh[0]
-            elif len(self.slots) < self.max_slots:
-                best = self._open()
-            else:
-                best = self._open(min(self.slots, key=lambda sl: sl["used"]))
+            best = self._fresh()
             session = best["session"]
             if hasattr(session, "_claim"):
                 session._claim()  # Qwen4: the restored routes go to this conversation
@@ -258,7 +390,7 @@ class Engine:
         best["used"] = self.clock
         return best
 
-    def render(self, body):
+    def _request(self, body):
         messages = normalize(body.get("messages") or [])
         if not messages:
             raise RequestError("Servono dei messaggi")
@@ -270,6 +402,10 @@ class Engine:
             kwargs.setdefault("reasoning_effort", body["reasoning_effort"])
         if body.get("model") == self.name + "-nothink":
             kwargs["enable_thinking"] = False
+        return messages, tools, kwargs
+
+    def render(self, body):
+        messages, tools, kwargs = self._request(body)
         try:
             text = self.tok.apply_chat_template(messages, tools=tools, tokenize=False,
                                                 add_generation_prompt=True, **kwargs)
@@ -298,22 +434,31 @@ class Engine:
             return None
         k = next((i for i, m in enumerate(messages) if m.get("role") not in ("system", "developer")),
                  len(messages))
-        if k == 0:
+        head = k and self._head(messages[:k], tools, kwargs)
+        n = len(head or ())
+        if n < self.prefixes.get("minimum", 1024) or n >= len(ids) or ids[:n] != head:
             return None
+        return n
+
+    def _head(self, messages, tools, kwargs):
+        """Tokens of `messages` as they appear before a new user message."""
         try:
             probe = self.tok.apply_chat_template(
-                messages[:k] + [dict(role="user", content=self.PLACEHOLDER)], tools=tools,
+                messages + [dict(role="user", content=self.PLACEHOLDER)], tools=tools,
                 tokenize=False, add_generation_prompt=False, **kwargs)
         except Exception:
             return None
         at = probe.find(self.PLACEHOLDER)
-        if at <= 0:
-            return None
-        head = self.tok.encode(probe[:at], add_special_tokens=False)
-        n = len(head)
-        if n < self.prefixes.get("minimum", 1024) or n >= len(ids) or ids[:n] != head:
-            return None
-        return n
+        return self.tok.encode(probe[:at], add_special_tokens=False) if at > 0 else None
+
+    def _finished(self, body, ids):
+        """How many tokens of a new question's prompt are finished turns."""
+        if (self.converse is not Conversation
+                or [m["role"] for m in (body.get("messages") or [])[-2:]] != ["assistant", "user"]):
+            return 0
+        messages, tools, kwargs = self._request(body)
+        head = self._head(messages[:-1], tools, kwargs)
+        return len(head) if head and len(head) < len(ids) and ids[:len(head)] == head else 0
 
     def reasoning_open(self, ids):
         """The prompt itself opened a reasoning block (thinking templates)."""
@@ -342,6 +487,7 @@ class Engine:
         read is finished first, so the same request sent again reuses it."""
         self.check(ids)
         max_tokens = min(max_tokens, self.context - len(ids))
+        past = self._finished(body, ids)
         out, cancel = queue.Queue(), threading.Event()
 
         def work():
@@ -352,12 +498,13 @@ class Engine:
                 sampler = sampler_for(body)
                 slot = self._pick(ids, cut)
                 conv = slot["conv"]
-                before = conv.reused
+                self.cached = max(0, conv.match(ids))
+                if self.cached < past:
+                    conv.prompt(ids[:past])
                 y = conv.prompt(ids, mark)
                 if cancel.is_set():
                     return
-                self.cached = conv.reused - before
-                if self.prefix_status not in (None, "hit"):
+                if self.prefix_status not in (None, "hit", "chat"):
                     self.cached -= cut  # computed now, only saved for the next time
                 if sampler is None:
                     answer = conv.generate(max_tokens, self.stop, drafts=self.drafts)
@@ -387,11 +534,17 @@ class Engine:
                 # A failed step closes the session: start a fresh one for the next request.
                 try:
                     if slot is not None:
-                        self._open(slot)
+                        self._open(slot, keep=False)
                 finally:
                     out.put(("error", exc))
 
-        self.worker.submit(work)
+        def turn():
+            try:
+                work()
+            finally:
+                self._later()
+
+        self.worker.submit(turn)
         try:
             while True:
                 try:
@@ -602,6 +755,8 @@ def make_handler(engine, api_key=None, stats=False):
                               file=sys.stderr, flush=True)
 
         def _chat(self, body):
+            aside, asked = engine.aside(body), body
+            body = engine.recollect(body, search=not aside)
             ids, tools, mark, cut = engine.render(body)
             engine.check(ids)
             if float(body.get("temperature") or 0.0) < 0:
@@ -684,8 +839,11 @@ def make_handler(engine, api_key=None, stats=False):
             calls = parse_tools(engine.tok, blocks, tools) if blocks else []
             if calls and finish == "stop":
                 finish = "tool_calls"
+            if finish != "tool_calls" and not aside:
+                engine.prepare(body, content)
+                engine.remember(asked, content)
             self.result.update(cached=getattr(engine, "cached", 0), completion=count,
-                               prefix=engine.prefix_status,
+                               prefix=engine.prefix_status, recalled=engine.recalled,
                                finish=finish, tool_calls=len(calls))
             usage = dict(prompt_tokens=len(ids), completion_tokens=count,
                          total_tokens=len(ids) + count,
@@ -711,10 +869,31 @@ def make_handler(engine, api_key=None, stats=False):
     return Handler
 
 
+def open_archive(args, model):
+    if not args.chats:
+        return None
+    from .archive import Archive
+    return Archive(args.chats, model)
+
+
+def open_memory(args):
+    if not args.memory:
+        return None
+    from .memory import Memory
+    from .semantic import check_install
+    try:
+        check_install()
+    except FileNotFoundError:
+        return None     # optional models, docs/memoria.md
+    return Memory(args.memory)
+
+
 def load(args):
     if args.model == "glimmer":
         from .glimmer_chat import load as load_glimmer
-        return load_glimmer(args.context or 32768, slots=args.slots)
+        engine = load_glimmer(args.context or 32768, slots=args.slots)
+        engine.memory = open_memory(args)
+        return engine
     from mlx_lm.utils import load_tokenizer
     if args.model == "qwen4":
         from .qwen4_run import Qwen4, find_local
@@ -737,7 +916,8 @@ def load(args):
             live.append(m)
             return m
         return Engine(build, tok, args.context or 1 << 20, "orion-qwen4", stop=(248044, 248046),
-                      slots=args.slots, prefixes=prefixes, drafts=args.drafts)
+                      slots=args.slots, prefixes=prefixes, drafts=args.drafts,
+                      archive=open_archive(args, path), memory=open_memory(args))
     from .adapter import Session
     from .model import load_local
     model, tok = load_local(Path(".models") / args.model)
@@ -751,7 +931,8 @@ def load(args):
                                           model=Path(".models") / args.model,
                                           minimum=args.prefix_min)
     return Engine(build, tok, context, f"orion-{args.model}", slots=args.slots,
-                  prefixes=prefixes, drafts=args.drafts and args.model != "qwen3moe")
+                  prefixes=prefixes, drafts=args.drafts and args.model != "qwen3moe",
+                  archive=open_archive(args, Path(".models") / args.model), memory=open_memory(args))
 
 
 def main():
@@ -777,6 +958,16 @@ def main():
                         help="cartella privata dove restano i prompt di sistema degli agenti")
     parser.add_argument("--no-prefix-cache", dest="prefix_cache", action="store_const", const=None,
                         help="non salvare i prompt di sistema su disco")
+    parser.add_argument("--chats", type=Path, default=Path.home() / "Library/Caches/Orion/chats",
+                        help="cartella privata dove restano le conversazioni, non cifrate, "
+                             "per riprenderle dopo un riavvio")
+    parser.add_argument("--no-chats", dest="chats", action="store_const", const=None,
+                        help="non salvare le conversazioni su disco")
+    parser.add_argument("--memory", type=Path, default=Path.home() / "Library/Caches/Orion/memory",
+                        help="cartella privata con i testi delle conversazioni, non cifrati, "
+                             "da cui una domanda può ricevere brani di altre chat")
+    parser.add_argument("--no-memory", dest="memory", action="store_const", const=None,
+                        help="non ricordare i testi e non collegare le conversazioni")
     parser.add_argument("--prefix-min", type=int, default=256,
                         help="token minimi del prompt di sistema da salvare")
     parser.add_argument("--no-drafts", dest="drafts", action="store_false",
@@ -792,8 +983,10 @@ def main():
         parser.error("--packed-reuse richiede --model qwen4")
     if args.context is not None and args.context < 256:
         parser.error("Contesto troppo piccolo")
-    if args.host not in ("127.0.0.1", "localhost", "::1") and not args.api_key:
-        parser.error("Fuori da questo Mac serve --api-key")
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        if not args.api_key:
+            parser.error("Fuori da questo Mac serve --api-key")
+        args.memory = None  # it would mix the conversations of different people
     mx.set_cache_limit(128 << 20)
     engine = load(args)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(engine, args.api_key, args.stats))

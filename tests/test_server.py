@@ -6,6 +6,8 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
+import mlx.core as mx
+import numpy as np
 import pytest
 
 from ssd_kv.adapter import Session
@@ -416,3 +418,73 @@ def test_waiting_client_that_leaves_frees_its_place(server):
                                      headers={"Authorization": "Bearer k"})
         urllib.request.urlopen(req, timeout=0.3)
     assert json.loads(call(url, "/v1/chat/completions", title))["usage"]["completion_tokens"] <= 2
+
+
+@pytest.mark.parametrize("make", ["small", "hybrid"])
+def test_finished_turn_is_read_while_the_user_reads(tmp_path, monkeypatch, make):
+    """The next request finds it read, with the bits of one that did not wait."""
+    from test_conversation import hybrid
+    model = small() if make == "small" else hybrid()
+    mx.eval(model.parameters())
+    monkeypatch.setattr(Engine, "SOON", 0.01)
+    chat = [dict(role="user", content="list the files in here " * 4)]
+    runs = []
+    for wait in (True, False):
+        e = Engine(lambda: Session(model, context_limit=512, page_tokens=32, ram_bytes="auto",
+                                   disk_bytes="auto", workspace_bytes="auto", directory=tmp_path),
+                   CharTokenizer(), 512, "orion-test")
+        try:
+            body = dict(messages=chat)
+            ids, _, mark, cut = e.render(body)
+            first = list(e.generate(ids, 20, body, mark, cut))
+            text = "a finished answer"      # as a client may show it
+            if wait:
+                e.prepare(body, text)
+                e.timers["read"].join()
+                e.worker.submit(lambda: None).result()
+            body = dict(messages=chat + [dict(role="assistant", content=text),
+                                         dict(role="user", content="and now?")])
+            ids2, _, mark, cut = e.render(body)
+            answer = list(e.generate(ids2, 20, body, mark, cut))
+            logits = np.asarray(e.worker.submit(lambda: np.asarray(e.conv.logits if e.conv.logits is not None
+                                                                   else e.conv.points[-1].logits)).result())
+            runs.append((first, answer, logits.tobytes()))
+            past = len(CharTokenizer().encode("".join(f"{m['role'][0]}:{m['content']}\n"
+                                                      for m in body["messages"][:-1]) + "u:"))
+            assert e.cached == (past if wait else len(ids) - 2)
+        finally:
+            e.close()
+    assert runs[0] == runs[1]
+
+
+def test_side_requests_of_an_agent_are_recognised(tmp_path):
+    e = Engine.__new__(Engine)
+    e.agent_at = -Engine.AGENT
+    chat = dict(messages=[dict(role="user", content="hi")])
+    assert not e.aside(chat)
+    assert not e.aside(dict(chat, tools=[{}]))
+    assert e.aside(chat)
+
+
+def test_memory_links_two_chats_and_never_breaks_a_request(tmp_path):
+    from ssd_kv.memory import Memory
+    asked = []
+    def judge(question, texts, changed=False):
+        asked.append(question)
+        if "boom" in question:
+            raise RuntimeError
+        return [] if changed else [0]
+    model = small()
+    e = Engine(lambda: Session(model, context_limit=512, page_tokens=32, ram_bytes="auto",
+                               disk_bytes="auto", workspace_bytes="auto", directory=tmp_path),
+               CharTokenizer(), 512, "orion-test", memory=Memory(tmp_path / "m", judge=judge))
+    try:
+        first = dict(messages=[dict(role="user", content=[dict(type="text", text="server port is 8443")])])
+        assert e.recollect(first)["messages"][0]["content"] == "server port is 8443"
+        e.remember(first, "noted")
+        got = e.recollect(dict(messages=[dict(role="user", content="which server port?")]))
+        assert e.recalled == 1 and "8443" in got["messages"][0]["content"]
+        broken = dict(messages=[dict(role="user", content="boom server port?")])
+        assert e.recollect(broken) == broken and e.recalled == 0
+    finally:
+        e.close()
