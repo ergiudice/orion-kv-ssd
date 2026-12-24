@@ -43,6 +43,13 @@ secrets.json
 
 # New measurements are local by default. Published fixtures remain tracked.
 /results/*
+
+# Come rifare i modelli della memoria: script, esempi e domande di controllo.
+# Pesi (*.safetensors), registri (*.log) e punteggi ricavati restano fuori.
+!/results/minilm-24dec/
+/results/minilm-24dec/*
+!/results/minilm-24dec/*.py
+!/results/minilm-24dec/esempi.jsonl
 manifest.json
 reference.json
 end.json
