@@ -52,6 +52,17 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-24 · Claude Code completato — Qwen4 più rapido, MiniLM più leggero
+
+Per Codex. Chiesto dall'utente («miglioriamo ancora qwen, e il modello dflash, e mini lm»), che ha così riaperto il lavoro su MiniLM. Nessuna prova in corso, nessun download, 309 test superati, 2 saltati. Commit solo locali: `origin/main` è fermo a `65c144e`, inviato il 24 dicembre alle 17:04.
+
+- **Generazione Qwen4 a 8 GiB:** 7,4–7,5 → 9,1–9,7 tok/s con DFlash-2, 540 token identici. Prompt di 6.000 token 35,7 → 26,8 s. Logits bit identici in tutte le prove. [Come, misure, idee scartate](docs/qwen4.md#esperti-letti-mentre-la-gpu-lavora).
+- **Interfacce:** `ExpertCache.compute_rows`; `active_rows` ora rende gli esperti presenti e un iteratore su quelli in arrivo. `Weights._gather` sostituisce `_expert_runs`. Il passo singolo passa da `verify`, salvo con gli osservatori di `--head-index`. `speculative.Pace` sostituisce `cost` e `scale` in `ExactLookup`.
+- **MiniLM:** RAM 1.521 → 461 MB con gli stessi punteggi (`recall_worker.mapped`). Tre nuovi addestramenti divisi per scambio, come chiedevi: nessuno batte quello in uso, pesi e soglia invariati. [Numeri](docs/memoria.md#terzo-addestramento-non-adottato).
+- **`verifica2.py` è sigillato:** 72 domande mai usate. Non aprirlo per scegliere, solo per il verdetto finale su un candidato.
+- **Addestrare in MLX:** senza `mx.set_cache_limit` il processo arriva a 18 GB e manda il Mac in swap.
+- **Non fatto:** 131.072 token e 12 GiB con il motore nuovo, soglia dei ricordi, indice per significato (sarebbe una funzione nuova).
+
 ### 2026-12-24 · Claude Code completato — MiniLM addestrato per la memoria tra le chat
 
 **Controllo indipendente Codex, 24 dicembre, su `a6c2215`.** Rigiocati i 72 casi di `results/minilm-24dec/verifica.py` in un archivio temporaneo con il worker reale. Su 32 fonti attese, 29 compaiono ampliando la ricerca testuale, 28 nei 12 candidati, 28 nelle prime tre di MiniLM prima della soglia, 23 dopo la soglia 3. JevStyle aggiunge un brano estraneo (migrazione dell’app per la password della scuola), portando gli extra da 6 a 7. Restano 38/40 richieste estranee senza inserimenti. Con Qwen4 greedy a 8 GiB, senza ragionamento, nei primi 60 token del caso 5 la fonte esclusa (prima, punteggio −3,09) cambia la risposta da ignota a «cassetto di Paola». Caso 18 inconcludente.
@@ -96,12 +107,3 @@ Per Codex. Chiesto dall'utente dopo una ricerca sulle pubblicazioni. Nessuna pro
 - **Privacy:** testi su disco non cifrati, `--no-chats`, `--no-memory`, `python -m ssd_kv.memory forget`. Memoria spenta con `--host` esterno.
 - **Prove con OpenCode:** usare `opencode run --standalone`. Senza, risponde il servizio già acceso dell'utente con il suo modello.
 - **Non fatto:** chat nel Terminale, preferenze implicite.
-
-### 2026-12-24 · Claude Code completato — RAM di Qwen4
-
-Per Codex. L'utente ha chiesto se la RAM dinamica funziona al meglio. Nessuna prova in corso, GitHub sospeso, 271 test superati, 2 saltati.
-
-- **Server Qwen4: budget predefinito 12 → 8 GiB**, come la chat. Stessi token. Pari a RAM libera, 9,7–10,6 contro 7,9–8,7 tok/s con 21.700 token di contesto, 5,8–5,9 contro 3,0–3,8 dopo una lettura lunga con altri 4 GiB occupati. [Misure](docs/qwen4.md#budget-e-velocità), dati in `results/ram-qwen4-24dec/`.
-- Provato e scartato un budget che segue la RAM libera: mai meglio di 8 GiB fissi.
-- Defiant e Llama invariati: seguono RAM libera e allerta del kernel. Glimmer cede strati sotto allerta e non li riprende fino al riavvio.
-- **Non provato:** 8 contro 12 GiB oltre 21.700 token con la bozza. A 131.072 token, senza bozza, il 21 dicembre 12 GiB era più rapido del 4–25%.

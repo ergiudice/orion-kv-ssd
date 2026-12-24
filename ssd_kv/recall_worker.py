@@ -9,8 +9,11 @@ old value never travels alone. Thresholds chosen on results/memoria-24dec and
 results/minilm-24dec, see docs/memoria.md.
 """
 import json
+import os
 from pathlib import Path
+import shutil
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1] / ".models/context/hf/hub"
 MINI = (ROOT / "models--cross-encoder--mmarco-mMiniLMv2-L12-H384-v1"
@@ -31,6 +34,37 @@ ASK = "Il passaggio contiene un fatto, una decisione o una preferenza utile per 
 ASK_CHANGED = "Dopo il passaggio nuovo, quello che dice il passaggio vecchio non vale più?"
 
 
+def mapped(source):
+    """The same network with its weights in a file of their own, written once
+    next to `source`. onnxruntime maps that file instead of copying it: same
+    scores, 0.46 GB instead of 1.5 (results/minilm-24dec/ram2.py). Without room
+    or permission to write it, `source` itself."""
+    import onnxruntime as ort
+    info = source.stat()
+    folder = source.parent / f"mappa-{info.st_size}-{info.st_mtime_ns}"
+    if not (folder / "model.onnx").is_file():
+        part = None
+        try:
+            part = Path(tempfile.mkdtemp(prefix="nuova-", dir=source.parent))
+            options = ort.SessionOptions()
+            options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+            options.optimized_model_filepath = str(part / "model.onnx")
+            for key, value in (("file_name", "model.data"), ("min_size_in_bytes", "1024")):
+                options.add_session_config_entry(
+                    "session.optimized_model_external_initializers_" + key, value)
+            ort.InferenceSession(str(source), options, providers=["CPUExecutionProvider"])
+            os.rename(part, folder)
+        except Exception:   # onnxruntime raises its own types
+            if part is not None:
+                shutil.rmtree(part, ignore_errors=True)
+            if not (folder / "model.onnx").is_file():
+                return source
+        for old in source.parent.glob("mappa-*"):
+            if old != folder:
+                shutil.rmtree(old, ignore_errors=True)
+    return folder / "model.onnx"
+
+
 class Models:
     def __init__(self):
         import onnxruntime as ort
@@ -43,8 +77,16 @@ class Models:
         # The model trained on this task (results/minilm-24dec, docs/memoria.md)
         # decides on its own; without it, MiniLM only orders and JevStyle decides.
         self.trained = TRAINED.exists()
-        self.ranker = ort.InferenceSession(str(TRAINED if self.trained else MINI / "onnx/model.onnx"),
-                                           options, providers=["CPUExecutionProvider"])
+        self.ranker = None
+        if self.trained:
+            try:
+                self.ranker = ort.InferenceSession(str(mapped(TRAINED)), options,
+                                                   providers=["CPUExecutionProvider"])
+            except Exception:   # a damaged copy: the original still works
+                pass
+        if self.ranker is None:
+            self.ranker = ort.InferenceSession(str(TRAINED if self.trained else MINI / "onnx/model.onnx"),
+                                               options, providers=["CPUExecutionProvider"])
         self.jev = None
 
     def rank(self, question, texts):

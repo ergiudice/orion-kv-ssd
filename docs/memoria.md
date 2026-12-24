@@ -30,7 +30,7 @@ Orion conserva domande e risposte finali così come sono, con data e cartella de
 
 Se nulla serve, la richiesta resta identica. I brani già dati a una domanda vengono rimessi uguali quando il client rimanda la storia, così la chat salvata continua a coincidere. La memoria aggiunge soltanto, non toglie mai messaggi.
 
-Serve MiniLM in `.models/context` ([installazione](prefill.md)). Senza, questa parte resta spenta. Occupa 1,5 GB mentre lavora e si chiude dopo due minuti senza domande. JevStyle serve solo al punto 3, quando c'è già un brano da completare.
+Serve MiniLM in `.models/context` ([installazione](prefill.md)). Senza, questa parte resta spenta. Occupa 0,46 GB mentre lavora, più i pesi che macOS tiene in cache finché c'è posto, e si chiude dopo due minuti senza domande. JevStyle serve solo al punto 3, quando c'è già un brano da completare.
 
 **Perché non un grafo.** Un grafo riassume prima di conoscere la domanda. In [Mem++](https://arxiv.org/abs/2610.02002) conservare i documenti interi supera i sistemi che li riassumono sui documenti di lavoro, e la variante a grafo vince in uno dei test. In [MemoryTax](https://arxiv.org/abs/2610.29823), su una sola conversazione, il grafo di Zep è sotto la storia completa con tutti e tre i modelli. Il metodo segue [Mnemon](https://arxiv.org/abs/2609.36059): testi originali e un modello di decisione quando la domanda è nota.
 
@@ -68,6 +68,25 @@ Il modello pubblico ordina risultati di ricerca generici; la nostra domanda è u
 - **Addestramento:** 21,6 milioni di pesi su 118 milioni (restano fermi i 384 MB di vocabolario), in MLX, 1.659 passi in 10 minuti sul Mac. Tre epoche salvate, scelta la seconda sui gruppi vecchi.
 - **Rientro:** i pesi addestrati vengono riscritti dentro il file ONNX, che resta la via usata dal programma. Gli stessi punteggi in MLX e in `onnxruntime`, differenza massima 5 milionesimi. Il file nuovo sta in `.models/context/memoria/`; se manca, il programma torna da solo alle due regole vecchie con i due modelli.
 - **Limite:** gli esempi li ha scritti un modello locale e sono stati giudicati dallo stesso modello, quindi contengono errori; i 72 quesiti di controllo sono inventati da noi. I punteggi non sono probabilità: la soglia 3,0 vale per questo compito, non altrove.
+
+#### Meno memoria, stessi punteggi
+
+Dal 24 dicembre 2026 i pesi stanno in un file a parte (`.models/context/memoria/mappa-…`, 449 MB in più su disco), creato da solo al primo uso. macOS lo mappa invece di copiarlo: il processo scende da 1.521 a 461 MB, 360 dei quali sono quasi tutti del tokenizzatore. Punteggi uguali bit per bit su 24 domande, stesse decisioni del modello precedente su 71 domande su 71, stesso tempo (0,11 s). La RAM della tabella qui sopra è quella di prima. Se la copia manca o è rovinata si usa il file originale.
+
+#### Terzo addestramento, non adottato
+
+Il controllo interno del secondo divideva le coppie e non gli scambi, quindi ripeteva brani già visti ([rilievo di Codex](../AGENTS.md)). Rifatto dividendo per scambio, 900 per addestrare e 99 di controllo, anche con varianti costruite dagli stessi esempi: fatto nascosto in un'altra richiesta, risposta brevissima, stesso argomento con un fatto diverso. Confronto sulle 142 domande vecchie, 62 con una fonte. La soglia di ciascuno è scelta sulle stesse domande.
+
+| Modello | Capacità di distinguere | Fonti | Estranee lasciate in pace, su 80 | Brani inutili |
+|---|---:|---:|---:|---:|
+| **In uso** (soglia 3,0) | **0,864** | **47** | **76** | 13 |
+| Stessi esempi, divisi per scambio | 0,847 | 44 | 77 | 10 |
+| Con le varianti, migliore di quattro | 0,859 | 42 | 78 | 7 |
+| Media dei pesi di tre modelli | 0,868 | 45 | 76 | 12 |
+
+Nessuno supera quello in uso, che resta. Il confronto lo favorisce un poco, perché la sua epoca era stata scelta su metà di quelle domande. Allargare l'indice da 12 a 16 brani aggiungerebbe una fonte su 32: le altre tre non hanno parole in comune con la domanda.
+
+`results/minilm-24dec/verifica2.py` contiene **72 domande nuove, scritte prima di questo addestramento e mai usate**: nessun candidato meritava di aprirle. Servono al prossimo tentativo, una volta sola.
 
 #### Setaccio, provato e scartato
 

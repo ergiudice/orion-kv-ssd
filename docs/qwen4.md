@@ -28,7 +28,7 @@ Il lanciatore propone 12 GiB e accetta 8, 12, 16 o 0. La CLI mantiene la baselin
 Con un budget positivo si attivano quattro ottimizzazioni.
 
 1. Durante il prefill si conservano i pesi compressi degli esperti più frequenti. La cache si aggiorna durante la generazione in base a frequenza e recenza, con dimezzamento dei contatori ogni otto passi.
-2. Il prefetch cerca corrispondenze tra il suffisso già generato e gli ultimi 1.024 token del prefisso. Filtra le corrispondenze richiedendo almeno cinque esperti su otto in comune nello strato attuale. Anticipa fino a tre esperti dello strato successivo, con almeno il 75% di voti tra le corrispondenze rimaste. Ogni 24 previsioni circa, se il tasso di successo è inferiore al 50%, sospende le letture anticipate fino a otto passi. Fino a quattro thread leggono in parallelo le matrici mancanti. Il router sceglie sempre tutti e otto gli esperti. Una previsione errata comporta solo letture aggiuntive. `--no-expert-prefetch` disabilita la previsione e conserva le letture parallele su richiesta.
+2. Nelle sessioni con `--head-index` il prefetch cerca corrispondenze tra il suffisso già generato e gli ultimi 1.024 token del prefisso. Filtra le corrispondenze richiedendo almeno cinque esperti su otto in comune nello strato attuale. Anticipa fino a tre esperti dello strato successivo, con almeno il 75% di voti tra le corrispondenze rimaste. Ogni 24 previsioni circa, se il tasso di successo è inferiore al 50%, sospende le letture anticipate fino a otto passi. Fino a quattro thread leggono in parallelo le matrici mancanti. Il router sceglie sempre tutti e otto gli esperti. Una previsione errata comporta solo letture aggiuntive. `--no-expert-prefetch` disabilita la previsione e conserva le letture parallele su richiesta.
 3. Durante la generazione Metal moltiplica direttamente i blocchi Q4_K e Q6_K per i vettori di ingresso degli esperti e delle proiezioni dense più grandi. I valori vengono dequantizzati nei registri con accumulo FP32. L’ordine delle somme può cambiare l’output greedy. Per KV mista e pagine da 32 token, se l’intera copia compressa entra in 384 MiB, Metal legge le posizioni scelte in memoria. Il file KV viene comunque scritto. Senza questa copia si usa il recupero a pagine.
 4. La capacità della cache viene ricalcolata per strato durante il prefill e per token durante la generazione. Si usa l’impronta fisica del processo, con riserve per le attivazioni, il lavoro transitorio e il sistema. Il budget è un obiettivo adattivo. Non limita macOS, gli altri processi o la cache del filesystem. Gli stati obbligatori e i picchi transitori possono superarlo.
 
@@ -103,7 +103,7 @@ mkdir -p .models/qwen4-dflash2 && for f in config.json model.safetensors; do cur
 
 - **File:** 790 MB, SHA-256 `50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d`. In RAM 514 MiB a 8 bit, dentro lo stesso budget: li cede la cache degli esperti.
 - **Ingressi:** l'uscita del mix che precede l'attenzione negli strati 20, 24, 28, 32 e 36, come nel [fork di llama.cpp](https://github.com/n-belokopytov/llama.cpp/commit/92dac8bff80215025c82274d9760259e159ce340). Contesto proprio di 2.048 token, riallineato quando la conversazione torna indietro (`qwen4_dflash.py`).
-- **Quanti token verificare:** decide la sicurezza del selettore contro il costo del passaggio. Le ripetizioni lunghe hanno la precedenza. Se per almeno 24 proposte il bilancio è in perdita, pausa di 32 token.
+- **Quanti token verificare:** decide la sicurezza del selettore contro il costo misurato del passaggio. Le ripetizioni lunghe hanno la precedenza. Se per almeno 24 proposte il bilancio è in perdita, pausa di 32 token.
 - L'ausiliario è addestrato sul Qwen4 originale. Con la variante Uncensored locale un ciclo rende in media 3,3 token su un racconto, 3,4 sul codice, 4,6 in matematica, se si verificano tutte le 7 proposte.
 
 | Prova del 23 dicembre 2026, M4 24 GiB | Un token alla volta | Con DFlash-2 | Token identici |
@@ -114,6 +114,30 @@ mkdir -p .models/qwen4-dflash2 && for f in config.json model.safetensors; do cur
 | 9 richieste reali di un agente, 12 GiB, due prove | 6,8–7,0 | 8,6–8,8 (+25–26%) | 9/9 richieste |
 
 Con le richieste reali il guadagno va da zero a +68% secondo la richiesta. Il documento è stato misurato prima di rendere meno sensibile la pausa. La lettura del prompt non cambia. Una prova per riga salvo l'ultima, con altre app aperte: contano i rapporti. Dati in `results/qwen4-dflash2-23dec/`.
+
+## Esperti letti mentre la GPU lavora
+
+Dal 24 dicembre 2026, stessi bit di prima. A 8 GiB il profilo mostrava dal 30 al 45% del tempo di generazione speso a leggere gli esperti e copiarli.
+
+- **La GPU non aspetta.** Appena il router sceglie, partono insieme la lettura degli esperti mancanti e il calcolo di quelli già in RAM. Un esperto comune a più token si decodifica una volta.
+- **Lettura sul posto.** Il file viene letto direttamente nella memoria dell'esperto che esce dalla cache, senza copie. Quell'esperto non serve al passaggio in corso e la GPU ha già finito di usarlo.
+- **Un token alla volta** segue la stessa strada: 154 → 129 e 174 → 143 ms, alternando i due percorsi sullo stesso testo. L'anticipo degli esperti (`--no-expert-prefetch`) riguarda ormai solo le sessioni con `--head-index`.
+- **Quanti token proporre** dipende dal tempo misurato dei passaggi recenti, una retta che segue macchina e contesto (`speculative.Pace`), non più da una formula fissa.
+- **Lettura del prompt.** Le righe sparse della tabella di n-grammi si leggono con 16 lettori invece che una alla volta, le tre matrici degli esperti insieme.
+
+| M4 24 GiB, budget 8 GiB, DFlash-2 attivo | Prima | Dopo |
+|---|---:|---:|
+| Generazione, tre richieste da 180 token (due prove prima, tre dopo) | 7,4 e 7,5 tok/s | 9,1–9,7 tok/s |
+| di cui codice / lettera / riscrittura di un file | 6,8 / 8,4 / 7,3 | 8,7 / 11,1 / 9,0 |
+| Prompt di 30 token | 4,4 s | 3,6 s |
+| Prompt di 400 token | 9,4 s | 8,6 s |
+| Prompt di 1.600 token | 14,6 s | 11,7 s |
+| Prompt di 6.000 token | 35,7 s | 26,8 s |
+| Messaggio di 300 token in una chat aperta | 8,8–9,4 s | 7,8–8,2 s |
+
+Verifiche contro la versione precedente: logits bit identici dopo prompt da 30, 400, 1.600, 3.000 e 6.000 token, a passi singoli e a gruppi di 1, 3, 4 e 8, con proposte sbagliate, senza la copia compressa della KV in RAM (5.000 token) e sul percorso di `--head-index`. Tutti i 540 token delle tre richieste coincidono. Prompt e messaggi: una o due prove. Non riprovati 131.072 token e il budget da 12 GiB.
+
+**Provato e scartato.** Dodici varianti della politica di cache, simulate su richieste reali agli esperti: la migliore leggeva lo 0,8% in meno. Conoscendo il futuro si scenderebbe del 41%, quindi il margine sta nel prevedere, non nel riordinare. Più di quattro lettori non aumentano la velocità dell'SSD, già a 3,2 GiB/s. Una riserva di memoria più ampia per il prefill rendeva fra 0 e 10% e occupava fino a 2 GiB. La bozza costa circa 20 ms per proposta su un ciclo di circa 250: snellirla ancora varrebbe l'1–2%. Dati e script in `results/migliorie-24dec/`.
 
 ## Budget e velocità
 

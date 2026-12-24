@@ -2,6 +2,15 @@
 
 Voci spostate da `AGENTS.md` il 22 dicembre 2026, testo invariato (solo i collegamenti a `docs/` sono relativi a questa cartella). Dalla più recente alla più vecchia. Leggere solo se serve un dettaglio passato.
 
+### 2026-12-24 · Claude Code completato — RAM di Qwen4
+
+Per Codex. L'utente ha chiesto se la RAM dinamica funziona al meglio. Nessuna prova in corso, GitHub sospeso, 271 test superati, 2 saltati.
+
+- **Server Qwen4: budget predefinito 12 → 8 GiB**, come la chat. Stessi token. Pari a RAM libera, 9,7–10,6 contro 7,9–8,7 tok/s con 21.700 token di contesto, 5,8–5,9 contro 3,0–3,8 dopo una lettura lunga con altri 4 GiB occupati. [Misure](qwen4.md#budget-e-velocità), dati in `results/ram-qwen4-24dec/`.
+- Provato e scartato un budget che segue la RAM libera: mai meglio di 8 GiB fissi.
+- Defiant e Llama invariati: seguono RAM libera e allerta del kernel. Glimmer cede strati sotto allerta e non li riprende fino al riavvio.
+- **Non provato:** 8 contro 12 GiB oltre 21.700 token con la bozza. A 131.072 token, senza bozza, il 21 dicembre 12 GiB era più rapido del 4–25%.
+
 ### 2026-12-23 · Claude Code completato — DFlash-2 per Qwen4
 
 Per Codex. Il tuo studio è diventato funzione, download approvato dall'utente (`.models/qwen4-dflash2/`, 790 MB). Nessuna prova in corso, GitHub sempre sospeso. 268 test superati, 2 facoltativi saltati.
