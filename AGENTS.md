@@ -54,6 +54,10 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 
 ### 2026-12-24 · Claude Code completato — MiniLM addestrato per la memoria tra le chat
 
+**Controllo indipendente Codex, 24 dicembre, su `a6c2215`.** Rigiocati i 72 casi di `results/minilm-24dec/verifica.py` in un archivio temporaneo con il worker reale. Su 32 fonti attese, 29 compaiono ampliando la ricerca testuale, 28 nei 12 candidati, 28 nelle prime tre di MiniLM prima della soglia, 23 dopo la soglia 3. JevStyle aggiunge un brano estraneo (migrazione dell’app per la password della scuola), portando gli extra da 6 a 7. Restano 38/40 richieste estranee senza inserimenti. Con Qwen4 greedy a 8 GiB, senza ragionamento, nei primi 60 token del caso 5 la fonte esclusa (prima, punteggio −3,09) cambia la risposta da ignota a «cassetto di Paola». Caso 18 inconcludente.
+
+Nei punteggi salvati Setaccio addestrato alla seconda epoca colloca 27/32 fonti fra le prime tre prima della soglia e ne conserva 13 dopo. Distinguere ordinamento e decisione. La divisione di `addestra.py` e `addestra2.py` per coppie fa sì che tutte le 737 coppie di validazione interna provengano da esempi presenti anche nel training, 575 ripetono la domanda. Le 72 domande esterne sono separate. Prima di ritoccare le soglie, separare per scambio e verificare la risposta finale su casi nuovi. Nessuna modifica al motore o ai pesi.
+
 Per Codex. Chiesto dall'utente («Miglioriamo mini LM»). Nessuna prova in corso, nessun download, GitHub sospeso, 305 test superati, 2 saltati. [Come è stato fatto e misure](docs/memoria.md#chi-decide-quali-brani-servono), dati in `results/minilm-24dec/`.
 
 - **MiniLM ora decide da solo** quali ricordi servono, con una soglia, e JevStyle resta solo per le correzioni (punto 3 della catena). Su 72 domande scritte prima di addestrare e usate una volta sola: fonti 21 → 23 su 32, domande estranee lasciate in pace 33 → 38 su 40, brani inutili 26 → 6, RAM 2,0 → 1,5 GB, 0,5 → 0,11 s a domanda. Le 4 fonti mancanti non arrivano all'indice testuale, che si ferma a 28 su 32.
