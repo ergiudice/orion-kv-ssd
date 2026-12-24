@@ -69,7 +69,18 @@ Il modello pubblico ordina risultati di ricerca generici; la nostra domanda è u
 - **Rientro:** i pesi addestrati vengono riscritti dentro il file ONNX, che resta la via usata dal programma. Gli stessi punteggi in MLX e in `onnxruntime`, differenza massima 5 milionesimi. Il file nuovo sta in `.models/context/memoria/`; se manca, il programma torna da solo alle due regole vecchie con i due modelli.
 - **Limite:** gli esempi li ha scritti un modello locale e sono stati giudicati dallo stesso modello, quindi contengono errori; i 72 quesiti di controllo sono inventati da noi. I punteggi non sono probabilità: la soglia 3,0 vale per questo compito, non altrove.
 
-Come riferimento esterno, [Nostrano e Setaccio](https://arxiv.org/abs/2612.08384) (4 dicembre 2026) mostrano che dati italiani nativi con negativi difficili e punteggi di un modello insegnante battono i dati tradotti, e il loro modello da 135M supera il nostro MiniLM sulle prove pubbliche italiane (0,678 contro 0,582). Non è stato scaricato.
+#### Setaccio, provato e scartato
+
+[Setaccio](https://huggingface.co/enricollen/setaccio-reranker-base) (135M, solo italiano, Apache-2.0) supera MiniLM sulle prove pubbliche italiane, 0,678 contro 0,582, e nasce da [Nostrano](https://arxiv.org/abs/2612.08384), dati italiani nativi con dieci negativi difficili per domanda. Sul nostro compito perde. Scaricato, eseguito in MLX (`results/minilm-24dec/setaccio.py`, riproduce i tre punteggi della sua scheda) e poi cancellato.
+
+| Sulle 72 domande mai viste | Capacità di distinguere | Fonti alla soglia scelta sui gruppi vecchi | Tempo per domanda |
+|---|---:|---:|---:|
+| MiniLM originale | 0,739 | 18 su 32 | 0,13 s |
+| Setaccio così com'è | 0,717 | 19 su 32 | 0,40 s |
+| Setaccio addestrato come il nostro | 0,802 | 13 su 32 | 0,48 s |
+| **Il nostro MiniLM addestrato** | **0,821** | **23 su 32** | **0,13 s** |
+
+Addestrarlo non basta: 110 milioni di pesi contro 21 e mezz'ora invece di dieci minuti, per una capacità di distinguere più bassa. Soprattutto, la sua soglia non si sposta dai gruppi vecchi a quelli nuovi, e alla soglia scelta trova dieci fonti in meno. È un buon modello per cercare leggi e voci di enciclopedia, non per decidere se un ricordo serve a una richiesta; il nostro compito è un altro, e i suoi dati non lo coprono.
 
 [MemReranker](https://arxiv.org/abs/2605.06132) è addestrato per la memoria degli agenti, ma dichiara solo inglese e cinese. I pesi pubblici trovati sono quelli da 4B: 8,8 GB, 3,0 GB a 4 bit. La versione da 0,6B è offerta come servizio online, che riceverebbe i testi. Non provato. Dati in `results/memoria-24dec/`.
 
