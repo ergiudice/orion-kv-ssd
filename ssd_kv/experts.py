@@ -9,7 +9,7 @@ import mlx.core as mx
 import numpy as np
 import psutil
 
-from .qmv import qmv
+from .qmv import qmm, qmv
 
 MiB = 1 << 20
 GiB = 1 << 30
@@ -206,9 +206,9 @@ class ExpertCache:
                 self.frequencies[i] = Counter({k:v//2 for k,v in c.items() if v>1})
 
     def active_rows(self, i, rows):
-        """Packed weights for several tokens of layer i, each in router order.
-        Every missing expert is read once. No prediction: the drafts already
-        fill the wait."""
+        """Packed weights for several tokens of layer i: those in memory, and an
+        iterator over the missing ones, each read once. No prediction: the
+        drafts already fill the wait."""
         if self.pending:
             raise RuntimeError("Prefetch fuori sequenza")
         bank, ready = self.rows[i], {}
@@ -227,12 +227,88 @@ class ExpertCache:
                     ready[e] = bank[e]
                 else:
                     wanted.append(e)
-        jobs = {e: [self.pool.submit(self._read_part, spec, e) for spec in self.layout[i]]
-                for e in wanted}
-        for e, parts in jobs.items():
-            ready[e] = self._admit(i, e, [job.result() for job in parts])
-            self._account(i)
-        return [tuple(zip(*(ready[e] for e in ids))) for ids in rows]
+        return ready, self._fetch(i, wanted, ready)
+
+    def _slot(self, i, busy, flying):
+        """Three buffers for one expert of layer i, and whether it may stay.
+        When the layer is full they are those of the expert that leaves: the
+        file is read straight into them, with no copy and no new memory. Safe
+        because an expert outside `busy` was last used by an earlier step,
+        which the GPU has finished: the router's wait came after it."""
+        bank, parts = self.rows[i], None
+        keep = self._fits(i)
+        if keep and self.order is not None:
+            self._make_room(self.sizes[i]*(flying+1))
+        elif keep and len(bank)+flying >= self.capacity[i]:
+            # Prefer frequent experts among the least recently used.
+            old = [e for e in list(bank)[:8] if e not in busy]
+            if old:
+                victim = min(old, key=self.frequencies[i].__getitem__)
+                parts = bank.pop(victim)
+                self.held -= self.sizes[i]
+                self.stats['evictions'] += 1
+            else:
+                keep = False
+        if parts is None:
+            parts = tuple(mx.array(np.empty(spec[-1], np.uint8)) for spec in self.layout[i])
+        return parts, keep
+
+    def _fetch(self, i, wanted, busy):
+        """Start reading the missing experts. Yields each one once it is there."""
+        jobs, flying = [], 0
+        for e in wanted:
+            parts, keep = self._slot(i, busy, flying)
+            flying += keep
+            jobs.append((e, parts, keep, [
+                self.pool.submit(self._read_into, spec, e, memoryview(np.asarray(part)))
+                for spec, part in zip(self.layout[i], parts)]))
+        def arrive():
+            for e, parts, keep, reads in jobs:
+                for job in reads:
+                    job.result()
+                self._account(i)
+                if keep:
+                    self.rows[i][e] = parts
+                    if self.order is not None:
+                        self.order[i, e] = None
+                    self.held += self.sizes[i]
+                    self.peak = max(self.peak, self.held)
+                yield e, parts
+        return arrive()
+
+    def _read_into(self, spec, expert, view):
+        # Workers never touch MLX or mutate model state.
+        key, _, start, stride = spec
+        if os.preadv(self.weights.file.fileno(), [view], start+expert*stride) != stride:
+            raise OSError(f"Esperto troncato in {key}")
+
+    def compute_rows(self, i, xs, choices, also=()):
+        """apply(active()) for several tokens of layer i, same bits. The GPU
+        works on the experts already here, and on `also`, while the missing
+        ones arrive; an expert shared by several tokens is decoded once."""
+        rows = [tuple(map(int, np.asarray(ids)[0])) for ids, _ in choices]
+        ready, missing = self.active_rows(i, rows)
+        users = {}
+        for r, ids in enumerate(rows):
+            for e in ids:
+                users.setdefault(e, []).append(r)
+        kinds = [spec[1] for spec in self.layout[i]]
+        whole = mx.concatenate(xs) if len(xs) > 1 else xs[0]
+        done = {}
+        def run(e, parts):
+            who = users[e]
+            x = whole if len(who) == len(xs) else (
+                xs[who[0]] if len(who) == 1 else mx.concatenate([xs[r] for r in who]))
+            gate, up = (qmm(x, w, kind, 512, 2048) for w, kind in zip(parts[:2], kinds))
+            y = qmm(gate*mx.sigmoid(gate)*up, parts[2], kinds[2], 2048, 512)
+            for n, r in enumerate(who):
+                done[r, e] = y[n:n+1] if len(who) > 1 else y
+            return y
+        mx.async_eval([run(e, parts) for e, parts in ready.items()], *also)
+        for e, parts in missing:
+            mx.async_eval(run(e, parts))
+        return [mx.sum(mx.concatenate([done[r, e] for e in ids])*prob.reshape(-1, 1), axis=0, keepdims=True)
+                for r, (ids, (_, prob)) in enumerate(zip(rows, choices))]
 
     def advance(self, count):
         """After a pass over several tokens, keep the predictor's alignment."""
@@ -259,8 +335,8 @@ class ExpertCache:
         misses = [e for e in ids if e not in ready and (i,e) not in self.pending]
         # Gate, up and down live far apart in the file. Overlap those reads
         # even when only one expert is missing, with four workers at most.
-        batch = {e: [self.pool.submit(self._read_part, spec, e)
-                     for spec in self.layout[i]] for e in misses}
+        # The prefetched ones, still to be admitted, count as in use too.
+        missing = self._fetch(i, misses, ids)
         for (layer,e),future in self.pending.items():
             if layer != i:
                 raise RuntimeError("Prefetch fuori sequenza")
@@ -282,10 +358,7 @@ class ExpertCache:
                 self.stats['pauses'] += 1
             self.trials = self.successes = 0
         self._predict(i, ids)
-        for e in misses:
-            parts = [job.result() for job in batch[e]]
-            ready[e] = self._admit(i,e,parts)
-            self._account(i)
+        ready.update(missing)
         return tuple(zip(*(ready[e] for e in ids)))
 
     def _admit(self, i, e, parts):

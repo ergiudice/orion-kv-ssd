@@ -304,13 +304,44 @@ class LookupSpeculator(Speculator):
         return drafts[:next((i for i, t in enumerate(drafts) if t in stops), len(drafts))]
 
 
+class Pace:
+    """Seconds of a pass over n tokens, as a line a + b n fitted to the recent
+    passes: the machine, the context and the expert cache all move it. Until
+    the passes differ in length it keeps the shape measured on the M4 at 8 GiB,
+    0.53 + 0.47 n single steps (results/migliorie-24dec/calibra.py)."""
+    SHAPE = 0.53, 0.47
+
+    def __init__(self, decay=0.97):
+        self.decay, self.sums = decay, [0.0]*5   # 1, n, n*n, t, n*t
+
+    def add(self, n, seconds):
+        # A pass that waited for something else must not bend the line.
+        if self.sums[0]:
+            seconds = min(seconds, 3*self(n))
+        self.sums = [self.decay*x + y for x, y in
+                     zip(self.sums, (1, n, n*n, seconds, n*seconds))]
+
+    def __call__(self, n):
+        one, sn, snn, st, snt = self.sums
+        a, b = self.SHAPE
+        if not one:
+            return a + b*n
+        unit = st / (a*one + b*sn)     # a single step, if the shape holds
+        spread = snn - sn*sn/one
+        # The shape counts as much as passes with a spread of 8.
+        slope = max(0.0, (snt - sn*st/one + 8*b*unit) / (spread + 8))
+        mean = sn/one
+        # Never cheaper than free: at length 0 a pass costs something.
+        slope = min(slope, st/one/mean)
+        return st/one + slope*(n - mean)
+
+
 class ExactLookup:
     """Repeated text proposed to a model whose verify() gives the very bits of
     single steps (Qwen4). A rejected token leaves no trace, so there is no
     replay and no near-tie guard: the answer is the greedy one by construction.
 
-    A pass over n tokens costs about (0.75 + 0.26 n) single steps
-    (results/qwen4-unsloth-22dec/verify.py); `scale` follows the machine.
+    `pace` learns what a pass over n tokens costs.
 
     With a DFlash-2 draft on the session (qwen4_dflash.py) new text is proposed
     too, wherever a long repeat is not found."""
@@ -320,16 +351,12 @@ class ExactLookup:
         self.repeats = Repeats(text, ngram)
         self.fed = []
         self.rates = [0.5, 0.8]        # short and long matches
-        self.t_plain, self.scale = None, 1.0
+        self.pace = Pace()
         self.draft = getattr(session, "draft", None)
         # single steps saved per proposal asked, how many asked, tokens to wait
         self.gain, self.asked, self.pause = 0.0, 0, 0
         self.stats = dict(cycles=0, drafted=0, accepted=0, plain=0, verify_s=0.0,
                           draft_s=0.0, model_drafted=0, model_accepted=0)
-
-    @staticmethod
-    def cost(n):
-        return 0.75 + 0.26 * n
 
     def _weigh(self, saved):
         """`saved`: single steps saved by one request to the draft. Leave it
@@ -343,9 +370,9 @@ class ExactLookup:
             self.gain, self.asked, self.pause = 0.0, 0, 32
 
     def _width(self, room, kind):
-        a, best, value = min(self.rates[kind], 0.99), 0, 1.0
+        a, best, value = min(self.rates[kind], 0.99), 0, 1 / self.pace(1)
         for w in range(1, room + 1):
-            speed = (1 - a ** (w + 1)) / (1 - a) / (self.cost(w + 1) * self.scale)
+            speed = (1 - a ** (w + 1)) / (1 - a) / self.pace(w + 1)
             if speed > value:
                 best, value = w, speed
         return best
@@ -358,11 +385,11 @@ class ExactLookup:
             self.pause -= 1
             return []
         drafts, sure = self.draft.chain(token, len(self.s.tokens), room)
-        best, value, chance, expected = 0, 1.0, 1.0, 1.0
+        best, value, chance, expected = 0, 1 / self.pace(1), 1.0, 1.0
         for w, p in enumerate(sure, 1):
             chance *= p ** 1.5
             expected += chance
-            speed = expected / (self.cost(w + 1) * self.scale)
+            speed = expected / self.pace(w + 1)
             if speed > value:
                 best, value = w, speed
         return drafts[:best]
@@ -384,8 +411,7 @@ class ExactLookup:
             spent, asked = 0.0, False
             if self.draft and not (drafts and kind):
                 open_ = min(limit, s.verify_room()) - 1
-                # One plain step first, to know what a draft has to beat.
-                if open_ > 0 and self.t_plain:
+                if open_ > 0:
                     tick, asked = time.perf_counter(), not self.pause
                     drafts = self._model(token, open_) or drafts
                     spent = time.perf_counter() - tick
@@ -396,10 +422,10 @@ class ExactLookup:
             if not drafts:
                 y = s.forward([token])
                 token, held = mx.argmax(y).item(), [token]
-                self.t_plain = Speculator._ema(self.t_plain, time.perf_counter() - tick)
+                self.pace.add(1, time.perf_counter() - tick)
                 st["plain"] += 1
                 if asked:
-                    self._weigh(-spent / self.t_plain)
+                    self._weigh(-spent / self.pace(1))
                 elif room > 0:
                     # Not worth it now: let the estimate recover slowly.
                     self.rates[kind] = min(0.8, self.rates[kind] + 0.02)
@@ -412,12 +438,9 @@ class ExactLookup:
             s.commit(accepted + 1)
             self.fed += [token, *drafts[:accepted]]
             waited, spent = spent, time.perf_counter() - tick
-            if self.t_plain:
-                seen = spent / (self.t_plain * self.cost(len(drafts) + 1))
-                self.scale = Speculator._ema(self.scale, min(3.0, max(0.5, seen)), 0.2)
-                if asked:
-                    self._weigh(accepted + 1 - self.cost(len(drafts) + 1) * self.scale
-                                - waited / self.t_plain)
+            self.pace.add(len(drafts) + 1, spent)
+            if asked:
+                self._weigh(accepted + 1 - (self.pace(len(drafts) + 1) + waited) / self.pace(1))
             if model:
                 st["model_drafted"] += len(drafts)
                 st["model_accepted"] += accepted

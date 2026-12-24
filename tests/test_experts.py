@@ -63,6 +63,10 @@ def _bank(monkeypatch, predictive, global_lru=False):
     # Represent a whole expert by three one-byte markers in cache policy tests.
     bank._read_part = lambda spec, e: bytes([e if 'gate' in spec[0] else
                                                255-e if 'down' in spec[0] else 0])
+    def read_into(spec, e, view):
+        view[:1] = bank._read_part(spec, e)
+    bank._read_into = read_into
+    monkeypatch.setattr(experts.np, 'empty', lambda n, kind: np.zeros(1, kind))
     return bank
 
 
@@ -169,9 +173,12 @@ def test_several_tokens_share_reads_and_keep_their_own_order(monkeypatch, global
         bank.active(2, range(8))
         rows = [tuple(range(7, -1, -1)), (3, 40, 41, 5, 42, 43, 44, 45), (45, 44, 3, 60, 61, 62, 63, 64)]
         reads = bank.weights.calls['experts']
-        for ids, got in zip(rows, bank.active_rows(2, rows), strict=True):
-            assert [int(r.item()) for r in got[0]] == list(ids)
-            assert [int(r.item()) for r in got[2]] == [255-e for e in ids]
+        ready, missing = bank.active_rows(2, rows)
+        assert set(ready) == set(range(8))
+        ready.update(missing)
+        assert set(ready) == {e for ids in rows for e in ids}
+        for e, parts in ready.items():
+            assert [int(p.item()) for p in parts] == [e, 0, 255-e]
         # 40..45 and 60..64, each once although 44 and 45 are wanted twice.
         assert bank.weights.calls['experts'] - reads == 11*3
         assert bank.held <= bank.limit or not global_lru
@@ -180,5 +187,57 @@ def test_several_tokens_share_reads_and_keep_their_own_order(monkeypatch, global
         assert bank.step == 9 and bank.matches is None
         with pytest.raises(ValueError):
             bank.active_rows(2, [[9]*8])
+    finally:
+        bank.close()
+
+
+def test_a_missing_expert_takes_the_place_of_one_nobody_is_using(monkeypatch):
+    bank = _bank(monkeypatch, False)
+    try:
+        bank.capacity[3] = 10
+        first = dict(zip(range(8), zip(*bank.active(3, range(8)))))
+        ready, missing = bank.active_rows(3, [(0, 1, 2, 3, 4, 5, 20, 21), (0, 1, 2, 3, 4, 22, 23, 24)])
+        missing = dict(missing)
+        # Two free places, then those of 6 and 7: never of an expert in use.
+        assert set(bank.rows[3]) == {0, 1, 2, 3, 4, 5} | set(list(missing)[:4])
+        assert len(missing) == 5 and bank.held == 10*bank.sizes[3]
+        reused = [e for e in missing if any(missing[e][0] is first[v][0] for v in (6, 7))]
+        assert len(reused) == 2
+        for e, parts in {**ready, **missing}.items():
+            assert [int(p.item()) for p in parts] == [e, 0, 255-e]
+    finally:
+        bank.close()
+
+
+@pytest.mark.parametrize('kinds', [('Q4_K', 'Q4_K', 'Q6_K'), ('Q6_K', 'Q6_K', 'Q4_K')])
+def test_rows_computed_together_keep_the_bits_of_single_steps(monkeypatch, kinds):
+    from collections import Counter
+    from types import SimpleNamespace
+    from ssd_kv import experts
+
+    monkeypatch.setattr(experts, 'footprint', lambda: 3 << 30)
+    size = {'Q4_K': 144, 'Q6_K': 210}
+    tensors = {f'blk.{i}.ffn_{part}_exps': ((256, *((2048, 512) if part == 'down' else (512, 2048))),
+                                            gguf.GGMLQuantizationType[kind], 0, 256*4096*size[kind])
+               for i in range(40) for part, kind in zip(('gate', 'up', 'down'), kinds)}
+    bank = experts.ExpertCache(SimpleNamespace(tensors=tensors, bytes=Counter(), calls=Counter()), 8)
+    rng = np.random.default_rng(5)
+    def read_into(spec, e, view):
+        # Small scales keep the random superblocks finite.
+        block = np.random.default_rng(hash((spec[0], e)) % 2**32).integers(0, 256, (4096, size[spec[1]]), dtype=np.uint8)
+        block[:, 1:4:2] = 0x10
+        block[:, -1] = 0x10
+        view[:] = block.tobytes()
+    bank._read_into = read_into
+    try:
+        bank.capacity[0] = 12
+        xs = [mx.array(rng.normal(size=(1, 2048)).astype(np.float16)) for _ in range(3)]
+        ids = [mx.array(rng.choice(16, 8, replace=False)[None]) for _ in xs]
+        prob = [mx.softmax(mx.array(rng.normal(size=(1, 8)).astype(np.float32)), axis=1) for _ in xs]
+        together = bank.compute_rows(0, xs, list(zip(ids, prob)))
+        mx.eval(together)
+        for x, i, p, y in zip(xs, ids, prob, together):
+            alone = bank.compute(0, x, (i, p))
+            assert mx.all(mx.isfinite(alone)).item() and mx.array_equal(alone, y).item()
     finally:
         bank.close()

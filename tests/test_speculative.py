@@ -253,3 +253,20 @@ def test_guard_ulp_only_uses_source_dtype(dtype, gap):
     assert sp._close_call(mx.array([40., 40. + gap], dtype=dtype))
     assert not sp._close_call(mx.array([40., 40. + 2*gap], dtype=dtype))
     assert sp._close_call(mx.array([0., 0.], dtype=dtype))
+
+
+def test_pace_learns_the_line_and_survives_a_stall():
+    from ssd_kv.speculative import Pace
+
+    pace = Pace()
+    assert abs(pace(1) - 1) < 1e-9 and pace(4) > pace(1)
+    pace.add(1, 0.12)
+    assert abs(pace(1) - 0.12) < 1e-9      # one length only: the shape holds
+    for _ in range(60):
+        for n in (1, 3, 5):
+            pace.add(n, 0.06 + 0.05*n)
+    assert abs(pace(1) - 0.11) < 0.01 and abs(pace(8) - 0.46) < 0.03
+    pace.add(3, 30.0)
+    assert pace(3) < 0.25
+    for n in range(1, 17):
+        assert 0 < pace(n) <= pace(n + 1)

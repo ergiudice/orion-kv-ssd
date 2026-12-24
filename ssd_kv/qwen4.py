@@ -142,9 +142,16 @@ def feed_forward(x, w, choices, experts, routed=None):
 
 
 def finish_ffn(x, w, routed):
+    return add_shared(x, routed, *shared_expert(x, w))
+
+
+def shared_expert(x, w):
     shared = nn.silu(x @ w('ffn_gate_shexp').T) * (x @ w('ffn_up_shexp').T)
     shared = shared @ w('ffn_down_shexp').T
-    weight = mx.sigmoid(x @ w('ffn_gate_inp_shexp').astype(x.dtype))
+    return shared, mx.sigmoid(x @ w('ffn_gate_inp_shexp').astype(x.dtype))
+
+
+def add_shared(x, routed, shared, weight):
     return (routed + shared * weight[:, None]).astype(x.dtype)
 
 
@@ -332,9 +339,11 @@ class Qwen4:
         mixed = [mix(x, w, 'hc_ffn') for x in rows]
         choices = [route(h, w, wait=False) for h, _ in mixed]
         mx.eval(choices, rows)
-        weights = self.bank.active_rows(i, [tuple(map(int, np.asarray(ids)[0])) for ids, _ in choices])
-        return [x + inject*finish_ffn(h, w, self.bank.apply(i, h, prob, g))[:,None,:]
-                for x, (h, inject), (_, prob), g in zip(rows, mixed, choices, weights)]
+        common = [shared_expert(h, w) for h, _ in mixed]
+        routed = self.bank.compute_rows(i, [h for h, _ in mixed], choices,
+                                        [y for pair in common for y in pair])
+        return [x + inject*add_shared(h, y, *c)[:,None,:]
+                for x, (h, inject), y, c in zip(rows, mixed, routed, common)]
 
     def verify_room(self):
         """How many tokens one verify may take: a rejected token must not have
@@ -488,6 +497,12 @@ class Qwen4:
         decode = len(tokens) == 1 and bool(self.tokens) and not prefill
         if not tokens or min(tokens) < 0 or max(tokens) >= 248320:
             raise ValueError("Richiesto un prefisso iniziale o un token successivo")
+        if decode and self.verify_room():
+            # Same bits as decode_layer, about 15% faster: the GPU works while
+            # the missing experts arrive (results/migliorie-24dec/singolo.py).
+            y = self.verify(tokens)[0]
+            self.commit(1)
+            return y
         self.cache.check_step(len(tokens), initial=not self.tokens, span=True)
         try:
             if not self.tokens:
