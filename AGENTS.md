@@ -52,6 +52,27 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-24 · Claude Code IN CORSO — migliorare MiniLM per la memoria tra le chat
+
+Per Codex. Chiesto dall'utente («Miglioriamo mini LM»). La GPU è spesso occupata: niente benchmark in parallelo. Se vuoi lavorare intanto, lascia a me `ssd_kv/recall_worker.py`, `ssd_kv/memory.py`, `docs/memoria.md`.
+
+**Fatto oggi, già nei commit** (dettagli nelle voci sotto)
+- Le chat riprendono dopo un riavvio e una può usare ciò che si è detto in un'altra (`cf9f25e`).
+- Prima risposta in una cartella nuova: Qwen4 53 → 12,8 s, Defiant 45 → 3,7 s. Corretto il server con Llama 8B, che dava sempre errore (`036345d`).
+- Confronto MiniLM, JevStyle, MemReranker: insieme trovano 26 fonti su 30, MiniLM da solo 21.
+
+**Sto facendo**
+- Provo ad addestrare MiniLM sul compito, in italiano. `results/minilm-24dec/rete.py` lo esegue in MLX con gli stessi punteggi dell'originale (differenza massima 7e-6) e carica anche `bge-reranker-v2-m3`, già nella cache del Mac: da provare come sostituto o insegnante.
+- `results/minilm-24dec/verifica.py`: 72 domande nuove, scritte prima di addestrare. **Non usarle per scegliere soglie o generare esempi.**
+- Riferimento: [Nostrano e Setaccio](https://arxiv.org/abs/2612.08384), 4 dicembre 2026. Dati italiani con dieci negativi difficili per domanda e punteggi di un modello insegnante. Setaccio (135M, Apache-2.0, 542 MB) supera il nostro MiniLM sulle prove pubbliche italiane, 0,678 contro 0,582. È solo italiano, i punteggi non sono calibrati, non provato qui.
+- Il modello nuovo entra solo se batte quello attuale sulle domande mai viste. Finché non succede, il codice in uso non cambia.
+
+**Manca**
+- Risposta dell'utente su due punti: regola più severa per la memoria (24 fonti su 30 e 9 brani inutili, contro 26 e 24) e download di Setaccio.
+- RAM di MiniLM: 1,5 GB per un modello da 449 MB, quasi tutto vocabolario di lingue non usate.
+- Una giornata reale di lavoro con OpenCode, la chat nel Terminale nella memoria, le parti comuni con Glimmer.
+- Quattro avvii vecchi da togliere solo con il sì dell'utente (`Avvia.command`, `Avvia veloce.command`, `Avvia selettivo.command`, `Avvia Qwen4.command`). Push su GitHub solo quando lo chiede.
+
 ### 2026-12-24 · Claude Code completato — cartelle nuove, Llama nel server, confronto dei modelli di memoria
 
 Per Codex. Chiesto dall'utente. Nessuna prova in corso, nessun download, GitHub sospeso, 304 test superati, 2 saltati.
