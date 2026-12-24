@@ -764,7 +764,8 @@ def main():
     parser.add_argument("--host", default="127.0.0.1", help="solo questo Mac, predefinito")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--api-key", help="richiedi 'Authorization: Bearer CHIAVE'")
-    parser.add_argument("--memory-gib", type=int, default=12, help="budget Qwen4")
+    parser.add_argument("--memory-gib", type=int, default=8,
+                        help="budget Qwen4 (8 predefinito: docs/qwen4.md, Budget e velocità)")
     parser.add_argument("--global-experts", action="store_true", help="LRU globale Qwen4 sperimentale")
     parser.add_argument("--packed-reuse", action="store_true",
                         help="Qwen4, riuso delle pagine miste compresse fuori dal mirror")

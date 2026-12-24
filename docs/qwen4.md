@@ -125,4 +125,17 @@ Con le richieste reali il guadagno va da zero a +68% secondo la richiesta. Il do
 | 12 | 7,4 e 8,3 | 92% | 4,4–4,8 GiB | 0 |
 | 16 | 9,8 | 97% | 3,1 GiB | 3,7 GiB |
 
-A 16 GiB la prima parola arriva più tardi. I valori predefiniti restano 8 per la chat e 12 per il server. Chi usa il motore da uno script deve chiamare `mx.set_cache_limit(128 << 20)`, come fanno chat e server: senza, la riserva di MLX porta il processo a 18 GiB e lascia zero spazio agli esperti.
+A 16 GiB la prima parola arriva più tardi.
+
+**Predefinito 8 GiB per chat e server** (dal 24 dicembre 2026, prima il server usava 12). Stesse risposte token per token, DFlash-2 attivo, `results/ram-qwen4-24dec/`:
+
+| Situazione | 8 GiB | 12 GiB |
+|---|---:|---:|
+| RAM libera, 2 testi (8 GiB una prova, 12 due) | 8,4 e 9,2 tok/s | 8,6–9,3 tok/s |
+| Altro programma che usa 4 GiB, dopo 4.300 token letti, due prove | 5,8 e 5,9 | 3,0 e 3,8 |
+| Lo stesso, domanda breve, due prove | 5,8 e 6,0 | 5,7 e 5,5 |
+| Testo di 21.700 token, 2 domande, due prove | 9,7–10,6 | 7,9–8,7 |
+
+Gli esperti fuori dal budget vengono riletti dal file. Con RAM libera una parte di quelle letture arriva dalla cache dei file di macOS: in una domanda breve a 8 GiB il motore ha chiesto 17,1 GiB e il disco ne ha letti 9,0 (contatore di tutto il Mac), quanto a 12 GiB (10,6). Quella cache si restringe da sola quando un'altra app chiede memoria. La memoria del processo invece può finire compressa o nello swap. Provato e scartato un budget che segue la RAM libera: 7,7–8,6 tok/s da solo, 5,6–5,8 accanto all'altro programma, mai meglio di 8 GiB fissi. Con `--memory-gib 12` il motore non reagisce all'allerta di memoria del kernel.
+
+Chi usa il motore da uno script deve chiamare `mx.set_cache_limit(128 << 20)`, come fanno chat e server: senza, la riserva di MLX porta il processo a 18 GiB e lascia zero spazio agli esperti.

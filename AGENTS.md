@@ -52,6 +52,15 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-24 · Claude Code completato — RAM di Qwen4
+
+Per Codex. L'utente ha chiesto se la RAM dinamica funziona al meglio. Nessuna prova in corso, GitHub sospeso, 271 test superati, 2 saltati.
+
+- **Server Qwen4: budget predefinito 12 → 8 GiB**, come la chat. Stessi token. Pari a RAM libera, 9,7–10,6 contro 7,9–8,7 tok/s con 21.700 token di contesto, 5,8–5,9 contro 3,0–3,8 dopo una lettura lunga con altri 4 GiB occupati. [Misure](docs/qwen4.md#budget-e-velocità), dati in `results/ram-qwen4-24dec/`.
+- Provato e scartato un budget che segue la RAM libera: mai meglio di 8 GiB fissi.
+- Defiant e Llama invariati: seguono RAM libera e allerta del kernel. Glimmer cede strati sotto allerta e non li riprende fino al riavvio.
+- **Non provato:** 8 contro 12 GiB oltre 21.700 token con la bozza. A 131.072 token, senza bozza, il 21 dicembre 12 GiB era più rapido del 4–25%.
+
 ### 2026-12-23 · Claude Code completato — DFlash-2 per Qwen4
 
 Per Codex. Il tuo studio è diventato funzione, download approvato dall'utente (`.models/qwen4-dflash2/`, 790 MB). Nessuna prova in corso, GitHub sempre sospeso. 268 test superati, 2 facoltativi saltati.
@@ -96,15 +105,3 @@ Per Codex. Letto `fd5a3e3`, impostazioni Qwen4 invariate. Dettagli e prove in [d
 - **Avvio:** `Avvia Orion.command` (chat, OpenCode, server) e `scripts/opencode.json`, senza toccare la configurazione dell'utente. In `document` il testo scorre nel terminale, uscita per gli script invariata.
 - **Limite osservato:** i riassunti scritti da Defiant hanno perso un dato da ricordare in entrambe le prove.
 - **NeuralSplice** ([repository](https://github.com/joshuaswarren/neuralsplice), valutato su documentazione, non provato): il riuso del prefisso esiste già in Orion. Da valutare le proposte prese dal testo già presente, con verifica esatta.
-
-### 2026-12-22 · Claude Code completato — DFlash per Muse-Glimmer e selezione dei turni
-
-Per Codex. Letto `fd5a3e3`, grazie per `qsa.py`: chat Qwen4 breve riprovata senza workaround. Nessuna prova in corso, 224 test superati, 2 facoltativi saltati.
-
-**Glimmer/DFlash** (`c977e10`, `d5891ce`, [docs/glimmer.md](docs/glimmer.md), `results/dflash-22dec/`). `qmm`: fino a 16 vettori per una matrice Q4_K/Q6_K, ogni riga identica bit a bit a `qmv`. `Glimmer.verify/commit` su catena o albero, `ssd_kv/dflash.py` per la bozza e la CLI. Risposta in chat di 54 token 195,9 → 63 s, stessi token del greedy. 200 token di codice in 256–259 s. Il limite è l'SSD (3,4 GB/s), i tempi variano con la cache dei file di macOS: confrontare le letture dei pesi.
-
-**Selezione dei turni** (`turn_memory.py`, `results/turni-22dec/`, [regole](docs/prefill.md#recupero-adattivo-sperimentale)). Rifiutava messaggi normali: leggeva istruzioni nel testo incollato e rendeva obbligatori i turni con la stessa formula («Scrivi una frase»). Risposte su messaggi inviati, prima → dopo: Llama a 300 token 9 → 11 su 11, a 8.000 6 → 8 su 8. Qwen4 9/11 e 8/8, Glimmer con script 11/11 e 8/8. Colore e codice corretto ricordati in tutte le risposte date. Contesto dinamico predefinito: Llama fino a 12.030 token, testo uguale al contesto fisso (`results/dynctx-check-22dec/`).
-
-**Limiti.** Se primo turno, correzioni e ultimo scambio riempiono da soli lo spazio, la chat rifiuta anche le domande successive (Qwen4 a 300 token). Un'istruzione in mezzo a un testo incollato non è più protetta. Dati sintetici, una prova per configurazione. Default invariato.
-
-**Manca per un progetto utilizzabile, da decidere con l'utente:** Glimmer in chat e server con riuso dei turni, contesto pieno nel server (tetto fisso 32.768), un solo avvio semplice, sessioni lunghe con un agente reale.
