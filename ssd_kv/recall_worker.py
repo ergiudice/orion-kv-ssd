@@ -1,10 +1,12 @@
 """Which passages does a question need? Runs in .models/context/env, apart from
 the main model: one JSON line in, one out. Started by memory.Worker.
 
-MiniLM (a multilingual reranker, on the CPU) orders the passages found by the
-index and JevStyle decides, one yes or no each, on the first ones. A second kind of job asks which newer
-passages overtake an older one, so that an old value never travels alone.
-Thresholds chosen on results/memoria-24dec, see docs/memoria.md.
+MiniLM, on the CPU, scores the passages found by the index; trained on this very
+task it also decides, with one threshold. Without the trained weights it only
+orders them and JevStyle decides, one yes or no each, on the first ones. A
+second kind of job asks which newer passages overtake an older one, so that an
+old value never travels alone. Thresholds chosen on results/memoria-24dec and
+results/minilm-24dec, see docs/memoria.md.
 """
 import json
 from pathlib import Path
@@ -13,15 +15,17 @@ import sys
 ROOT = Path(__file__).resolve().parents[1] / ".models/context/hf/hub"
 MINI = (ROOT / "models--cross-encoder--mmarco-mMiniLMv2-L12-H384-v1"
         / "snapshots/1427fd652930e4ba29e8149678df786c240d8825")
+TRAINED = Path(__file__).resolve().parents[1] / ".models/context/memoria/model.onnx"
 JEV = (ROOT / "models--chaoliangUNSW--Jev-Style-0.8B-Decision-v3-MLX"
        / "snapshots/7f14c9fa1491d168a7f70b16acf68baf9d4f7353")
 
-RANK = -4.0     # a MiniLM score above this makes a plain yes enough
+NEEDED = 3.0    # the trained MiniLM's score from which a passage is added
+RANK = -4.0     # with the untrained one, a score above this makes a plain yes enough
 YES = 0.15      # JevStyle's probability that the passage is useful
 SURE = 0.6      # and the one it takes when MiniLM ranks the passage low: a
                 # decision in the middle of another request reads as off topic
 CHANGED = 0.2   # and that a newer one overtakes it
-JUDGED = 4      # passages JevStyle reads
+JUDGED = 4      # passages the judge reads
 
 ASK = "Il passaggio contiene un fatto, una decisione o una preferenza utile per rispondere al messaggio?"
 ASK_CHANGED = "Dopo il passaggio nuovo, quello che dice il passaggio vecchio non vale più?"
@@ -36,8 +40,11 @@ class Models:
         self.tokenizer.enable_truncation(512, strategy="only_second")
         options = ort.SessionOptions()
         options.intra_op_num_threads = 4
-        self.ranker = ort.InferenceSession(str(MINI / "onnx/model.onnx"), options,
-                                           providers=["CPUExecutionProvider"])
+        # The model trained on this task (results/minilm-24dec, docs/memoria.md)
+        # decides on its own; without it, MiniLM only orders and JevStyle decides.
+        self.trained = TRAINED.exists()
+        self.ranker = ort.InferenceSession(str(TRAINED if self.trained else MINI / "onnx/model.onnx"),
+                                           options, providers=["CPUExecutionProvider"])
         self.jev = None
 
     def rank(self, question, texts):
@@ -60,6 +67,8 @@ class Models:
 
     def needed(self, question, texts):
         scores = self.rank(question, texts)
+        if self.trained:
+            return sorted((i for i, s in enumerate(scores) if s >= NEEDED), key=lambda i: -scores[i])
         order = sorted(range(len(scores)), key=lambda i: -scores[i])[:JUDGED]
         sure = {i: self.judge(ASK, {"messaggio": question[:2000], "passaggio": texts[i]})
                 for i in order}

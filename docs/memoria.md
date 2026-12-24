@@ -24,13 +24,13 @@ Prima di queste modifiche il messaggio successivo con Qwen4 richiedeva 11,8 s. T
 Orion conserva domande e risposte finali così come sono, con data e cartella del progetto, in `~/Library/Caches/Orion/memory` (`ssd_kv/memory.py`). A ogni nuova domanda:
 
 1. un indice testuale trova fino a 12 brani di **altre** chat, in pochi millisecondi
-2. MiniLM li ordina e JevStyle decide quali servono, in un processo separato
+2. MiniLM, addestrato su questo compito, dà un punteggio a ciascuno e tiene quelli sopra la soglia, in un processo separato
 3. se un brano è stato corretto più tardi, viene aggiunta anche la correzione
 4. i brani scelti precedono la domanda, con la data. Il modello li riceve come dati, non come istruzioni
 
 Se nulla serve, la richiesta resta identica. I brani già dati a una domanda vengono rimessi uguali quando il client rimanda la storia, così la chat salvata continua a coincidere. La memoria aggiunge soltanto, non toglie mai messaggi.
 
-Servono MiniLM e JevStyle in `.models/context` ([installazione](prefill.md)). Senza, questa parte resta spenta. Occupano 1,9 GB mentre lavorano e si chiudono dopo due minuti senza domande.
+Serve MiniLM in `.models/context` ([installazione](prefill.md)). Senza, questa parte resta spenta. Occupa 1,5 GB mentre lavora e si chiude dopo due minuti senza domande. JevStyle serve solo al punto 3, quando c'è già un brano da completare.
 
 **Perché non un grafo.** Un grafo riassume prima di conoscere la domanda. In [Mem++](https://arxiv.org/abs/2610.02002) conservare i documenti interi supera i sistemi che li riassumono sui documenti di lavoro, e la variante a grafo vince in uno dei test. In [MemoryTax](https://arxiv.org/abs/2610.29823), su una sola conversazione, il grafo di Zep è sotto la storia completa con tutti e tre i modelli. Il metodo segue [Mnemon](https://arxiv.org/abs/2609.36059): testi originali e un modello di decisione quando la domanda è nota.
 
@@ -46,17 +46,30 @@ Le due fonti mancate del secondo gruppo sono preferenze implicite: «fammi un gr
 
 Con OpenCode e Qwen4, una decisione presa in un progetto è stata ritrovata da un'altra cartella dopo un riavvio, senza usare strumenti: 61 s, quasi tutti per leggere le istruzioni di OpenCode nella cartella nuova, attesa poi [ridotta](server.md#cartelle-nuove). Prima dell'ultima regola il brano veniva scartato e il modello aveva cercato la risposta con otto chiamate di strumenti in 200 s. Nella stessa sessione il messaggio successivo ha richiesto 4 s e quello dopo il riavvio 7 s, con 10.700 token di storia. Dati in `results/memoria-24dec/`.
 
-### Quale modello serve
+### Chi decide quali brani servono
 
-Confronto del 24 dicembre 2026 su 70 domande in quattro gruppi: 30 con una fonte da ritrovare, 40 estranee. L'ultimo gruppo, 22 domande, è stato scritto prima di confrontare le regole.
+Tre gruppi di domande inventate hanno scelto le regole fino al 24 dicembre 2026 mattina; un quarto gruppo di 72 domande (32 con una fonte da ritrovare, 40 estranee) è stato scritto prima di addestrare qualsiasi cosa e usato una volta sola, alla fine. Le soglie vengono sempre dai gruppi vecchi.
 
-| Chi decide | Fonti trovate | Domande estranee lasciate in pace | Brani inutili |
-|---|---:|---:|---:|
-| Solo MiniLM (punteggio da 0 in su) | 21 su 30 | 39 su 40 | 2 |
-| Insieme, regola attuale | 26 su 30 | 28 su 40 | 24 |
-| Insieme, regola più severa (MiniLM da 0 in su, oppure JevStyle da 0,6 in su) | 24 su 30 | 36 su 40 | 9 |
+| Chi decide | Fonti trovate | Domande estranee lasciate in pace | Brani inutili | RAM | Per domanda |
+|---|---:|---:|---:|---:|---:|
+| MiniLM originale, soglia | 18 su 32 | 36 su 40 | 6 | 1,5 GB | 0,13 s |
+| MiniLM originale e JevStyle (fino al 24 dicembre) | 21 su 32 | 33 su 40 | 26 | 2,0 GB | 0,5 s |
+| Regola più severa con gli stessi due modelli | 18 su 32 | 39 su 40 | 5 | 2,0 GB | 0,5 s |
+| **MiniLM addestrato, da solo** | **23 su 32** | **38 su 40** | **6** | **1,5 GB** | **0,11 s** |
+| MiniLM addestrato e JevStyle | 25 su 32 | 38 su 40 | 10 | 2,0 GB | 0,5 s |
 
-La regola più severa è una proposta, non è attiva. JevStyle da solo, sull'ultimo gruppo, trova quanto la regola attuale con più brani inutili. RAM del processo: 1,5 GB con il solo MiniLM, 1,2 GB con il solo JevStyle, 2,0 GB con entrambi. Il peso di MiniLM viene in gran parte da pesi a 32 bit e vocabolario: una versione ufficiale a 8 bit da 119 MB esiste, non provata.
+Le quattro fonti mai trovate non arrivano nemmeno all'indice testuale: il limite lì è 28 su 32. L'ultima riga trova due fonti in più, ma sui gruppi vecchi era peggiore della riga in grassetto, quindi la scelta è caduta sul modello da solo. Misure dal vivo in `results/minilm-24dec/`.
+
+#### Come è stato addestrato MiniLM
+
+Il modello pubblico ordina risultati di ricerca generici; la nostra domanda è un'altra: «questo brano contiene qualcosa che serve a rispondere?».
+
+- **Esempi:** 1.430 scritti da Defiant sul Mac, in italiano, su 152 argomenti, con un secondo passaggio dello stesso modello che rilegge ogni esempio e giudica da solo quali messaggi hanno bisogno del brano. Restano i 999 in cui i due passaggi concordano, cioè 7.378 coppie domanda-brano, un quarto positive. Fra i negativi ci sono brani sullo stesso argomento con un fatto diverso e paragrafi della nostra documentazione, che è ciò che l'indice restituisce quasi sempre.
+- **Addestramento:** 21,6 milioni di pesi su 118 milioni (restano fermi i 384 MB di vocabolario), in MLX, 1.659 passi in 10 minuti sul Mac. Tre epoche salvate, scelta la seconda sui gruppi vecchi.
+- **Rientro:** i pesi addestrati vengono riscritti dentro il file ONNX, che resta la via usata dal programma. Gli stessi punteggi in MLX e in `onnxruntime`, differenza massima 5 milionesimi. Il file nuovo sta in `.models/context/memoria/`; se manca, il programma torna da solo alle due regole vecchie con i due modelli.
+- **Limite:** gli esempi li ha scritti un modello locale e sono stati giudicati dallo stesso modello, quindi contengono errori; i 72 quesiti di controllo sono inventati da noi. I punteggi non sono probabilità: la soglia 3,0 vale per questo compito, non altrove.
+
+Come riferimento esterno, [Nostrano e Setaccio](https://arxiv.org/abs/2612.08384) (4 dicembre 2026) mostrano che dati italiani nativi con negativi difficili e punteggi di un modello insegnante battono i dati tradotti, e il loro modello da 135M supera il nostro MiniLM sulle prove pubbliche italiane (0,678 contro 0,582). Non è stato scaricato.
 
 [MemReranker](https://arxiv.org/abs/2605.06132) è addestrato per la memoria degli agenti, ma dichiara solo inglese e cinese. I pesi pubblici trovati sono quelli da 4B: 8,8 GB, 3,0 GB a 4 bit. La versione da 0,6B è offerta come servizio online, che riceverebbe i testi. Non provato. Dati in `results/memoria-24dec/`.
 

@@ -52,26 +52,16 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
-### 2026-12-24 · Claude Code IN CORSO — migliorare MiniLM per la memoria tra le chat
+### 2026-12-24 · Claude Code completato — MiniLM addestrato per la memoria tra le chat
 
-Per Codex. Chiesto dall'utente («Miglioriamo mini LM»). La GPU è spesso occupata: niente benchmark in parallelo. Se vuoi lavorare intanto, lascia a me `ssd_kv/recall_worker.py`, `ssd_kv/memory.py`, `docs/memoria.md`.
+Per Codex. Chiesto dall'utente («Miglioriamo mini LM»). Nessuna prova in corso, nessun download, GitHub sospeso, 305 test superati, 2 saltati. [Come è stato fatto e misure](docs/memoria.md#chi-decide-quali-brani-servono), dati in `results/minilm-24dec/`.
 
-**Fatto oggi, già nei commit** (dettagli nelle voci sotto)
-- Le chat riprendono dopo un riavvio e una può usare ciò che si è detto in un'altra (`cf9f25e`).
-- Prima risposta in una cartella nuova: Qwen4 53 → 12,8 s, Defiant 45 → 3,7 s. Corretto il server con Llama 8B, che dava sempre errore (`036345d`).
-- Confronto MiniLM, JevStyle, MemReranker: insieme trovano 26 fonti su 30, MiniLM da solo 21.
-
-**Sto facendo**
-- Provo ad addestrare MiniLM sul compito, in italiano. `results/minilm-24dec/rete.py` lo esegue in MLX con gli stessi punteggi dell'originale (differenza massima 7e-6) e carica anche `bge-reranker-v2-m3`, già nella cache del Mac: da provare come sostituto o insegnante.
-- `results/minilm-24dec/verifica.py`: 72 domande nuove, scritte prima di addestrare. **Non usarle per scegliere soglie o generare esempi.**
-- Riferimento: [Nostrano e Setaccio](https://arxiv.org/abs/2612.08384), 4 dicembre 2026. Dati italiani con dieci negativi difficili per domanda e punteggi di un modello insegnante. Setaccio (135M, Apache-2.0, 542 MB) supera il nostro MiniLM sulle prove pubbliche italiane, 0,678 contro 0,582. È solo italiano, i punteggi non sono calibrati, non provato qui.
-- Il modello nuovo entra solo se batte quello attuale sulle domande mai viste. Finché non succede, il codice in uso non cambia.
-
-**Manca**
-- Risposta dell'utente su due punti: regola più severa per la memoria (24 fonti su 30 e 9 brani inutili, contro 26 e 24) e download di Setaccio.
-- RAM di MiniLM: 1,5 GB per un modello da 449 MB, quasi tutto vocabolario di lingue non usate.
-- Una giornata reale di lavoro con OpenCode, la chat nel Terminale nella memoria, le parti comuni con Glimmer.
-- Quattro avvii vecchi da togliere solo con il sì dell'utente (`Avvia.command`, `Avvia veloce.command`, `Avvia selettivo.command`, `Avvia Qwen4.command`). Push su GitHub solo quando lo chiede.
+- **MiniLM ora decide da solo** quali ricordi servono, con una soglia, e JevStyle resta solo per le correzioni (punto 3 della catena). Su 72 domande scritte prima di addestrare e usate una volta sola: fonti 21 → 23 su 32, domande estranee lasciate in pace 33 → 38 su 40, brani inutili 26 → 6, RAM 2,0 → 1,5 GB, 0,5 → 0,11 s a domanda. Le 4 fonti mancanti non arrivano all'indice testuale, che si ferma a 28 su 32.
+- **Esempi scritti da Defiant sul Mac:** 1.430 in italiano su 152 argomenti, rilette dallo stesso modello che giudica da solo quali messaggi hanno bisogno del brano; restano i 999 in cui i due passaggi concordano (7.378 coppie). Negativi: stesso argomento con un fatto diverso, più paragrafi della nostra documentazione.
+- **Addestramento in MLX:** 21,6M pesi su 118M, vocabolario fermo, 1.659 passi in 10 minuti. I pesi rientrano **dentro il file ONNX** (`.models/context/memoria/model.onnx`, 470 MB): l'esecuzione resta su CPU con `onnxruntime`, stessi punteggi di MLX a meno di 5 milionesimi. Se il file manca, `recall_worker` torna da solo alla regola vecchia con i due modelli.
+- **Interfacce:** `Models.trained` e `NEEDED` in `ssd_kv/recall_worker.py`. La rete XLM-R in MLX e il rientro dei pesi stanno in `results/minilm-24dec/rete.py` (fuori da Git): se serve renderli stabili, vanno spostati in `ssd_kv/`.
+- **Riferimento utile per il seguito:** [Nostrano e Setaccio](https://arxiv.org/abs/2612.08384), 4 dicembre 2026, dati italiani nativi con dieci negativi difficili per domanda. Il loro modello da 135M (Apache-2.0, 542 MB) supera il nostro MiniLM sulle prove pubbliche italiane, 0,678 contro 0,582; non scaricato.
+- **Non fatto:** indice testuale (è lui il limite ora), addestrare anche la decisione sulle correzioni, ridurre il vocabolario inutilizzato (1,5 GB per 449 MB di pesi), provare Setaccio. Restano da decidere con l'utente i quattro avvii vecchi e il push su GitHub.
 
 ### 2026-12-24 · Claude Code completato — cartelle nuove, Llama nel server, confronto dei modelli di memoria
 

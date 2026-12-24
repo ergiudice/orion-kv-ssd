@@ -106,3 +106,35 @@ def test_worker_answers_more_than_once():
     assert worker("q", ["a", "b"]) == [1] and worker.process is process
     worker.close()
     assert process.poll() is not None
+
+
+class _FakeOrt:
+    """onnxruntime and tokenizers are installed in .models/context, not here."""
+    def disable_telemetry_events(self): pass
+    def SessionOptions(self): return type("O", (), {"intra_op_num_threads": 1})()
+    def InferenceSession(self, *a, **k): return None
+
+
+class _FakeTokenizers:
+    class Tokenizer:
+        @staticmethod
+        def from_file(path): return None
+
+
+def test_trained_ranker_decides_without_the_judge(monkeypatch, tmp_path):
+    """With the weights trained on this task one threshold is enough; without them the judge votes."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("recall_worker", "ssd_kv/recall_worker.py")
+    worker = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(__import__("sys").modules, "onnxruntime", _FakeOrt())
+    monkeypatch.setitem(__import__("sys").modules, "tokenizers", _FakeTokenizers())
+    spec.loader.exec_module(worker)
+    scores = [4.0, 2.9, -1.0]
+
+    for trained, expected in ((True, [0]), (False, [1, 0])):
+        models = worker.Models.__new__(worker.Models)
+        models.trained = trained
+        models.rank = lambda q, t: scores[:len(t)]
+        # the judge likes the second passage most, the threshold only the first
+        models.judge = lambda ask, state: {"primo": 0.2, "secondo": 0.9, "terzo": 0.0}[state["passaggio"]]
+        assert models.needed("domanda", ["primo", "secondo", "terzo"]) == expected

@@ -29,7 +29,7 @@ Funzionano sia modelli densi sia MoE, ma solo di queste famiglie: Llama, Qwen3 M
 - **Memoria.** Chiudi le app pesanti: più RAM libera significa meno letture dall'SSD, soprattutto con Qwen4 e Muse-Glimmer.
 - **Prima volta con OpenCode.** Il primo messaggio in assoluto richiede circa un minuto, poi le istruzioni iniziali arrivano dal disco. In una cartella nuova la prima parola arriva in circa 4 s con Defiant e 13 s con Qwen4, 9 e 27 s se il progetto ha un proprio `AGENTS.md`. Se cambiano gli strumenti di OpenCode, il minuto si ripaga una volta.
 - **Conversazioni lunghe.** OpenCode riassume da solo quando lo spazio finisce. Orion gli chiede di copiare parola per parola dati, codici e correzioni, ma il riassunto lo scrive il modello: metti in un file ciò che non deve andare perso.
-- **Dopo un riavvio** le conversazioni di OpenCode e del server riprendono da dove erano. Una chat può usare anche ciò che hai detto in un'altra. [Come funziona, privacy e come dimenticare](memoria.md). La chat nel Terminale riparte invece da capo.
+- **Dopo un riavvio** le conversazioni di OpenCode e del server riprendono da dove erano. Una chat può usare anche ciò che hai detto in un'altra. Per decidere quali ricordi servono c'è un modello piccolo addestrato apposta, 1,5 GB mentre lavora e circa un decimo di secondo a domanda. [Come funziona, privacy e come dimenticare](memoria.md). La chat nel Terminale riparte invece da capo.
 - **`AGENTS.md` molto lunghi** rallentano ogni sessione: l'agente li legge per intero.
 - **Spazio.** Le copie per ripartire in fretta stanno in `~/Library/Caches/Orion/prefixes`, non cifrate, fino a 24 GiB. Puoi cancellare la cartella quando Orion è chiuso.
 

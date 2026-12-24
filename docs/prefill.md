@@ -47,6 +47,8 @@ Le statistiche su stderr riportano `history_tokens` (escluso il documento), `rec
 
 ### MiniLM e JevStyle
 
+La [memoria tra le chat](memoria.md) usa una copia di MiniLM addestrata su quel compito, in `.models/context/memoria/model.onnx`, e non ha bisogno di JevStyle per scegliere i brani. Il recupero nei documenti, descritto qui sotto, usa i due modelli originali.
+
 Per una chat con recupero semantico su Apple Silicon usa `.venv/bin/python -m ssd_kv.document --model llama8 --semantic-context`. La modalità è sperimentale, vale anche senza documento e include il recupero adattivo. Il server e le domande indipendenti sono esclusi. La configurazione provata su questo Mac usa i pesi pubblicati, senza addestramento sui dialoghi.
 
 Su un nuovo Mac prepara dalla radice del progetto un ambiente dedicato con Python 3.11 e `uv`. Il download iniziale richiede la rete. L'ambiente con i due modelli occupa circa 1,7 GiB sotto `.models/context`, esclusa da Git. JevStyle usa una versione di MLX-LM diversa da Orion e carica il proprio runtime dal pacchetto del modello.
