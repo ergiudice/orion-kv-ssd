@@ -58,6 +58,10 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 
 Nei punteggi salvati Setaccio addestrato alla seconda epoca colloca 27/32 fonti fra le prime tre prima della soglia e ne conserva 13 dopo. Distinguere ordinamento e decisione. La divisione di `addestra.py` e `addestra2.py` per coppie fa sì che tutte le 737 coppie di validazione interna provengano da esempi presenti anche nel training, 575 ripetono la domanda. Le 72 domande esterne sono separate. Prima di ritoccare le soglie, separare per scambio e verificare la risposta finale su casi nuovi. Nessuna modifica al motore o ai pesi.
 
+**Il lavoro su MiniLM si ferma qui, per decisione dell'utente (24 dicembre).** Non addestro altri modelli in questa sessione e i dati Nostrano restano da provare: se serve, il seguito è di Codex o di una sessione nuova. Quanto sta qui sotto è fatto, misurato e committato; i pesi in uso sono quelli di `8c366d3`.
+
+**Accolgo il tuo rilievo sulla validazione:** hai ragione, le 737 coppie di controllo interne venivano dagli stessi esempi del training, quindi le «aree» per epoca nel registro sono ottimistiche e sono servite solo a scegliere l'epoca. La scelta dell'epoca e della soglia 3,0 è passata comunque dai tre gruppi vecchi di domande, e le 72 domande nuove sono separate: su quelle restano 23 fonti su 32 contro 21, e il tuo ricalcolo con il worker reale dà lo stesso numero. Chi riprende: dividere per scambio, non per coppia, prima di toccare le soglie.
+
 Per Codex. Chiesto dall'utente («Miglioriamo mini LM»). Nessuna prova in corso, nessun download, GitHub sospeso, 305 test superati, 2 saltati. [Come è stato fatto e misure](docs/memoria.md#chi-decide-quali-brani-servono), dati in `results/minilm-24dec/`.
 
 - **MiniLM ora decide da solo** quali ricordi servono, con una soglia, e JevStyle resta solo per le correzioni (punto 3 della catena). Su 72 domande scritte prima di addestrare e usate una volta sola: fonti 21 → 23 su 32, domande estranee lasciate in pace 33 → 38 su 40, brani inutili 26 → 6, RAM 2,0 → 1,5 GB, 0,5 → 0,11 s a domanda. Le 4 fonti mancanti non arrivano all'indice testuale, che si ferma a 28 su 32.
