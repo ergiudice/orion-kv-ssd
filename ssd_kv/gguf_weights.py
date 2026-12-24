@@ -1,5 +1,5 @@
 """Read selected expert matrices and embedding rows without loading a GGUF."""
-from collections import Counter, deque
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -21,6 +21,7 @@ class Weights:
                          int(t.n_bytes)) for t in reader.tensors}
         self.file = Path(path).open("rb", buffering=0)
         self.readers = ThreadPoolExecutor(max_workers=4)
+        self.scatter = ThreadPoolExecutor(max_workers=16)
         # One background reader that warms the page cache with the next
         # layer's experts during prefill. Bytes are discarded; nothing in MLX.
         self.warmer = ThreadPoolExecutor(max_workers=1)
@@ -35,6 +36,7 @@ class Weights:
 
     def close(self):
         self.readers.shutdown(wait=True, cancel_futures=True)
+        self.scatter.shutdown(wait=True, cancel_futures=True)
         self.warmer.shutdown(wait=True, cancel_futures=True)
         self.resident.clear()
         self.pending.clear()
@@ -63,29 +65,47 @@ class Weights:
         self.calls[category] += 1
         return data
 
-    def _expert_runs(self, key, runs, offset, stride):
-        # Bound outstanding I/O to four chunks. Workers never touch MLX.
+    def _gather(self, key, runs, offset, stride, category):
+        """The rows of `runs`, one after the other, read in parallel into one
+        buffer. Returns at once: the call it gives back waits for them.
+        Workers never touch MLX."""
+        total = sum(n for _, n in runs)
+        out = np.empty(total*stride, np.uint8)
+        view, fd = memoryview(out), self.file.fileno()
         chunk = max(1, (4 << 20) // stride)
-        queue = deque()
-        def receive():
-            start, n, job = queue.popleft()
-            buf = job.result()
-            if len(buf) != n * stride:
-                raise OSError(f"GGUF troncato in {key}")
-            self.bytes["experts"] += len(buf)
-            self.calls["experts"] += 1
-            return start, n, buf
+        parts, at = [], 0
         for start, count in runs:
-            for i in range(start, start+count, chunk):
-                n = min(chunk, start+count-i)
-                job = self.readers.submit(os.pread, self.file.fileno(), n*stride, offset+i*stride)
-                queue.append((i, n, job))
-                if len(queue) == 4:
-                    yield receive()
-        while queue:
-            yield receive()
+            for i in range(0, count, chunk):
+                n = min(chunk, count-i)
+                parts.append((at*stride, n*stride, offset+(start+i)*stride))
+                at += n
+        def read(some):
+            for to, size, where in some:
+                if os.preadv(fd, [view[to:to+size]], where) != size:
+                    raise OSError(f"GGUF troncato in {key}")
+        jobs = []
+        if len(parts) > 1 or category == "experts":
+            # Large blocks fill the SSD with four readers; scattered rows, a
+            # few KiB each, wait for it instead and gain from many more.
+            large = total*stride >= len(parts) * (256 << 10)
+            pool, share = ((self.readers, 1) if large else
+                           (self.scatter, max(16, -(-len(parts)//64))))
+            jobs = [pool.submit(read, parts[i:i+share]) for i in range(0, len(parts), share)]
+        def wait():
+            if not jobs:
+                read(parts)
+            for job in jobs:
+                job.result()
+            self.bytes[category] += total*stride
+            self.calls[category] += len(parts)
+            return out
+        return wait
 
     def _matrix(self, key, rows=None, category="dense", retain=None, *, decode_only=False):
+        return self._start(key, rows, category, retain, decode_only)()
+
+    def _start(self, key, rows=None, category="dense", retain=None, decode_only=False):
+        """Begin reading a matrix. The call it gives back finishes the work."""
         shape, kind, offset, length = self.tensors[key]
         block, size = gguf.GGML_QUANT_SIZES[kind]
         if shape[-1] % block or length != int(np.prod(shape)) // block * size:
@@ -103,22 +123,20 @@ class Weights:
             shape = (len(rows), *shape[1:])
         if kind == gguf.GGMLQuantizationType.F32:
             raw = b"".join(self._read(key, offset+r*stride, n*stride, category) for r, n in runs)
-            return mx.array(np.frombuffer(raw, np.float32).reshape(shape))
+            value = mx.array(np.frombuffer(raw, np.float32).reshape(shape))
+            return lambda: value
+        wait = self._gather(key, runs, offset, stride, category)
+        return lambda: self._finish(key, wait(), rows, shape, kind, stride, category, retain, decode_only)
+
+    def _finish(self, key, raw, rows, shape, kind, stride, category, retain, decode_only):
+        block, size = gguf.GGML_QUANT_SIZES[kind]
         if kind.name in ("Q4_K", "Q6_K") and mx.metal.is_available():
             from .gguf_metal import expand
-            packed = []
-            if category == "experts" and len(rows) > 8:
-                buffers = self._expert_runs(key, runs, offset, stride)
-            else:
-                buffers = ((r, n, self._read(key, offset+r*stride, n*stride, category))
-                           for r, n in runs)
-            for r, n, buf in buffers:
-                packed.append(mx.array(np.frombuffer(buf,np.uint8)))
-                if retain:
-                    for e in range(r,r+n):
-                        if e in retain:
-                            retain[e].append(buf[(e-r)*stride:(e-r+1)*stride])
-            packed = mx.concatenate(packed)
+            if retain:
+                for j, e in enumerate(range(shape[0]) if rows is None else rows.tolist()):
+                    if e in retain:
+                        retain[e].append(raw[j*stride:(j+1)*stride].copy())
+            packed = mx.array(raw)
             if (self.pack_dense and category == "dense" and len(shape) == 2 and
                     (key.endswith((".attn_qkv_gate", ".ssm_out", ".attn_q", ".attn_output")) or key == "output")):
                 self.pending[key] = packed
@@ -128,16 +146,11 @@ class Weights:
                     return None
             return expand(packed, kind.name, shape)
         result = np.empty(shape, np.float16)
-        n = 0
         # Bound intermediate dequantization buffers independently of model size.
         chunk = max(1, (4 << 20) // stride)
-        for start, count in runs:
-            for i in range(start, start+count, chunk):
-                take = min(start+count-i, chunk)
-                buf = self._read(key, offset+i*stride, take*stride, category)
-                raw = np.frombuffer(buf, np.uint8).reshape(-1, shape[-1]//block*size)
-                result[n:n+take] = gguf.dequantize(raw, kind).reshape(take, *shape[1:])
-                n += take
+        for i in range(0, shape[0], chunk):
+            part = raw[i*stride:(i+chunk)*stride].reshape(-1, shape[-1]//block*size)
+            result[i:i+chunk] = gguf.dequantize(part, kind).reshape(-1, *shape[1:])
         return mx.array(result)
 
     def finish_dense(self):
@@ -197,6 +210,7 @@ class Weights:
             raise ValueError("Esperto fuori intervallo")
         remap = np.full(256, -1, np.int32)
         remap[rows] = np.arange(len(rows))
-        matrices = [self._matrix(f"blk.{number}.ffn_{part}_exps", rows, "experts", retain)
-                    for part in ("gate", "up", "down")]
-        return mx.array(remap), matrices
+        # All three are read at once: the GPU expands one while the next arrives.
+        started = [self._start(f"blk.{number}.ffn_{part}_exps", rows, "experts", retain)
+                   for part in ("gate", "up", "down")]
+        return mx.array(remap), [finish() for finish in started]

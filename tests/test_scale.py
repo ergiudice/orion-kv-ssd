@@ -120,6 +120,7 @@ def test_local_gguf_discovery(tmp_path, monkeypatch):
 
 def test_expert_offload_reads_only_distinct_rows(tmp_path):
     from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
     from ssd_kv.gguf_weights import Weights
 
     path = tmp_path / 'expert.bin'
@@ -130,7 +131,8 @@ def test_expert_offload_reads_only_distinct_rows(tmp_path):
     w.bytes, w.calls = Counter(), Counter()
     w.tensors = {f'blk.0.ffn_{part}_exps': (rows.shape, gguf.GGMLQuantizationType.F16,
                                           0, rows.nbytes) for part in ('gate','up','down')}
-    with path.open('rb', buffering=0) as w.file:
+    with path.open('rb', buffering=0) as w.file, ThreadPoolExecutor(2) as w.readers:
+        w.scatter = w.readers
         mapping, selected = w.experts(0, [48, 9, 10, 48])
         np.testing.assert_array_equal(np.asarray(selected[0]), rows[[9,10,48]])
         assert np.asarray(mapping)[[9, 10, 48, 1]].tolist() == [0,1,2,-1]

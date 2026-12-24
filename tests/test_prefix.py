@@ -87,12 +87,17 @@ def test_expert_read_order_and_truncation(tmp_path):
     path = tmp_path/"rows"
     path.write_bytes(bytes(range(128)))
     with path.open('rb') as w.file, ThreadPoolExecutor(max_workers=4) as w.readers:
+        w.scatter = w.readers
         runs = [(i, 1) for i in range(0, 24, 3)]
-        data = list(w._expert_runs("key", runs, 4, 4))
-        assert data == [(i, n, bytes(range(4+4*i, 8+4*i))) for i, n in runs]
+        data = w._gather("key", runs, 4, 4, "experts")()
+        assert data.tobytes() == b"".join(bytes(range(4+4*i, 8+4*i)) for i, _ in runs)
         assert w.bytes["experts"] == 32 and w.calls["experts"] == 8
+        # More rows than one job takes, still in order.
+        rows = [(i, 1) for i in range(30, -1, -1)]
+        assert w._gather("key", rows, 0, 4, "table")().tobytes() == b"".join(
+            bytes(range(4*i, 4*i+4)) for i, _ in rows)
         with pytest.raises(OSError):
-            list(w._expert_runs("key", [(31, 1)], 4, 4))
+            w._gather("key", [(31, 1)], 4, 4, "experts")()
 
 
 def test_hybrid_rewind_restores_recurrent_state():
