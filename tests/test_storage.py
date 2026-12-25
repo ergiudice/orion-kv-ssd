@@ -116,3 +116,34 @@ def test_read_window_never_costs_a_hot_slot():
             wide.append(1, *np.full((2, 1, 128, 8), i, np.float16))
         got = [int(np.asarray(x)[0, 0, 0, 0]) for x in wide.blocks(0)]
         assert got == list(range(30))
+
+
+def test_pages_written_layer_by_layer_make_the_same_file():
+    rng = np.random.default_rng(7)
+    first, more = rng.normal(size=(2, 3, 2, 2, 40, 32)).astype("f2")
+    files = []
+    for together in (False, True):
+        with PagedKV(3, 2, 32, 8, "auto", 8 << 20, 256, ssd_bits=16) as c:
+            for start in range(0, 40, 8):
+                for layer in range(3):
+                    c.append(layer, *first[layer][:, :, start:start+8])
+            if together:
+                old, new = c.cold_count(40), c.cold_count(80)
+                assert new - old >= 2
+                c.store.expect(old, new)
+                with pytest.raises((ValueError, OSError)):
+                    c.store.read(2, new - 1)    # not there yet: never garbage
+                for layer in range(3):
+                    for start in range(0, 40, 8):
+                        c.append(layer, *more[layer][:, :, start:start+8])
+                    if layer < 2:
+                        with pytest.raises(RuntimeError, match="mancanti"):
+                            c.store.settled()
+                c.store.settled()
+            else:
+                for start in range(0, 40, 8):
+                    for layer in range(3):
+                        c.append(layer, *more[layer][:, :, start:start+8])
+            files.append((c.store.written, c.store.raw_read(0, c.store.written), c.hot.copy()))
+    assert files[0][0] == files[1][0] and files[0][1] == files[1][1]
+    np.testing.assert_array_equal(files[0][2], files[1][2])

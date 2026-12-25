@@ -106,6 +106,14 @@ def _load(f):
     return meta, load(tensors), len(raw) + size, pages
 
 
+def touch(path):
+    """Used now: prune() forgets the oldest first."""
+    try:
+        os.utime(path)
+    except FileNotFoundError:
+        pass
+
+
 class Archive:
     """Used only from the thread that runs the model."""
 
@@ -259,11 +267,13 @@ class Archive:
             for f in files:
                 f.close()       # the store keeps its own descriptors
         for name in [part[0] for part in chain] + [path.name]:
-            try:
-                os.utime(self.directory / name)
-            except FileNotFoundError:
-                pass
+            touch(self.directory / name)
         return doc
+
+    def open(self, session, found):
+        """The conversation `found`, ready to go on (see restore)."""
+        from .conversation import Conversation
+        return Conversation(session, start=self.restore(session, found))
 
     def drop(self, found):
         found[0].unlink(missing_ok=True)

@@ -10,7 +10,7 @@ Lo [studio dell'indice QSA e di DFly2](qwen4-indice.md) distingue il recupero de
 
 Il [confronto con risposte lunghe a 8 e 12 GiB](qwen4-esperti-headmem.md) include le prove di caricamento degli esperti MoE e la ricerca delle fonti ispirata a HeadMem.
 
-Apri [Avvia Qwen4.command](../Avvia%20Qwen4.command) per scegliere tra il completamento di testo e la verifica sintetica a 64K. L’avvio cerca un solo `Qwen4-35B-A3B-Q4_K_M.gguf` nella cache di Hugging Face. Rispetta `HF_HOME` e `HF_HUB_CACHE`. Se il file si trova altrove, passa `--gguf` al comando. L’inferenza non scarica file.
+Per la chat apri [Avvia Orion.command](../Avvia%20Orion.command). I comandi qui sotto eseguono la verifica sintetica a 64K e il completamento di un testo. Orion cerca un solo `Qwen4-35B-A3B-Q4_K_M.gguf` nella cache di Hugging Face. Rispetta `HF_HOME` e `HF_HUB_CACHE`. Se il file si trova altrove, passa `--gguf` al comando. L’inferenza non scarica file.
 
 ```sh
 .venv/bin/python -m ssd_kv.qwen4_run --benchmark 65536 --tokens 33 --memory-gib 12
@@ -135,9 +135,49 @@ Dal 24 dicembre 2026, stessi bit di prima. A 8 GiB il profilo mostrava dal 30 al
 | Prompt di 6.000 token | 35,7 s | 26,8 s |
 | Messaggio di 300 token in una chat aperta | 8,8–9,4 s | 7,8–8,2 s |
 
-Verifiche contro la versione precedente: logits bit identici dopo prompt da 30, 400, 1.600, 3.000 e 6.000 token, a passi singoli e a gruppi di 1, 3, 4 e 8, con proposte sbagliate, senza la copia compressa della KV in RAM (5.000 token) e sul percorso di `--head-index`. Tutti i 540 token delle tre richieste coincidono. Prompt e messaggi: una o due prove. Non riprovati 131.072 token e il budget da 12 GiB.
+Verifiche contro la versione precedente: logits bit identici dopo prompt da 30, 400, 1.600, 3.000 e 6.000 token, a passi singoli e a gruppi di 1, 3, 4 e 8, con proposte sbagliate, senza la copia compressa della KV in RAM (5.000 token) e sul percorso di `--head-index`. Tutti i 540 token delle tre richieste coincidono. Prompt e messaggi: una o due prove. Il 25 dicembre riprovati 32.768 e 131.072 token contro la versione pubblicata: stessi bit, prima parola in 107 e 507–509 s. Non riprovato il budget da 12 GiB.
 
 **Provato e scartato.** Dodici varianti della politica di cache, simulate su richieste reali agli esperti: la migliore leggeva lo 0,8% in meno. Conoscendo il futuro si scenderebbe del 41%, quindi il margine sta nel prevedere, non nel riordinare. Più di quattro lettori non aumentano la velocità dell'SSD, già a 3,2 GiB/s. Una riserva di memoria più ampia per il prefill rendeva fra 0 e 10% e occupava fino a 2 GiB. La bozza costa circa 20 ms per proposta su un ciclo di circa 250: snellirla ancora varrebbe l'1–2%. Dati e script in `results/migliorie-24dec/`.
+
+## Token calcolati insieme, e il limite che resta
+
+Dal 24 dicembre 2026 i token proposti dalla bozza condividono anche la fusione dei quattro flussi (`mix`), il router e l'esperto comune, prima ripetuti per ognuno. Con tutto in RAM `mix` era la voce più cara: 31 ms su 112 con quattro token, contro i 18 degli esperti.
+
+Un normale lotto di righe cambia gli arrotondamenti, perché MLX passa al prodotto fra matrici. Lasciando un vuoto fra una riga e l'altra resta sul kernel a riga singola (`qwen4.each`): 0 differenze su 210 confronti. Un test se ne accorge se una nuova versione di MLX cambia scelta.
+
+| M4 24 GiB, 8 GiB | Prima | Dopo |
+|---|---:|---:|
+| Quattro token, esperti già in RAM | 112 ms | 100 ms |
+| Otto token, esperti già in RAM | 198 ms | 178 ms |
+| Tre richieste da 150 token, DFlash-2, cache dei file vuota | 11,4 e 11,6 tok/s | 12,0 tok/s (una prova) |
+
+Token identici sulle tre richieste, logits bit identici dopo 3.000 token a passi singoli, a gruppi di 1, 3, 4 e 8 e con proposte sbagliate. Queste velocità non si confrontano con quelle della sezione precedente: richieste e RAM libera erano diverse.
+
+**Provato e scartato**, sulle stesse tre richieste e togliendo ogni volta il GGUF dalla cache dei file (`pari.py`):
+
+| Idea | tok/s | Perché no |
+|---|---:|---|
+| Budget 11 e 14 GiB | 11,2 e 11,4 | dal disco arriva quasi la stessa quantità: in risposte brevi mancano soprattutto esperti mai usati. Sessioni lunghe non misurate. Durante le due prove lo swap del Mac è cresciuto di circa 1,5 GiB |
+| Esperti usati nelle pagine del file, senza copia | 10,4 | 4,2–4,9 GiB invece di 7,5, ma con tutto in RAM un token passa da 57 a 145 ms: Metal riaggancia le pagine a ogni uso. Codice in `senza-copie.patch` |
+| Leggere prima gli esperti dello strato successivo, 8 o 4 per token | 11,8 e 11,5 | l'attesa del disco scende da circa 70 a 52 ms, ma la previsione costa alla GPU quasi altrettanto e metà delle letture è inutile |
+
+**Compressione senza perdita degli esperti, misurata e non costruita** (`comprimi.py`, 36 matrici a campione). Gli esperti occupano 18,2 GiB e sono già quasi incomprimibili: zlib toglie il 2,1% alle matrici Q4_K e lo 0,2% alle Q6_K. L'entropia, 3,86 bit su 4 per peso, stima un limite intorno al 6% per le Q4_K. LZFSE decomprime a 1,1 GiB/s su un core, meno dei 3,2 dell'SSD.
+
+**Dove si ferma questa strada.** Un passaggio tiene in media da 2,0 a 2,6 token e dura 160–195 ms, più 27 per la bozza. Con quattro token che avanzano nel testo, circa un terzo del tempo è attesa del disco: anche una cache perfetta renderebbe meno di 1,5 volte.
+
+## Messaggi brevi in una chat aperta
+
+Dal 25 dicembre 2026, stessi bit. Un agente manda a ogni passo il risultato di uno strumento, spesso meno di 200 token. Sotto i 192 token (`CHUNK_MIN`) Qwen4 li leggeva a gruppi di 32, uno per pagina della KV, e ogni gruppo ripercorreva tutti gli strati: gli stessi esperti uscivano dalla cache e si rileggevano. Per 189 token arrivavano dall'SSD circa 18 GiB, quanto tutti gli esperti del modello.
+
+Ora `Qwen4.read` finisce uno strato per tutto il messaggio prima di passare al successivo. Ogni esperto mancante si legge una volta. Righe, forme e gruppi dell'attenzione restano quelli di prima. Le pagine della KV si scrivono strato per strato nello stesso posto del file (`PageStore.expect`).
+
+| M4 24 GiB, 8 GiB, senza bozza | Prima | Ora |
+|---|---:|---:|
+| 189 token, chat da 6.000 | 7,5–9,6 s, 16–20 GiB letti | 4,9–7,1 s, 6–8 GiB letti |
+| 100 token, chat da 6.000 | 4,2 s | 3,1 s |
+| 189 token, chat da 40.000 | 8,8–9,9 s, 19–20 GiB letti | 6,9–7,5 s, 7–8 GiB letti |
+
+Logits identici in 28 confronti su 28, dopo ogni messaggio e dopo gli 8 token seguenti. Una prova per versione, tre o quattro messaggi per riga (uno per i 100 token). Script e dati in `results/brevi-25dec/`. Con 192 token o più il percorso non cambia.
 
 ## Budget e velocità
 

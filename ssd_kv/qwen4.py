@@ -28,6 +28,18 @@ def ngrams(tokens, meta):
     return hashes % meta['ple.head_vocab_sizes'] + meta['ple.head_offsets']
 
 
+def each(x, m):
+    """x[n:n+1] @ m for every row, bit for bit, in one GPU dispatch. MLX turns
+    a plain batch of rows into a matrix product, which rounds differently; with
+    a gap between the rows it runs its one-row kernel on each of them
+    (results/migliorie-24dec/mix2.py, tests/test_experts.py)."""
+    if len(x) == 1:
+        return x @ m
+    x = mx.contiguous(x)[:, None]
+    apart = mx.concatenate([x, x], axis=1)[:, :1]
+    return (apart @ mx.broadcast_to(m[None], (len(x), *m.shape)))[:, 0]
+
+
 # mx.compile fuses only the element-wise chains; every op keeps its dtype, and
 # matmuls run as before. Outputs are bit-identical to the uncompiled code
 # (results/experts-19dec/compile_check.py, compile_mix.py, e2e check).
@@ -42,6 +54,18 @@ def _mix(x, scale, down, up, last):
 
 
 _mix_compiled = {last: mx.compile(partial(_mix, last=last)) for last in (False, True)}
+
+
+def mix_rows(x, w, branch):
+    """mix for each token of x, (n, 4, 2048), with the bits of mix(x[n:n+1])."""
+    if len(x) == 1:
+        return mix(x, w, branch)
+    last = branch == 'output_hc'
+    normalized = norm(x, w(branch+"_norm").reshape(4, 2048)).reshape(-1, 8192)
+    proj = each(normalized, w(branch+("_down" if last else "_down_inject")).T)
+    gate = mx.sigmoid(each(nn.silu(proj[:, :256] * .25), w(branch+"_up").T))
+    merged = (gate * normalized).reshape(-1, 4, 2048).mean(1)
+    return merged if last else (merged, 2 * mx.sigmoid(proj[:, 256:] * .25)[..., None])
 
 
 def mix(x, w, branch):
@@ -94,7 +118,8 @@ def delta_state(x, z, w, prev):
 
 
 def route(x, w, wait=True):
-    logits = x.astype(mx.float32) @ w('ffn_gate_inp').T
+    logits = (x.astype(mx.float32) @ w('ffn_gate_inp').T if wait else
+              each(x.astype(mx.float32), w('ffn_gate_inp').T))
     ids = mx.argpartition(-logits, 7, axis=1)[:, :8]
     prob = mx.softmax(mx.take_along_axis(logits, ids, axis=1), axis=1)
     if wait:
@@ -143,6 +168,13 @@ def feed_forward(x, w, choices, experts, routed=None):
 
 def finish_ffn(x, w, routed):
     return add_shared(x, routed, *shared_expert(x, w))
+
+
+def shared_rows(x, w):
+    """shared_expert for each row of x, with the bits of shared_expert(x[n:n+1])."""
+    shared = nn.silu(each(x, w('ffn_gate_shexp').T)) * each(x, w('ffn_up_shexp').T)
+    weight = mx.concatenate([x[n:n+1] @ w('ffn_gate_inp_shexp').astype(x.dtype) for n in range(len(x))])
+    return each(shared, w('ffn_down_shexp').T), mx.sigmoid(weight)
 
 
 def shared_expert(x, w):
@@ -320,30 +352,45 @@ class Qwen4:
             for r, x in enumerate(rows):
                 rows[r] = self.ple(x, hashes[r:r+1], w)
                 trial["ple"].append(self.ple_state)
+                if not trial["rows"]:
+                    del trial["ple"][:-1]
         def project(key, values):
             return self.weights.matvecs(f'blk.{i}.{key}', values)
-        mixed = [mix(x, w, 'hc_attn') for x in rows]
+        apart = lambda x: [x[r:r+1] for r in range(len(x))]
+        whole = mx.concatenate(rows) if len(rows) > 1 else rows[0]
+        h, inject = mix_rows(whole, w, 'hc_attn')
+        hs = apart(h)
         if self.draft and i in self.draft.layers_read:
-            self.taps[i] = [h for h, _ in mixed]
+            self.taps[i] = hs
         if i in self.sparse:
-            outs, trial["index"][i] = self.sparse[i].verify([h for h, _ in mixed], project)
+            # Page by page: the rows of a page share what they read of the KV.
+            layer, outs, after = self.sparse[i], [], []
+            while len(outs) < len(hs):
+                room = self.cache.page - self.cache.positions[layer.layer] % self.cache.page
+                more, index = layer.verify(hs[len(outs):len(outs)+room], project)
+                outs += more
+                after = after + index if trial["rows"] else index[-1:]
+                if len(outs) < len(hs):
+                    mx.eval(more)
+            trial["index"][i] = after
         else:
             ys, states = [], []
-            for (h, _), z in zip(mixed, project('attn_qkv_gate', [h for h, _ in mixed])):
+            for h, z in zip(hs, project('attn_qkv_gate', hs)):
                 y, self.states[i] = delta_state(h, z, w, self.states[i])
                 ys.append(y)
                 states.append(self.states[i])
+                if not trial["rows"]:
+                    del states[:-1]
             outs = project('ssm_out', ys)
             trial["states"][i] = states
-        rows = [x + y[:,None,:]*inject for x, y, (_, inject) in zip(rows, outs, mixed)]
-        mixed = [mix(x, w, 'hc_ffn') for x in rows]
-        choices = [route(h, w, wait=False) for h, _ in mixed]
-        mx.eval(choices, rows)
-        common = [shared_expert(h, w) for h, _ in mixed]
-        routed = self.bank.compute_rows(i, [h for h, _ in mixed], choices,
-                                        [y for pair in common for y in pair])
-        return [x + inject*add_shared(h, y, *c)[:,None,:]
-                for x, (h, inject), y, c in zip(rows, mixed, routed, common)]
+        whole = whole + mx.concatenate(outs)[:, None, :]*inject
+        h, inject = mix_rows(whole, w, 'hc_ffn')
+        ids, prob = route(h, w, wait=False)
+        mx.eval(ids, prob, whole)
+        common = shared_rows(h, w)
+        routed = self.bank.compute_rows(i, apart(h), list(zip(apart(ids), apart(prob))), common)
+        whole = whole + inject*add_shared(h, mx.concatenate(routed), *common)[:, None, :]
+        return apart(whole)
 
     def verify_room(self):
         """How many tokens one verify may take: a rejected token must not have
@@ -359,19 +406,39 @@ class Qwen4:
         at a time. Call commit(m) to keep the first m: the rest never happened."""
         if not self.cache or not 1 <= len(tokens) <= self.verify_room():
             raise ValueError("Verifica non possibile in questo punto")
+        return self._rows(tokens, len(tokens))
+
+    def read(self, tokens):
+        """forward([t]) for each of `tokens`, bit for bit, one layer at a time
+        for the whole message: every missing expert is read once. Returns the
+        logits after the last token."""
+        pos, cache = self.cache.positions[0], self.cache
+        y = self._rows(tokens, 1, (cache.cold_count(pos), cache.cold_count(pos+len(tokens))))[-1]
+        self.commit(len(tokens))
+        return y
+
+    def _rows(self, tokens, wanted, pages=None):
+        """Logits after the last `wanted` of `tokens`, kept by commit(). `pages`:
+        the KV pages that leave the RAM meanwhile, only without rejections."""
         self._claim()
-        self.cache.check_step(len(tokens))
+        self.cache.check_step(len(tokens), span=pages is not None)
         n = len(self.tokens)
         try:
+            if pages:
+                self.cache.store.expect(*pages)
             gram = ngrams((self.tokens+list(tokens))[-len(tokens)-2:], self.meta)[-len(tokens):]
             rows = [mx.tile(self.weights.embedding('token_embd', np.asarray([t]))[:, None], (1, 4, 1))
                     for t in tokens]
-            trial = dict(start=n, tokens=list(tokens), ple=[], states={}, index={})
+            trial = dict(start=n, tokens=list(tokens), ple=[], states={}, index={},
+                         rows=pages is None)  # without rejections only the last state counts
             self.bank.resize()
             for i in range(40):
                 rows = self.verify_layer(i, rows, gram, trial)
+            if pages:
+                self.cache.store.settled()
+            last = mix_rows(mx.concatenate(rows[-wanted:]), self.weights.dense, 'output_hc')
             out = [y[0].astype(mx.float32) for y in self.weights.matvecs(
-                'output', [mix(x, self.weights.dense, 'output_hc') for x in rows])]
+                'output', [last[r:r+1] for r in range(len(last))])]
             mx.eval(out)
             if not all(mx.all(mx.isfinite(y)).item() for y in out):
                 raise FloatingPointError("Logits non finiti")
@@ -388,11 +455,12 @@ class Qwen4:
             raise ValueError("Numero di token da tenere non valido")
         self.tokens += trial["tokens"][:count]
         self.cache.positions[:] = [trial["start"]+count]*len(self.cache.positions)
-        self.ple_state = trial["ple"][count-1]
+        last = count-1 if trial["rows"] else -1
+        self.ple_state = trial["ple"][last]
         for i, states in trial["states"].items():
-            self.states[i] = states[count-1]
+            self.states[i] = states[last]
         for i, after in trial["index"].items():
-            self.sparse[i].bank, self.sparse[i].tail = after[count-1]
+            self.sparse[i].bank, self.sparse[i].tail = after[last]
         self.expert_counts += [8]*(40*count)
         self.bank.advance(count)
         if self.draft:
@@ -479,18 +547,10 @@ class Qwen4:
             raise RuntimeError("Sessione chiusa")
         self._claim()
         if self.tokens and 1 < len(tokens) < CHUNK_MIN and not prefill:
-            # One wait for the router and one read of each missing expert per
-            # group, with the bits of single steps (verify).
-            tokens = list(tokens)
-            while tokens:
-                room = self.verify_room()
-                if room > 1 and len(tokens) > 1:
-                    y = self.verify(tokens[:room])[-1]
-                    room = min(room, len(tokens))
-                    self.commit(room)
-                else:
-                    room, y = 1, self.forward(tokens[:1])
-                del tokens[:room]
+            if self.verify_room():
+                return self.read(tokens)
+            for token in tokens:
+                y = self.forward([token])
             return y
         # After the prefix, one token decodes; several tokens (a new message,
         # a tool result) run the prefill path on top of the cached history.

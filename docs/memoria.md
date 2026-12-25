@@ -46,6 +46,32 @@ Le due fonti mancate del secondo gruppo sono preferenze implicite: «fammi un gr
 
 Con OpenCode e Qwen4, una decisione presa in un progetto è stata ritrovata da un'altra cartella dopo un riavvio, senza usare strumenti: 61 s, quasi tutti per leggere le istruzioni di OpenCode nella cartella nuova, attesa poi [ridotta](server.md#cartelle-nuove). Prima dell'ultima regola il brano veniva scartato e il modello aveva cercato la risposta con otto chiamate di strumenti in 200 s. Nella stessa sessione il messaggio successivo ha richiesto 4 s e quello dopo il riavvio 7 s, con 10.700 token di storia. Dati in `results/memoria-24dec/`.
 
+### Preferenze valide sempre
+
+«Nelle tabelle voglio i numeri a destra» non ha parole in comune con «metti i prezzi in una tabella», quindi l'indice non la trova. Nemmeno i modelli piccoli la riconoscono: sulle domande già usate MiniLM le dà −5,96, e JevStyle confonde le preferenze utili con quelle estranee (area 0,88).
+
+Dal 25 dicembre 2026 Orion riconosce queste frasi mentre salva lo scambio («d'ora in poi…», «preferisco…», «usa sempre…», «nelle tabelle voglio…»). Le ultime sei aprono ogni chat nuova come breve elenco datato, e il modello principale applica quelle che riguardano la richiesta. Una preferenza detta lavorando in un progetto vale solo in quel progetto. Nei messaggi oltre 1.000 caratteri non si cercano, perché di solito contengono testo incollato. `forget` toglie anche queste.
+
+Con Qwen4 vero, tre preferenze dette in altre chat e cinque domande nuove: prezzi allineati a destra nella tabella, type hint nella classe Python, nessun cenno alle preferenze nelle altre tre risposte. Circa 6–7,5 s per la prima parola (`results/lunga-25dec/riavvio.py`).
+
+Restano fuori le frasi senza un segnale di durata, come «non mangio carne da tre anni».
+
+**Provato e scartato:** cercare anche con parole di significato vicino, dal vocabolario di macOS («aereo» trova «volo»). Una fonte in più su 57 nelle domande già usate, nessuna sulle 32 delle domande sigillate. Prove in `results/memoria-25dec/`.
+
+### Quando un agente riassume la conversazione
+
+Con il contesto pieno, OpenCode e Hermes chiedono un riassunto e ripartono da quello. Per la memoria sembrava una chat nuova: in una sessione di prova Orion ha rimesso accanto al riassunto, giusto, un vecchio messaggio della stessa conversazione, e Qwen4 ha risposto con un codice già corretto dall'utente.
+
+Dal 25 dicembre 2026 la conversazione è riconosciuta dal riassunto stesso, perché ricompare nei suoi messaggi, senza dipendere dal programma usato. Da lì in poi:
+
+- i suoi scambi precedenti non le vengono ripresentati, ma restano disponibili per le altre chat
+- la richiesta di riassunto non viene ricordata, e di ogni conversazione resta cercabile un solo riassunto, il più recente
+- il riassunto e la richiesta di farlo non ricevono appunti da altre chat. La prima richiesta in assoluto di un programma nuovo può ancora riceverne
+
+Se l'agente chiede il riassunto senza strumenti, Orion ne conserva il testo (gli ultimi 200) solo per riconoscere il seguito. `forget` lo toglie insieme agli scambi da cui nasce.
+
+Rigiocando la sessione di 65 richieste, nessuna riceve più appunti estranei. Chiedendo il codice da una chat nuova arrivano sia il vecchio messaggio sia la correzione. Prova in `results/lunga-25dec/rigioca.py`.
+
 ### Chi decide quali brani servono
 
 Tre gruppi di domande inventate hanno scelto le regole fino al 24 dicembre 2026 mattina; un quarto gruppo di 72 domande (32 con una fonte da ritrovare, 40 estranee) è stato scritto prima di addestrare qualsiasi cosa e usato una volta sola, alla fine. Le soglie vengono sempre dai gruppi vecchi.
@@ -86,7 +112,7 @@ Il controllo interno del secondo divideva le coppie e non gli scambi, quindi rip
 
 Nessuno supera quello in uso, che resta. Il confronto lo favorisce un poco, perché la sua epoca era stata scelta su metà di quelle domande. Allargare l'indice da 12 a 16 brani aggiungerebbe una fonte su 32: le altre tre non hanno parole in comune con la domanda.
 
-`results/minilm-24dec/verifica2.py` contiene **72 domande nuove, scritte prima di questo addestramento e mai usate**: nessun candidato meritava di aprirle. Servono al prossimo tentativo, una volta sola.
+`results/minilm-24dec/verifica2.py` contiene 72 domande nuove, scritte prima di questo addestramento. Nessun candidato meritava di aprirle. Sono state usate una sola volta, il 25 dicembre 2026, per la prova sulle parole di significato vicino: 23 fonti su 32 e 37 estranee su 40 in pace, con e senza. Per un prossimo tentativo ne servono altre.
 
 #### Setaccio, provato e scartato
 
@@ -103,7 +129,7 @@ Addestrarlo non basta: 110 milioni di pesi contro 21 e mezz'ora invece di dieci 
 
 [MemReranker](https://arxiv.org/abs/2605.06132) è addestrato per la memoria degli agenti, ma dichiara solo inglese e cinese. I pesi pubblici trovati sono quelli da 4B: 8,8 GB, 3,0 GB a 4 bit. La versione da 0,6B è offerta come servizio online, che riceverebbe i testi. Non provato. Dati in `results/memoria-24dec/`.
 
-**Limiti.** L'indice cerca parole: «aereo» non trova «volo». I file letti dagli strumenti non vengono ricordati, solo domande e risposte. Titoli e riassunti chiesti da un agente sono esclusi: per questo, nei dieci minuti dopo una richiesta con strumenti, anche una chat semplice sullo stesso server non viene ricordata. La chat nel Terminale non usa ancora queste memorie.
+**Limiti.** L'indice cerca parole: «aereo» non trova «volo». I file letti dagli strumenti non vengono ricordati, solo domande e risposte. Titoli e richieste secondarie di un agente sono esclusi: per questo, nei dieci minuti dopo una richiesta con strumenti, anche una chat semplice sullo stesso server non viene ricordata. La chat nel Terminale non usa ancora queste memorie.
 
 ## Privacy e comandi
 

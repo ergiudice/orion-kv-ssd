@@ -1,9 +1,12 @@
 #!/bin/zsh
-# Un solo avvio: scegli il modello, poi chat, OpenCode o server.
+# Un solo avvio: scegli il modello, poi chat, OpenCode, Hermes Agent o server.
 cd "${0:A:h}"
 root=$PWD
 fine() { echo; echo "$1"; read -r "?Premi Invio per uscire."; exit 1; }
 [[ -x .venv/bin/python ]] || fine "Ambiente mancante. Segui la sezione Installazione del README."
+
+# gateway.sock non basta: dopo una chiusura forzata il file resta.
+hermes_attivo() { hermes gateway status 2>/dev/null | grep -q "Gateway is running"; }
 
 echo "Orion KV-SSD"
 echo
@@ -36,6 +39,13 @@ if (( agenti )); then
     (( $+commands[opencode] )) && echo "2  OpenCode su una cartella"
 fi
 echo "3  Server per altre app"
+hermes=0
+if [[ "$model" == (defiant|qwen4) ]]; then    # Hermes chiede almeno 64.000 token di contesto
+    (( $+commands[hermes] )) || path+=("$HOME/.local/bin")
+    (( $+commands[hermes] )) && hermes=1 && echo "4  Hermes Agent su una cartella"
+    app="/Applications/Hermes Agent.app"
+    [[ -d "$app" ]] && (( hermes )) && echo "5  Hermes Agent, app desktop"
+fi
 read -r "modo?Cosa vuoi fare [1] > "
 
 case "${modo:-1}" in
@@ -47,12 +57,17 @@ case "${modo:-1}" in
     .venv/bin/python -m $chat --tokens 2048 ||
         fine "Orion si è chiuso."
     exit ;;
-2)
-    (( agenti && $+commands[opencode] )) || fine "OpenCode non è disponibile con questa scelta."
+2|4)
+    if [[ "$modo" == 2 ]]; then
+        (( agenti && $+commands[opencode] )) || fine "OpenCode non è disponibile con questa scelta."
+    else
+        (( hermes )) || fine "Hermes Agent non è disponibile con questa scelta."
+    fi
     read -r "dir?Cartella del progetto (trascinala qui) > "
     dir=${(Q)dir%% #}
     [[ -d "$dir" ]] || fine "Cartella non trovata: $dir" ;;
 3) ;;
+5) (( hermes )) && [[ -d "$app" ]] || fine "L'app di Hermes Agent non è disponibile con questa scelta." ;;
 *) fine "Scelta non valida." ;;
 esac
 
@@ -63,6 +78,8 @@ for p in range(8080, 8100):
     with socket.socket() as s:
         if s.connect_ex(("127.0.0.1", p)):
             print(p); break') || fine "Nessuna porta libera fra 8080 e 8099."
+# L'app legge l'indirizzo dalla propria configurazione, che punta alla 8080.
+[[ "$modo" == 5 && "$port" != 8080 ]] && fine "La porta 8080 è occupata: chiudi l'altro Orion e riprova."
 log=$(mktemp -t orion) || exit 1
 .venv/bin/python -m ssd_kv.server --model "$model" --port "$port" --with-parent 2>"$log" &
 server=$!
@@ -87,6 +104,40 @@ if [[ "$modo" == 2 ]]; then
     # Preferenze di questo Mac, fuori da Git: per esempio strumenti MCP da spegnere solo qui (docs/server.md).
     [[ -f "$root/private/opencode.json" ]] && export OPENCODE_CONFIG_CONTENT="$(<"$root/private/opencode.json")"
     cd "$dir" && opencode --standalone
+elif [[ "$modo" == 4 ]]; then
+    nome="orion-$model"
+    [[ "$model" == qwen4 ]] && nome+=-nothink
+    # Il processo di Hermes va avviato da qui: con il Mac sotto carico launchd lo rimanda, e la chat
+    # rinuncia dopo un minuto. Si chiude da solo quando resta inattivo.
+    hermes gateway run --quiet --idle-exit --sessions-only >/dev/null 2>&1 </dev/null &!
+    for i in {1..40}; do hermes_attivo && break; sleep .5; done
+    cd "$dir" && hermes chat --provider custom --base-url "http://127.0.0.1:$port/v1" --model "$nome"
+elif [[ "$modo" == 5 ]]; then
+    nome="orion-$model"
+    [[ "$model" == qwen4 ]] && nome+=-nothink
+    # Solo se Hermes usa già Orion: un altro fornitore scelto dall'utente resta com'è.
+    if grep -qE "^  base_url: *[\"']?http://127\.0\.0\.1:8080/v1" "${HERMES_HOME:-$HOME/.hermes}/config.yaml"; then
+        hermes config set model.default "$nome" >/dev/null
+    else
+        echo "Hermes non è collegato a Orion: segui docs/server.md, «Hermes Agent»."
+    fi
+    # Il servizio di Hermes parte da qui, non dall'app. Affidato a launchd può restare in attesa, e
+    # chiederebbe a macOS un permesso suo per leggere Scrivania e Documenti: così usa quelli del Terminale.
+    # Quello che l'app ha già affidato a launchd, avviato o in attesa, si chiude e si sostituisce.
+    for vecchio in ${(f)"$(launchctl list | awk '$3 ~ /^com\.nousresearch\.hermes\.runtime\./ {print $3}')"}; do
+        launchctl bootout "gui/$UID/$vecchio" 2>/dev/null
+        for i in {1..30}; do launchctl list "$vecchio" >/dev/null 2>&1 || break; sleep .5; done
+    done
+    if ! hermes_attivo; then
+        hermes gateway run --quiet >/dev/null 2>&1 </dev/null &
+        servizio=$!
+        trap 'kill -TERM $server $servizio 2>/dev/null; wait $server $servizio 2>/dev/null; rm -f "$log"' EXIT
+        for i in {1..40}; do hermes_attivo && break; sleep .5; done
+    fi
+    open "$app"
+    echo
+    echo "Hermes usa $nome. Lascia aperta questa finestra mentre lavori nell'app. Ctrl-C per chiudere Orion."
+    wait $server
 else
     echo
     echo "Pronto. Indirizzo: http://127.0.0.1:$port/v1"

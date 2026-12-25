@@ -31,6 +31,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -159,6 +160,74 @@ def normalize(messages):
     return out
 
 
+def _alike(a, b):
+    """Share of the words two texts have in common, repetitions counted."""
+    a, b = Counter(a), Counter(b)
+    return (a & b).total() / max(a.total(), b.total(), 1)
+
+
+def mark_loops(messages):
+    """At temperature 0 a model that sees the same result can go on writing the
+    same call: Qwen4 ran one script 26 times, renaming only the file, and then
+    another that grew by a line each time. From the third call in a row that is
+    alike, with a result alike, the result says so, and the second value is True
+    while the last message is one of those. The same goes for a check that fails
+    for the third time exactly as before, whatever was changed in between: Qwen4
+    edited one file four times without moving the test. And to a round of calls
+    already made, all with the results they had: it read three pieces of a file
+    over and over. Both depend on the history alone, so
+    a resent conversation still matches the saved one."""
+    out, last, times, calls, stuck, checks, news = [], None, 1, {}, False, {}, 0
+    for m in messages:
+        stuck = False
+        for call in m.get("tool_calls") or []:
+            func = call["function"]
+            calls[call.get("id")] = func.get("name"), json.dumps(
+                func.get("arguments"), sort_keys=True, ensure_ascii=False).replace("\\n", " ")
+        if m["role"] == "user":
+            last, checks = None, {}
+        elif m["role"] == "tool" and m.get("tool_call_id") in calls:
+            name, args = calls[m["tool_call_id"]]
+            result = _CLIENT.sub("", m["content"])
+            # The call without its numbers (dbg1.py, dbg2.py), the result without
+            # how long it took. A result where only other numbers change is
+            # progress if the call is equal, and the next part of a file if not.
+            now = name, args, re.findall(r"[^\W\d]+", args), re.findall(
+                r"\w+", re.sub(r"\b\d+(\.\d+)?\s*m?s\b", "", result))
+            same = last and last[0] == name and (
+                last[3] == now[3] if last[1] == args else
+                _alike(last[2], now[2]) >= ALIKE and _alike(last[3], now[3]) >= ALIKE)
+            times, last = times + 1 if same else 1, now
+            check = name, args, " ".join(_VARIES.sub(" ", result).split())
+            count, seen = checks.get(check, (0, 0))
+            checks[check] = count, _ = count + 1, len(out)
+            if count == 1:
+                news = len(out)
+            stuck = times >= 3 or count >= 3 and (news < seen or bool(_FAILED.search(result)))
+            if stuck:
+                m = dict(m, content=m["content"] + (
+                    LOOP.format(times) if times >= 3 else ROUND.format(count) if news < seen else UNMOVED.format(count)))
+        out.append(m)
+    return out, stuck
+
+
+_VARIES = re.compile(r"\b\d+(?:\.\d+)?\s*m?s\b|0x\w+|/\S+")      # times, addresses, temporary paths
+_CLIENT = re.compile(r"\s*\[(?:hermes note|Tool loop \w+): .*\Z", re.S)     # Hermes counts the repetitions itself
+_FAILED = re.compile(r"\b[1-9]\d* (?:failed|failures?|errors?)\b|\bTraceback\b|\berror(?:\[\w+\])?:"
+                     r"|\bexit\w*[ _](?:with )?code\W{0,3}[1-9]", re.I)
+ALIKE = 0.8     # recorded sessions: loops 0.8 to 1, other calls in a row at most 0.64
+LOOP = ("\n\n[Automatic note, not from the user: this is practically the same action with the same result, {} times in a row. "
+        "Repeating it adds nothing. Do something different now: read the code you have not read yet, test another "
+        "hypothesis or make the change. If you cannot go on, say what you found and what is missing.]")
+
+ROUND = ("\n\n[Automatic note, not from the user: the last calls only repeat earlier ones with the same results, {} times now. "
+         "You already have everything they say. Use it: state what you know, choose one hypothesis and act on it. If you "
+         "cannot go on, say what you found and what is missing.]")
+UNMOVED = ("\n\n[Automatic note, not from the user: this check has now failed {} times with exactly the same result, so the "
+           "changes made in between did not touch the cause. Undo them and look elsewhere: follow the failing case line by "
+           "line through the code it runs, with its real values, before the next change.]")
+
+
 class Engine:
     """Up to `slots` conversations, each a session on the same weights.
 
@@ -278,10 +347,13 @@ class Engine:
             return body
         return dict(body, messages=messages)
 
-    def remember(self, body, answer):
+    def remember(self, body, answer, aside=False):
         if self.memory is not None:
             try:
-                self.memory.add(normalize(body["messages"]), answer)
+                if aside:
+                    self.memory.aside(answer)
+                else:
+                    self.memory.add(normalize(body["messages"]), answer)
             except Exception as exc:
                 print(json.dumps(dict(memory=type(exc).__name__)), file=sys.stderr, flush=True)
 
@@ -321,8 +393,9 @@ class Engine:
     def _fresh(self):
         """A slot whose session has read nothing yet."""
         for sl in self.slots:
-            store = sl["session"].cache.store
-            if not sl["conv"].tokens and store.written == 0 and store.snapshot is None:
+            cache = sl["session"].cache      # Muse-Glimmer keeps its KV elsewhere
+            if not sl["conv"].tokens and (cache is None or cache.store.written == 0
+                                          and cache.store.snapshot is None):
                 return sl
         if len(self.slots) < self.max_slots:
             return self._open()
@@ -341,7 +414,7 @@ class Engine:
         if hasattr(session, "_claim"):
             session._claim()
         try:
-            slot["conv"] = Conversation(session, start=self.archive.restore(session, found))
+            slot["conv"] = self.archive.open(session, found)
             return slot
         except InvalidSnapshot:
             self.archive.drop(found)
@@ -394,7 +467,7 @@ class Engine:
         return best
 
     def _request(self, body):
-        messages = normalize(body.get("messages") or [])
+        messages, stuck = mark_loops(normalize(body.get("messages") or []))
         if not messages:
             raise RequestError("Servono dei messaggi")
         tools = body.get("tools") or None
@@ -405,6 +478,8 @@ class Engine:
             kwargs.setdefault("reasoning_effort", body["reasoning_effort"])
         if body.get("model") == self.name + "-nothink":
             kwargs["enable_thinking"] = False
+        if stuck:       # the note alone did not stop Qwen4, one step with reasoning did
+            kwargs.pop("enable_thinking", None)
         return messages, tools, kwargs
 
     def render(self, body):
@@ -864,6 +939,8 @@ def make_handler(engine, api_key=None, stats=False):
             if finish != "tool_calls" and not aside:
                 engine.prepare(body, content)
                 engine.remember(asked, content)
+            elif finish != "tool_calls":
+                engine.remember(asked, content, aside=True)
             self.result.update(cached=getattr(engine, "cached", 0), completion=count,
                                prefix=engine.prefix_status, recalled=engine.recalled,
                                finish=finish, tool_calls=len(calls))
@@ -913,7 +990,7 @@ def open_memory(args):
 def load(args):
     if args.model == "glimmer":
         from .glimmer_chat import load as load_glimmer
-        engine = load_glimmer(args.context or 32768, slots=args.slots)
+        engine = load_glimmer(args.context or 32768, slots=args.slots, chats=args.chats)
         engine.memory = open_memory(args)
         return engine
     from mlx_lm.utils import load_tokenizer

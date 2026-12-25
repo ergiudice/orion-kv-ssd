@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from ssd_kv.memory import HEADER, Memory, Worker, chains, passages, project, stems
+from ssd_kv.memory import HEADER, PREFERRED, Memory, Worker, chains, passages, preferences, project, stems
 
 
 def user(text):
@@ -138,3 +138,91 @@ def test_trained_ranker_decides_without_the_judge(monkeypatch, tmp_path):
         # the judge likes the second passage most, the threshold only the first
         models.judge = lambda ask, state: {"primo": 0.2, "secondo": 0.9, "terzo": 0.0}[state["passaggio"]]
         assert models.needed("domanda", ["primo", "secondo", "terzo"]) == expected
+
+
+def test_only_lasting_wishes_are_preferences():
+    for text in ("D'ora in poi rispondi in italiano.", "Usa sempre i type hint nel codice.",
+                 "Nelle tabelle voglio i numeri allineati a destra.", "Preferisco frasi corte, senza avverbi.",
+                 "Uso vim, quindi niente istruzioni per VS Code.", "From now on answer in Italian."):
+        assert preferences("Correggi il test. " + text) == [text]
+    for text in ("Il server si blocca sempre alle tre.", "Hai mai usato sempre lo stesso colore?", "Lascia stare il logo.",
+                 "Scrivi una tabella dei prezzi.", "x" * 1000 + " Usa sempre i type hint."):
+        assert preferences(text) == []
+
+
+def test_a_new_chat_starts_with_the_preferences_that_hold_there(memory):
+    env = lambda folder: dict(role="system", content=f"Working directory: /x/{folder}")
+    memory.add([user("Nelle tabelle voglio i numeri a destra.")], "ok", at=1e9)
+    memory.add([env("alfa"), user("Usa sempre rientri di due spazi.")], "ok", at=2e9)
+    seen, n = memory.recall([env("alfa"), user("proponi una gita")])
+    assert n == 2 and seen[1]["content"].startswith(PREFERRED) and seen[1]["content"].endswith("proponi una gita")
+    assert seen[1]["content"].index("a destra") < seen[1]["content"].index("due spazi")
+    beta, n = memory.recall([env("beta"), user("proponi una cena")])
+    assert n == 1 and "due spazi" not in beta[1]["content"]
+    # Only the first question carries them, and it keeps them.
+    chat = [env("alfa"), user("proponi una gita"), reply("Assisi"), user("altra idea allora")]
+    again, n = memory.recall(chat)
+    assert n == 0 and again[1] == seen[1] and again[3] == chat[3]
+    memory.forget([1, 2])
+    assert memory.recall(chat[:2]) == (chat[:2], 0)
+    assert b"due spazi" not in memory.path.read_bytes()
+
+
+def test_preferences_said_before_this_version_are_found(memory):
+    memory.add([user("Preferisco risposte brevi.")], "ok")
+    with memory._db() as db:
+        db.execute("DROP TABLE lasting")
+    again = Memory(memory.path.parent, judge=judge)
+    assert [r[2] for r in again.lasting("")] == ["Preferisco risposte brevi."]
+
+
+SUMMARY = "\n".join(f"- punto {i} del riassunto: il codice della versione è OR-{i}, da ricordare" for i in range(12))
+
+
+@pytest.mark.parametrize("side", (False, True))
+def test_a_conversation_goes_on_after_its_summary(memory, side):
+    """An agent out of context asks for a summary, then starts from it."""
+    old = [user("ricorda: il codice della versione è vecchio")]
+    memory.recall(old)
+    memory.add(old, "annotato")
+    asked = [*old, reply("annotato"), user("Riassumi la conversazione, solo il riassunto")]
+    if side:                                    # without tools: a side request
+        memory.aside(SUMMARY)
+    else:
+        memory.recall(asked)
+        memory.add(asked, SUMMARY)
+    chat = [user("<riassunto>\n" + SUMMARY + "\n</riassunto>")]
+    assert memory.recall(chat) == (chat, 0)
+    memory.add(chat, "proseguo con il codice della versione nuovo")
+    chat += [reply("proseguo con il codice della versione nuovo"), user("qual è il codice della versione?")]
+    assert memory.recall(chat) == (chat, 0)
+    # Another chat finds the exchanges and one summary, not the request for it.
+    found = [r[4] for r in memory.search("codice della versione, riassumi la conversazione")]
+    assert any("vecchio" in t for t in found) and any("nuovo" in t for t in found)
+    assert not any("Riassumi" in t or "<riassunto>" in t for t in found)
+    assert sum("punto 3 " in t for t in found) == (not side)
+    # The second summary replaces the first, and its request receives nothing.
+    again = [*chat, reply("OR-3"), user("Riassumi la conversazione, solo il riassunto")]
+    if not side:
+        memory.add([user("il riassunto della conversazione è di altri")], "bene")
+        assert memory.recall(again) == (again, 0)
+        memory.add(again, SUMMARY.replace("punto", "voce"))
+        found = [r[4] for r in memory.search("riassunto codice versione ricordare", limit=50)]
+        assert any("voce 3 " in t for t in found) and not any("punto 3 " in t for t in found)
+
+
+def test_a_pasted_answer_hides_nothing_from_other_chats(memory, monkeypatch):
+    memory.add([user("scrivi il piano della versione")], SUMMARY, at=1e9)
+    chat = [user("commenta questo:\n" + SUMMARY)]
+    memory.recall(chat)
+    memory.add(chat, "va bene")
+    found = [r[4] for r in memory.search("scrivi commenta piano versione", limit=50)]
+    assert any("scrivi il piano" in t for t in found) and any("commenta questo" in t for t in found)
+
+
+def test_forgetting_also_removes_side_answers(memory):
+    memory.recall([user("il codice è zanzibar")])
+    memory.add([user("il codice è zanzibar")], "bene")
+    memory.aside("zanzibar " * 60)
+    memory.forget([1])
+    assert b"zanzibar" not in memory.path.read_bytes()

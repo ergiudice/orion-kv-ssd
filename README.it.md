@@ -10,7 +10,7 @@ Con il modello ausiliario DFlash-2 di RadixArk in `.models/qwen4-dflash2`, chat 
 
 Con Qwen4 e un budget `--memory-gib` positivo, l'opzione sperimentale `--global-experts` condivide la memoria degli esperti fra i livelli. Nella chat `ssd_kv.document --model qwen4 --head-index`, usa `/recall Dov'è l'auto?` per cercare nei tuoi messaggi precedenti. L'indice conserva chiavi compresse in file temporanei senza cifratura e mostra fino a tre anteprime. Può proporre messaggi irrilevanti e non li inserisce nel prompt. Vedi le [prove a 128K con 8 e 12 GiB](docs/qwen4-cache-globale.md).
 
-**Muse-Glimmer 1.5 30B** (GGUF Q4_K_M) risponde in chat e dal server leggendo dall'SSD i pesi che non entrano in RAM. Le bozze DFlash vengono verificate e i token restano quelli del decode normale, a circa 1 s per token. [Uso, misure e limiti](docs/glimmer.md).
+**Muse-Glimmer 1.5 30B** (GGUF Q4_K_M) risponde in chat e dal server leggendo dall'SSD i pesi che non entrano in RAM. Le bozze DFlash vengono verificate e i token restano quelli del decode normale, a circa 0,4–0,8 s per token. [Uso, misure e limiti](docs/glimmer.md).
 
 ## Più domande sullo stesso documento
 
@@ -28,30 +28,28 @@ Per cercare anche parafrasi prova `--semantic-context` al posto di `--adaptive-c
 
 ## Avvio sul Mac già configurato
 
-**Apri [Avvia Orion.command](Avvia%20Orion.command).** Scegli il modello, poi la chat nel Terminale, OpenCode su una cartella o il server per altre app. Nella chat il testo scorre mentre viene generato e la conversazione resta in memoria. Gli altri avvii qui sotto servono per prove tecniche. [Guida breve: quale modello scegliere, tempi e limiti](docs/guida.md).
+**Apri [Avvia Orion.command](Avvia%20Orion.command).** Scegli il modello, poi la chat nel Terminale, OpenCode o [Hermes Agent](docs/server.md#hermes-agent) su una cartella, oppure il server per altre app. Nella chat il testo scorre mentre viene generato e la conversazione resta in memoria. I comandi qui sotto servono per prove tecniche. [Guida breve: quale modello scegliere, tempi e limiti](docs/guida.md).
 
-Per Qwen4 apri [Avvia Qwen4.command](Avvia%20Qwen4.command). Puoi completare un testo o eseguire il test sintetico da 65.536 token con il GGUF Q4_K_M già presente nella cache di Hugging Face. Scegli un budget del processo di 8, 12 o 16 GiB per usare la cache adattiva degli esperti e il calcolo Metal sui pesi compressi. Il valore 0 ripristina la baseline.
+Per completare un testo con Qwen4 o eseguire il test sintetico da 65.536 token usa `ssd_kv.qwen4_run` ([comandi](docs/qwen4.md#esecuzione)) con il GGUF Q4_K_M già presente nella cache di Hugging Face. Scegli un budget del processo di 8, 12 o 16 GiB per usare la cache adattiva degli esperti e il calcolo Metal sui pesi compressi. Il valore 0 ripristina la baseline.
 
-Apri [Avvia veloce.command](Avvia%20veloce.command) per caricare il modello una volta e visualizzare la risposta durante la generazione. Ogni riga apre una sessione indipendente. Digita `esci` per liberare i pesi. Il valore proposto è `exact`, che consulta tutte le pagine. Inizia con 16 bit. Se le letture su SSD sono il collo di bottiglia, prova 8 bit. La selezione adattiva e la compressione possono cambiare la risposta.
+Con `--stream --interactive` la CLI carica il modello una volta e mostra la risposta durante la generazione ([comando completo](docs/velocita.md)). Ogni riga apre una sessione indipendente. Digita `esci` per liberare i pesi. Il valore proposto è `exact`, che consulta tutte le pagine. Inizia con 16 bit. Se le letture su SSD sono il collo di bottiglia, prova 8 bit. La selezione adattiva e la compressione possono cambiare la risposta.
 
 La CLI standard offre anche `--speculative` (spec-10-8, sperimentale). Propone fino a otto token con il 10% delle pagine su file e verifica le proposte con tutte le pagine. Funziona con `--stream` e `--interactive`. Usalo senza `--fraction` e senza `--adaptive`. Il percorso predefinito resta exact. Nei quasi pareggi gli arrotondamenti possono cambiare il testo e la verifica aggiuntiva può rallentare la risposta. [Istruzioni e verifica su Defiant](docs/selezione.md#decodifica-speculativa-con-verifica-completa).
 
 [Guida alla modalità veloce e misure riproducibili](docs/velocita.md)
 
-Per **Defiant Fable 9B** o **Llama 3.1 8B** apri [Avvia selettivo.command](Avvia%20selettivo.command) dal Finder. Scegli il modello e la percentuale di pagine da rileggere durante la generazione. Il valore predefinito 100 usa la modalità esatta. Con `auto` il motore cambia quota per strato e token. La modalità selettiva è approssimata. La versione di Defiant è una copia MLX 8 bit ricavata dal GGUF locale, solo testo. Il modello originale di Ollama rimane invariato.
+Per **Defiant Fable 9B** o **Llama 3.1 8B** puoi scegliere la percentuale di pagine da rileggere durante la generazione con `--fraction`. Il valore predefinito 1 usa la modalità esatta. Con `--adaptive` il motore cambia quota per strato e token. La modalità selettiva è approssimata. La versione di Defiant è una copia MLX 8 bit ricavata dal GGUF locale, solo testo. Il modello originale di Ollama rimane invariato.
 
 [Guida alla selezione e alla conversione](docs/selezione.md) · [Benchmark 8B e 9B](results/SELEZIONE.md) · [Contesti da 8.448 e 16.640 token](results/LONG_CONTEXT.md)
 
-Per il test leggero con SmolLM2 apri **Avvia.command** dal Finder. Premi Invio per eseguire la prova incorporata, oppure scrivi una domanda su una riga. Digita `esci` per terminare. Ogni domanda apre una sessione indipendente. Il piccolo modello dimostrativo risponde meglio in inglese. Il primo caricamento può richiedere qualche secondo.
-
-In Terminale, dalla cartella del progetto, puoi anche usare un prompt su più righe.
+Per il test leggero con SmolLM2 usa il Terminale, dalla cartella del progetto. Il piccolo modello dimostrativo risponde meglio in inglese. Il primo caricamento può richiedere qualche secondo.
 
 ```sh
 printf '%s' 'What is the capital of France?' | .venv/bin/python -m ssd_kv --prefetch --tokens 16
 .venv/bin/python -m ssd_kv --help
 ```
 
-La risposta va su stdout, i contatori JSON su stderr. Per un prompt corto è normale avere zero letture. La prova automatica forza lo spostamento di pagine. `decode_read_bytes` conta i byte richiesti al file dopo il primo logit, incluse le eventuali letture per decidere di terminare.
+La risposta va su stdout, i contatori JSON su stderr. Per un prompt corto è normale avere zero letture. `decode_read_bytes` conta i byte richiesti al file dopo il primo logit, incluse le eventuali letture per decidere di terminare.
 
 ## Prima prova con SmolLM2 del 16 dicembre 2026
 

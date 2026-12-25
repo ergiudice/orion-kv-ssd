@@ -1,24 +1,102 @@
 """Read selected expert matrices and embedding rows without loading a GGUF."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import mmap
 import os
 from pathlib import Path
+import struct
 
 import gguf
 import mlx.core as mx
 import numpy as np
 
 
+SCALARS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
+STRING, ARRAY = 8, 9
+
+
+def read_header(path, wanted):
+    """The metadata whose keys satisfy `wanted`, and every tensor as (shape,
+    type, offset, bytes), like gguf.GGUFReader. That one builds a NumPy view of
+    each word of the tokenizer: about ten seconds a file, against a tenth."""
+    with open(path, "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        at = 0
+
+        def take(form, count=1):
+            nonlocal at
+            values = struct.unpack_from(f"<{count}{form}", data, at)
+            at += struct.calcsize(f"<{count}{form}")
+            return values
+
+        def text():
+            nonlocal at
+            size, = take("Q")
+            at += size
+            return data[at-size:at]
+
+        def value(kind, keep):
+            nonlocal at
+            if kind == STRING:
+                raw = text()
+                return raw.decode("utf-8") if keep else None
+            if kind != ARRAY:
+                return take(SCALARS[kind])[0]
+            (kind,), (count,) = take("I"), take("Q")
+            if kind in SCALARS:
+                if keep:
+                    return list(take(SCALARS[kind], count))
+                at += count * struct.calcsize("<" + SCALARS[kind])
+            elif keep:
+                return [value(kind, True) for _ in range(count)]
+            elif kind == STRING:
+                unpack, here = struct.Struct("<Q").unpack_from, at
+                for _ in range(count):
+                    here += 8 + unpack(data, here)[0]
+                at = here
+            else:
+                for _ in range(count):
+                    value(kind, False)
+            return None
+        if data[:4] != b"GGUF":
+            raise ValueError("Non è un file GGUF")
+        at = 4
+        version, = take("I")
+        if version not in (2, 3):
+            raise ValueError(f"Versione GGUF non supportata: {version}")
+        tensors, fields = take("Q", 2)
+        meta, align = {}, 32
+        for _ in range(fields):
+            key = text().decode("utf-8")
+            kind, = take("I")
+            keep = wanted(key)
+            found = value(kind, keep or key == "general.alignment")
+            if key == "general.alignment":
+                align = found
+            if keep:
+                meta[key] = found
+        table = []
+        for _ in range(tensors):
+            name = text().decode("utf-8")
+            shape = take("Q", take("I")[0])[::-1]
+            (kind,), (offset,) = take("I"), take("Q")
+            table.append((name, shape, gguf.GGMLQuantizationType(kind), offset))
+        start, out, size = -(-at // align) * align, {}, len(data)
+        for name, shape, kind, offset in table:
+            block, width = gguf.GGML_QUANT_SIZES[kind]
+            length = int(np.prod(shape, dtype=np.int64)) // block * width
+            if start + offset + length > size:
+                raise ValueError(f"GGUF troncato in {name}")
+            out[name] = shape, kind, start + offset, length
+        return meta, out
+
+
 class Weights:
     """GGUF metadata is mapped read-only. Model data travels through pread."""
 
     def __init__(self, path):
-        reader = gguf.GGUFReader(str(path), mode="r")
-        self.meta = {k: v.contents() for k, v in reader.fields.items()
-                     if k.startswith("qwen4exp.") or k in ("general.architecture", "general.file_type")}
-        self.tensors = {t.name.removesuffix(".weight"):
-                        (tuple(map(int, t.shape[::-1])), t.tensor_type, int(t.data_offset),
-                         int(t.n_bytes)) for t in reader.tensors}
+        self.meta, tensors = read_header(path, lambda k: k.startswith("qwen4exp.") or
+                                         k in ("general.architecture", "general.file_type"))
+        self.tensors = {k.removesuffix(".weight"): v for k, v in tensors.items()}
         self.file = Path(path).open("rb", buffering=0)
         self.readers = ThreadPoolExecutor(max_workers=4)
         self.scatter = ThreadPoolExecutor(max_workers=16)

@@ -521,3 +521,46 @@ def test_memory_links_two_chats_and_never_breaks_a_request(tmp_path):
         assert e.recollect(broken) == broken and e.recalled == 0
     finally:
         e.close()
+
+
+def test_an_agent_that_repeats_itself_is_told_and_reasons(server):
+    _, engine = server
+    def step(i, command, result):
+        return [dict(role="assistant", content="", tool_calls=[dict(id=f"c{i}", type="function", function=dict(
+                    name="shell", arguments=json.dumps(dict(command=command))))]),
+                dict(role="tool", tool_call_id=f"c{i}", content=result)]
+    ask = [dict(role="user", content="fix it")]
+    loop = ask + [m for i in range(3) for m in step(i, f"run /tmp/dbg{i}.py", f"1 failed in {i}.5s")]
+    request = lambda messages: engine._request(dict(model=engine.name + "-nothink", messages=messages))
+    two, _, off = request(loop[:-2])
+    assert two == normalize(loop[:-2]) and off == dict(enable_thinking=False)
+    three, _, on = request(loop)
+    assert three[:-1] == normalize(loop[:-1]) and "3 times in a row" in three[-1]["content"] and on == {}
+    # Once out of it the history reads the same, and reasoning is off again.
+    after, _, off = request(loop + step(3, "cat a.py", "x = 1"))
+    assert after[:len(three)] == three and off == dict(enable_thinking=False)
+    # A script that grows by a line each time, with its output.
+    lines = lambda n, text: "\n".join(f"{text} {c}" for c in "abcdefghijklmnopqrstuvw"[:n])
+    grows = ask + [m for i in range(3) for m in step(i, lines(20 + i, "print"), lines(20 + i, "value"))]
+    assert request(grows)[2] == {}
+    # A check that fails the same way after every change, and one that passes.
+    path = lambda i: f"at /tmp/pytest-{i}/x <Conversation object at 0x{i}f>"
+    tries = lambda result: ask + [m for i in range(3) for m in step(f"e{i}", f"edit {'abc'[i] * 9}", "done") + step(
+        f"t{i}", "pytest", f"{result} in 2.{i}s {path(i)}")]
+    told, _, on = request(tries("3 failed"))
+    assert "failed 3 times" in told[-1]["content"] and on == {} and told[:-1] == normalize(tries("3 failed"))[:-1]
+    assert request(tries("0 failed, 9 passed"))[0] == normalize(tries("0 failed, 9 passed"))
+    # The same three pieces read in turn, and a client that counts by itself.
+    turns = ask + [m for i in range(3) for f in "abc" for m in step(f"{f}{i}", f"cat {f * 9}", f"text of {f * 5}")]
+    assert "3 times now" in request(turns)[0][-1]["content"] and request(turns[:-6])[0] == normalize(turns[:-6])
+    counted = ask + [m for i in range(3) for m in step(i, "cat a", f"[hermes note: identical]\n\n[Tool loop steer: count={i}]")]
+    assert "3 times in a row" in request(counted)[0][-1]["content"]
+    # Reading again after each change is no loop.
+    again = ask + [m for i in range(4) for m in step(f"e{i}", f"edit {'abcd'[i] * 9}", "done") + step(f"r{i}", "cat a", "text")]
+    assert request(again)[0] == normalize(again)
+    # Another outcome, the next part of a file, or a new request is no loop.
+    for other in (ask + [m for i in range(4) for m in step(i, "pytest", f"{i} failed")],
+                  ask + [m for i in range(4) for m in step(i, f"sed -n {i}00p a.csv", " ".join(
+                      f"row {i}{k}" for k in range(50)))],
+                  [m for i in range(4) for m in ask + step(i, "pytest", "ok")]):
+        assert request(other)[0] == normalize(other)

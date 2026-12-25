@@ -241,3 +241,30 @@ def test_rows_computed_together_keep_the_bits_of_single_steps(monkeypatch, kinds
             assert mx.all(mx.isfinite(alone)).item() and mx.array_equal(alone, y).item()
     finally:
         bank.close()
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="Metal")
+def test_tokens_sharing_a_dispatch_keep_the_bits_of_single_tokens():
+    """MLX rounds a batch of rows differently from one row: `each` must not.
+    A new MLX that chose another kernel would fail here first."""
+    from ssd_kv import qwen4
+    rng = np.random.default_rng(3)
+    def weight(*shape, kind='f2'):
+        return mx.array(rng.normal(scale=.05, size=shape).astype(kind))
+    w = {'hc_ffn_norm': weight(8192, kind='f4'), 'hc_ffn_down_inject': weight(260, 8192),
+         'hc_ffn_up': weight(8192, 256), 'ffn_gate_shexp': weight(512, 2048),
+         'ffn_up_shexp': weight(512, 2048), 'ffn_down_shexp': weight(2048, 512),
+         'ffn_gate_inp_shexp': weight(2048), 'ffn_gate_inp': weight(256, 2048, kind='f4')}
+    w = w.__getitem__
+    def same(single, together):
+        for alone, batch in zip(zip(*single), together):
+            np.testing.assert_array_equal(np.concatenate([np.asarray(a) for a in alone]), np.asarray(batch))
+    for n in (2, 3, 5, 8, 16):
+        x = weight(n, 4, 2048)*40
+        rows = [x[r:r+1] for r in range(n)]
+        same([qwen4.mix(r, w, 'hc_ffn') for r in rows], qwen4.mix_rows(x, w, 'hc_ffn'))
+        h = x[:, 0]
+        rows = [mx.contiguous(h[r:r+1]) for r in range(n)]
+        same([[a.reshape(1, -1) for a in qwen4.shared_expert(r, w)] for r in rows],
+             [a.reshape(n, -1) for a in qwen4.shared_rows(h, w)])
+        same([qwen4.route(r, w) for r in rows], qwen4.route(h, w, wait=False))

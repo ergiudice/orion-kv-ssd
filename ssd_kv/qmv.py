@@ -139,7 +139,11 @@ def qmm(x, packed, kind, height, width):
     """Rows of x (count, width) against one packed matrix; row n is bit-identical to qmv(x[n])."""
     size = {'Q4_K': 144, 'Q6_K': 210}[kind]
     count = x.shape[0]
-    if (x.ndim != 2 or x.shape[1] != width or not 1 <= count <= 32 or width % 256 or
+    if x.ndim == 2 and count > 16:
+        # Past 16 sums a GPU thread runs out of registers: 32 rows at once cost
+        # half as much again as twice 16 (results/glimmer-24dec/kernel2.py).
+        return mx.concatenate([qmm(x[r:r+16], packed, kind, height, width) for r in range(0, count, 16)])
+    if (x.ndim != 2 or x.shape[1] != width or not count or width % 256 or
             x.dtype != mx.float16 or packed.dtype != mx.uint8 or
             packed.size != height*(width//256)*size):
         raise ValueError("Dimensioni non valide per il prodotto GGUF")

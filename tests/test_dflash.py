@@ -22,7 +22,7 @@ def _blocks(kind, rows, cols, rng):
 
 
 @pytest.mark.parametrize("kind", ["Q4_K", "Q6_K"])
-@pytest.mark.parametrize("count", [1, 3, 16, 32])
+@pytest.mark.parametrize("count", [1, 3, 16, 32, 37])
 def test_many_vectors_match_one_vector_kernel_bit_for_bit(kind, count):
     rng = np.random.default_rng(count)
     rows, cols = 64, 512
@@ -41,7 +41,7 @@ def test_q4_0_conversion_matches_gguf_dequantization():
     rows, cols = 8, 128
     raw = rng.integers(0, 256, (rows, cols // 32, 18), dtype=np.uint8)
     raw[:, :, :2] = rng.uniform(-0.05, 0.05, (rows, cols // 32, 1)).astype(np.float16).view(np.uint8)
-    w, s, b = q4_0_to_mlx(raw.tobytes(), rows, cols)
+    w, s, b = q4_0_to_mlx(mx.array(raw.reshape(-1)), rows, cols)
     mine = mx.dequantize(w, s, b, group_size=32, bits=4)
     ref = gguf.dequantize(raw.reshape(rows, -1), gguf.GGMLQuantizationType.Q4_0)
     assert np.array_equal(np.array(mine, np.float32), ref.astype(np.float16).astype(np.float32))
@@ -55,3 +55,135 @@ def test_copied_text_and_draft_share_one_tree():
     full, ups = merge(7, list(range(100, 131)), [7, 1, 2], [-1, 0, 1])
     assert len(full) == 32 and full[1:] == list(range(100, 131)) and ups == list(range(-1, 31))
     assert merge(7, [], [7], [-1]) == ([7], [-1])
+
+
+def test_tree_grows_from_the_most_likely_continuation():
+    from ssd_kv.dflash import grow
+    cand = np.array([[10, 11], [20, 21]])
+    # position 0: 10 likely; position 1: after 10 comes 21, after 11 comes 20
+    scores = np.array([[[4., 0.], [4., 0.]], [[0., 6.], [6., 0.]]])
+    tokens, parents = grow(7, cand, scores, 3)
+    assert tokens == [7, 10, 21] and parents == [-1, 0, 1]
+    tokens, parents = grow(7, cand, scores, 64)
+    assert len(tokens) == 7 and all(up < row for row, up in enumerate(parents))   # the whole lattice, once
+    assert len(set(zip(tokens, parents))) == 7
+
+
+def _glimmer(monkeypatch, layers=12, resident=8, free=100):
+    """The memory rules alone: layers of 1 GiB, no weights."""
+    from types import SimpleNamespace
+    from ssd_kv import glimmer
+    m = glimmer.Glimmer.__new__(glimmer.Glimmer)
+    m.stream, m.cached, m.kept = None, None, frozenset()
+    m.layers, m.ceiling, m.calm, m.patience = layers, layers, 0, 2
+    m.lent, m.early, m.output = 0, None, mx.zeros(1)
+    m.PARTS = ("attn_q",)
+    m.weights = SimpleNamespace(tensors={f"blk.{i}.attn_q": ((1,), None, 0, glimmer.GIB) for i in range(layers)})
+    m._resident = set(range(resident))
+    m.packed = {f"blk.{i}.attn_q": (SimpleNamespace(nbytes=glimmer.GIB),) for i in m._resident}
+    m.packed_bytes = m.budget = resident * glimmer.GIB
+    state = SimpleNamespace(level=1, free=free)
+    monkeypatch.setattr(glimmer, "pressure_level", lambda: state.level)
+    monkeypatch.setattr(glimmer.psutil, "virtual_memory", lambda: SimpleNamespace(
+        available=state.free * glimmer.GIB, total=24 * glimmer.GIB))
+    return m, state
+
+
+def test_resident_layers_go_a_few_at_a_time_and_come_back_below_the_limit(monkeypatch):
+    m, state = _glimmer(monkeypatch)
+    m._shrink()
+    state.level = 2
+    m._shrink()
+    assert len(m._resident) == 6 and m.ceiling == 5 and m.patience == 4
+    assert set(m.packed) == {f"blk.{i}.attn_q" for i in m._resident}
+    m._shrink()
+    assert len(m._resident) == 4 and m.ceiling == 5      # the same alarm: the limit stays
+    state.level = 1
+    for _ in range(3):
+        m._shrink()
+    assert len(m._resident) == 4                         # not yet
+    m._shrink(), m._shrink()
+    assert len(m._resident) == 5                         # up to the limit, not to the free memory
+    state.level = 4
+    m._shrink()
+    assert len(m._resident) == 1
+
+
+def test_no_layer_comes_back_without_free_memory(monkeypatch):
+    m, state = _glimmer(monkeypatch, free=8)
+    for _ in range(5):
+        m._shrink()
+    assert len(m._resident) == 8
+    m.lent = 4 * 2**30      # layers in the file cache become resident ones
+    for _ in range(5):
+        m._shrink()
+    assert len(m._resident) > 8
+
+
+def test_layers_left_to_the_file_cache_follow_what_macos_holds(monkeypatch):
+    m, state = _glimmer(monkeypatch, resident=2, free=6)
+    m.cached, order, held = object(), list(range(2, 12)), {}
+    m._held = lambda i: held.get(i, 0.0)
+    m.packed = {}
+    assert len(m._keep(order)) == 1                      # 6 free - 2.5 - 2 still to load
+    m.packed = {"blk.0.attn_q": 0, "blk.1.attn_q": 0}
+    held.update({3: 1.0, 7: 1.0, 9: 1.0})
+    m.kept = m._keep(order)
+    assert len(m.kept) == 4 and {3, 7, 9} < m.kept        # those there, and one more
+    held.update({3: 0.2, 7: 0.9, 9: 0.9})
+    assert len(m._keep(order)) == 3                      # they push each other out: fewer
+    m.cached = None
+    assert m._keep(order) == frozenset()
+
+
+def test_reading_errors_reach_the_pass(monkeypatch):
+    m, state = _glimmer(monkeypatch, layers=3, resident=0, free=0)
+    m._plan = lambda: set()
+
+    def broken(i, spare=None):
+        raise OSError("disco")
+    m._entries = broken
+    with pytest.raises(OSError, match="disco"):
+        list(m._layers())
+    assert m.stream is None
+
+
+def test_header_matches_the_official_reader(tmp_path):
+    from ssd_kv.gguf_weights import read_header
+    path = tmp_path / "x.gguf"
+    w = gguf.GGUFWriter(str(path), "prova")
+    w.add_uint32("prova.numero", 7), w.add_float32("prova.reale", 0.5), w.add_bool("prova.si", True)
+    w.add_array("prova.lista", [3, 1, 2]), w.add_array("tokenizer.ggml.tokens", ["a", "è", ""] * 9)
+    w.add_string("prova.testo", "città")
+    w.add_tensor("a.weight", np.ones((3, 5), np.float32)), w.add_tensor("b", np.ones(7, np.float16))
+    w.write_header_to_file(), w.write_kv_data_to_file(), w.write_tensors_to_file(), w.close()
+    reader = gguf.GGUFReader(str(path))
+    for wanted in (lambda k: True, lambda k: k.startswith("prova.")):
+        meta, tensors = read_header(path, wanted)
+        assert meta == {k: f.contents() for k, f in reader.fields.items()
+                        if wanted(k) and not k.startswith("GGUF.")}
+        assert tensors == {t.name: (tuple(map(int, t.shape[::-1])), t.tensor_type, int(t.data_offset),
+                                    int(t.n_bytes)) for t in reader.tensors}
+    path.write_bytes(path.read_bytes()[:-40])
+    with pytest.raises(ValueError, match="troncato"):
+        read_header(path, lambda k: False)
+
+
+@pytest.mark.parametrize("early", [False, True])
+def test_the_reader_brings_resident_layers_once_and_streamed_ones_at_every_pass(monkeypatch, early):
+    m, state = _glimmer(monkeypatch, layers=6, resident=0, free=0)
+    m._plan, m._wire, m.head, read = lambda: {0, 2, 3}, lambda: None, None, []
+
+    def entries(i, spare=None):
+        read.append(i)
+        return {"attn_q": (mx.array([i]),)}
+    m._entries = entries
+    if early:
+        m.preload()
+        m.early[0].join()
+        assert read == [0, 2, 3]
+    for _ in range(2):
+        assert [int(e["attn_q"][0]) for e in m._layers()] == list(range(6))
+    m._stop_stream()
+    assert set(m.packed) == {f"blk.{i}.attn_q" for i in (0, 2, 3)}
+    assert all(read.count(i) == 1 for i in (0, 2, 3)) and all(read.count(i) >= 2 for i in (1, 4, 5))

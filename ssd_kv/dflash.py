@@ -18,32 +18,39 @@ weights once and gives for every row the logits a one-token decode step
 would give, bit for bit. The output is the target's greedy text exactly:
 the draft only decides how many tokens one pass of weight reads yields.
 """
+import heapq
+import os
 import time
 
 import gguf
 import mlx.core as mx
 import numpy as np
 
-from .gguf_weights import Weights
+from .gguf_weights import Weights, read_header
+from .glimmer import ROWS
 
 
 def q4_0_to_mlx(raw, rows, cols):
     """GGUF Q4_0 (blocks of 32: fp16 d, 16 bytes of nibbles, x = d*(q-8)) as
-    an MLX affine 4-bit matrix with group 32: scale d, bias -8d."""
-    blocks = np.frombuffer(raw, np.uint8).reshape(rows, cols // 32, 18)
-    d = blocks[:, :, :2].copy().view(np.float16)[:, :, 0]
+    an MLX affine 4-bit matrix with group 32: scale d, bias -8d. `raw` is an
+    MLX uint8 array, and so is every step: NumPy would leave as much memory
+    again charged to the process, which macOS never gets back."""
+    blocks = raw.reshape(rows, cols // 32, 18)
+    d = mx.contiguous(blocks[:, :, :2]).view(mx.float16)[:, :, 0]
     qs = blocks[:, :, 2:]
-    q = np.concatenate([qs & 15, qs >> 4], axis=2).reshape(rows, cols // 8, 8).astype(np.uint32)
-    packed = (q << (4 * np.arange(8, dtype=np.uint32))).sum(axis=2, dtype=np.uint32)
-    return mx.array(packed), mx.array(d), mx.array((-8 * d.astype(np.float32)).astype(np.float16))
+    q = mx.concatenate([qs & 15, qs >> 4], axis=2)
+    q = mx.contiguous(q[:, :, ::2] | (q[:, :, 1::2] << 4)).view(mx.uint32).reshape(rows, cols // 8)
+    out = q, d, (-8 * d.astype(mx.float32)).astype(mx.float16)
+    mx.eval(out)
+    return out
 
 
 class Draft:
     causal = False   # whether a block position sees only those before it
 
     def __init__(self, path, target):
-        reader = gguf.GGUFReader(str(path), mode="r")
-        meta = {k: v.contents() for k, v in reader.fields.items()}
+        meta, _ = read_header(path, lambda k: k.startswith("dflash.") or
+                              k in ("general.architecture", "tokenizer.ggml.mask_token_id"))
         if meta.get("general.architecture") != "dflash":
             raise ValueError("Serve un GGUF dflash")
         g = lambda k: meta["dflash." + k]
@@ -63,7 +70,6 @@ class Draft:
         self.mask_token = int(meta["tokenizer.ggml.mask_token_id"])
         if self.dim != target.dim or bool(g("attention.causal")):
             raise ValueError("Bozza DFlash non compatibile con il modello")
-        del reader
         # llama.cpp ropes the DFlash backbone with the NeoX (half split) layout.
         self.traditional = False
         self.target = target
@@ -75,9 +81,11 @@ class Draft:
             for name, (shape, kind, offset, length) in w.tensors.items():
                 while len(shape) > 1 and shape[0] == 1:
                     shape = shape[1:]
-                raw = w._read(name, offset, length, "draft")
+                raw = mx.array(np.empty(length, np.uint8))
+                if os.preadv(w.file.fileno(), [memoryview(np.asarray(raw))], offset) != length:
+                    raise OSError(f"GGUF troncato in {name}")
                 if kind == gguf.GGMLQuantizationType.F32:
-                    self.vec[name] = mx.array(np.frombuffer(raw, np.float32).reshape(shape))
+                    self.vec[name] = raw.view(mx.float32).reshape(shape)
                 elif name.startswith("selector_p") or name.startswith("selector_s"):
                     # rows are gathered by token id: plain FP16 tables (2 x 103 MB)
                     rows = np.frombuffer(raw, np.uint8).reshape(shape[0], -1)
@@ -89,6 +97,8 @@ class Draft:
         finally:
             w.close()
         mx.eval(list(self.vec.values()), [t for v in self.q.values() for t in v])
+        del raw
+        mx.clear_cache()
         # the draft lives in RAM: take it out of the target's resident weights
         self.nbytes = sum(v.nbytes for v in self.vec.values()) + sum(t.nbytes for v in self.q.values() for t in v)
         target.budget = max(0, target.budget - self.nbytes)
@@ -207,37 +217,39 @@ class Draft:
         mx.eval(cand, scores)
         return np.array(cand), np.array(scores)
 
-    def propose(self, anchor, start, n=None, branches=((0, 3), (1, 2))):
-        """A small tree after `anchor` (at `start`): the greedy walk of the
-        selector lattice, plus for each (position, length) in `branches` the
-        second best candidate at that position followed by its own walk.
-        Returns tokens and parents for Glimmer.verify, row 0 being `anchor`."""
+    def propose(self, anchor, start, n=None, rows=None):
+        """The `rows` most probable continuations of `anchor` (at `start`) as
+        one tree: tokens and parents for Glimmer.verify, row 0 the anchor. By
+        default as many as one kernel call takes at its best speed: 16 while
+        weights come from the SSD, 8, which cost as much as one, when they are
+        all in RAM. More rows add time faster than tokens
+        (results/glimmer-24dec/regola.py)."""
         n = self.block - 1 if n is None else min(n, self.block - 1)
         if n < 1:
             return [anchor], [-1]
         cand, scores = self._lattice(anchor, start, n)
-        # near the end of the text fewer rows are left: drop branches the main walk cannot reach
-        branches = [(at, size) for at, size in branches if size > 0 and at + size <= n]
-        while branches and n - sum(size for _, size in branches) < max(max(at for at, _ in branches), 1):
-            branches.pop()
-        main = n - sum(size for _, size in branches)
-        tokens, parents = [anchor], [-1]
-        rows, picks = [0], []           # row and candidate index at each main position
-        for p in range(main):
-            j = int(np.argmax(scores[p, picks[-1] if picks else 0]))
-            picks.append(j)
-            tokens.append(int(cand[p, j])), parents.append(rows[-1])
-            rows.append(len(tokens) - 1)
-        for at, size in branches:
-            up = picks[at - 1] if at else 0
-            j = int(np.argsort(-scores[at, up])[1])
-            row = rows[at]
-            for p in range(at, at + size):
-                if p > at:
-                    j = int(np.argmax(scores[p, j]))
-                tokens.append(int(cand[p, j])), parents.append(row)
-                row = len(tokens) - 1
-        return tokens, parents
+        return grow(anchor, cand, scores, rows or (16 if self.target.streaming else 8))
+
+
+def grow(anchor, cand, scores, rows, temperature=1.5):
+    """Best-first tree over the lattice (Draft._lattice): always the leaf with
+    the highest probability next. The selector is overconfident, hence the
+    temperature (results/glimmer-24dec/alberi.py)."""
+    logp = scores.astype(np.float64) / temperature
+    logp -= logp.max(axis=2, keepdims=True)
+    logp -= np.log(np.exp(logp).sum(axis=2, keepdims=True))
+    tokens, parents, heap = [anchor], [-1], []
+
+    def reach(row, at, pick, sofar):
+        if at < len(cand):
+            for j, p in enumerate(logp[at, pick].tolist()):
+                heapq.heappush(heap, (-(sofar + p), at, row, j))
+    reach(0, 0, 0, 0.0)
+    while heap and len(tokens) < rows:
+        cost, at, row, j = heapq.heappop(heap)
+        tokens.append(int(cand[at, j])), parents.append(row)
+        reach(len(tokens) - 1, at + 1, j, -cost)
+    return tokens, parents
 
 
 def merge(anchor, copied, tokens, parents, rows=32):
@@ -264,8 +276,7 @@ def merge(anchor, copied, tokens, parents, rows=32):
     return out, ups
 
 
-def iter_tokens(target, draft, logits, limit, stops=(), branches=((0, 3), (1, 2)), fed=None,
-                text=()):
+def iter_tokens(target, draft, logits, limit, stops=(), rows=None, fed=None, text=()):
     """Greedy tokens after the state `logits` come from, drafted in blocks and
     verified: identical to target.forward one token at a time. Stops before a
     token of `stops`. `fed` collects the tokens the model holds, which can be
@@ -284,13 +295,13 @@ def iter_tokens(target, draft, logits, limit, stops=(), branches=((0, 3), (1, 2)
         t0 = time.perf_counter()
         at, size = repeats.find(fed, token)
         # A long repeat fills the pass by itself; a short one is a hint.
-        copied = [] if at is None else repeats.text[at:at + min(31 if size >= 8 else 5, left)]
+        copied = [] if at is None else repeats.text[at:at + min(ROWS-1 if size >= 32 else 31 if size >= 8 else 5, left)]
         if len(copied) >= 15:
-            tokens, parents = merge(token, copied, [], [])
+            tokens, parents = merge(token, copied, [], [], ROWS)
         else:
-            tokens, parents = draft.propose(token, start, left, branches)
+            tokens, parents = draft.propose(token, start, left, rows)
             if copied:
-                tokens, parents = merge(token, copied, tokens, parents)
+                tokens, parents = merge(token, copied, tokens, parents, 32)
         st["copied"] = st.get("copied", 0) + len(copied)
         t1 = time.perf_counter()
         logits = target.verify(tokens, parents)
@@ -324,7 +335,7 @@ def iter_tokens(target, draft, logits, limit, stops=(), branches=((0, 3), (1, 2)
         token = new[-1]
 
 
-def generate(target, draft, prompt, max_tokens, stops=(), on_token=None, branches=((0, 3), (1, 2))):
+def generate(target, draft, prompt, max_tokens, stops=(), on_token=None, rows=None):
     """The answer to `prompt` from an empty state, stop token included."""
     target.reset()
     draft.reset()
@@ -337,7 +348,7 @@ def generate(target, draft, prompt, max_tokens, stops=(), on_token=None, branche
         def __contains__(self, t):   # remember the stop token that ended the text
             last[0] = t if tuple.__contains__(self, t) else None
             return last[0] is not None
-    for t in iter_tokens(target, draft, logits, max_tokens, Stops(stops), branches, text=prompt):
+    for t in iter_tokens(target, draft, logits, max_tokens, Stops(stops), rows, text=prompt):
         out.append(t)
         if on_token:
             on_token(t)

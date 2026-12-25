@@ -6,7 +6,7 @@ Orion espone un modello locale con le stesse API di OpenAI. OpenCode, Unsloth St
 .venv/bin/python -m ssd_kv.server --model defiant
 ```
 
-Dal Finder apri `Avvia Orion.command`: scegli il modello, poi la chat nel Terminale, OpenCode su una cartella o il server per altre app. L'avvio cerca una porta libera a partire dalla 8080 e chiude il server all'uscita.
+Dal Finder apri `Avvia Orion.command`: scegli il modello, poi la chat nel Terminale, OpenCode o Hermes Agent su una cartella, oppure il server per altre app. Se c'è l'app desktop di Hermes, apre anche quella. L'avvio cerca una porta libera a partire dalla 8080 e chiude il server all'uscita.
 
 Indirizzo predefinito: `http://127.0.0.1:8080/v1` (`--port` per cambiarlo). Modelli: `defiant`, `qwen3moe`, `llama8`, `smol` e `qwen4`.
 
@@ -36,6 +36,17 @@ Gli agenti rimandano tutta la conversazione a ogni richiesta. Il server tiene ap
 Il server lavora su una richiesta alla volta, in ordine d'arrivo, con un'eccezione (`Turns` in `ssd_kv/server.py`): una richiesta breve senza strumenti, come il titolo di OpenCode, lascia passare l'agente. Parte 3 secondi dopo una risposta finale, oppure se l'agente tace per 60 secondi dopo una chiamata di strumento, e comunque entro 240 secondi. I riassunti della conversazione sono lunghi e non aspettano. Se il client si chiude mentre attende, il posto si libera.
 
 I template riscrivono l'apertura della risposta, per esempio `<think>`, quando la risposta diventa storia. Per questo il server salva un punto di ripresa anche alla fine dei messaggi, prima dell'apertura. Un altro punto sta alla fine dei turni conclusi, così il server può leggerli in anticipo. `usage.prompt_tokens_details.cached_tokens` riporta i token riusati.
+
+## Quando un agente gira a vuoto
+
+Con temperatura 0 un modello che riceve lo stesso risultato può riscrivere la stessa azione all'infinito. In una sessione di OpenCode, Qwen4 senza ragionamento ha eseguito 26 volte lo stesso script di prova, cambiando solo il numero nel nome del file, finché non è scaduto il tempo.
+
+Nella ripetizione della prova ogni script era il precedente con una riga in più. Dalla terza azione di fila quasi uguale con un esito quasi uguale (almeno l'80% delle parole in comune in entrambi), senza messaggi dell'utente in mezzo, Orion aggiunge una riga in fondo al risultato (`mark_loops` in `ssd_kv/server.py`) e accende il ragionamento per quel passo, anche con `-nothink`. Per il confronto ignora le cifre nel comando e le durate nel risultato. Nelle sessioni registrate le altre azioni consecutive arrivano al massimo al 64%. Nel caso registrato la sola riga non bastava. Con il ragionamento il modello ha individuato la causa giusta. 
+Con Hermes il ciclo era un altro: quattro modifiche diverse allo stesso file, e lo stesso test fallito ogni volta nello stesso identico modo. Per questo Orion interviene anche alla terza volta che lo stesso comando fallisce con lo stesso esito, qualunque cosa ci sia in mezzo, e suggerisce di annullare le modifiche e seguire il caso riga per riga. Durate, indirizzi di memoria e percorsi non contano. Un comando riuscito, rilanciato dopo una modifica, non fa scattare nulla.
+
+Nella ripetizione Qwen4 rileggeva a turno gli stessi tre pezzi di un file, poi uno solo per 81 volte. Orion interviene anche quando, dalla terza volta, le ultime azioni sono tutte già fatte con gli stessi esiti. Le note che Hermes aggiunge da solo, con un contatore che cambia, non contano nel confronto.
+
+Tutto dipende solo dalla cronologia, quindi la conversazione salvata resta riutilizzabile. Le altre richieste non cambiano.
 
 ## Testo già presente
 
@@ -113,6 +124,44 @@ Poi `opencode run -m orion/orion-defiant "..."` oppure scegli il modello nell'in
 
 `small_model` serve per i titoli delle sessioni. Senza, OpenCode li chiede al modello principale con il ragionamento acceso: nella prima prova Defiant ha ragionato per 3.399 token (318 s) su un titolo.
 
+## Hermes Agent
+
+[Hermes Agent](https://hermes-agent.nousresearch.com/docs/integrations/providers) di Nous Research accetta un server compatibile con OpenAI. Chiede almeno 64.000 token di contesto: vanno bene Qwen4 e Defiant, non Muse-Glimmer.
+
+Installazione dallo script ufficiale, senza browser automatico, controllo del computer e servizio in background (3,2 GB in `~/.hermes`):
+
+```sh
+curl -fsSL https://hermesagent.com/install.sh | bash -s -- --skip-browser --skip-computer-use --no-gateway-service --skip-setup
+```
+
+Poi apri `Avvia Orion.command`, scegli Qwen4 o Defiant e la voce «Hermes Agent su una cartella». Per usare `hermes` da un Terminale qualsiasi, con il server di Orion già aperto sulla porta 8080, in `~/.hermes/config.yaml`:
+
+```yaml
+model:
+  provider: custom
+  base_url: http://127.0.0.1:8080/v1
+  default: orion-qwen4-nothink   # oppure orion-qwen4, orion-defiant
+auth:
+  adopt_external_logins: false   # non usa gli accessi di Codex e Claude Code
+```
+
+**App desktop.** Il pacchetto per Mac con Apple Silicon è su [hermesagent.com/desktop](https://hermesagent.com/desktop): apri il DMG e copia `Hermes Agent.app` in Applicazioni (2,4 GB). Usa la stessa configurazione, le stesse conversazioni e la stessa memoria del Terminale, quindi basta il file qui sopra. La voce «Hermes Agent, app desktop» di `Avvia Orion.command` apre il server sulla porta 8080, imposta il modello scelto e apre l'app. Se Hermes è collegato a un altro fornitore, l'avvio non lo cambia. Provata con l'app 1.1.1 e Qwen4: due domande passate dal servizio condiviso con l'app, compresa la lettura di un file sulla Scrivania. La finestra dell'app non è stata usata a mano.
+
+Se apri l'app da sola, il suo servizio parte da macOS e deve chiedere un permesso per le cartelle in Scrivania, Documenti e Download: finché nessuno risponde, la chat resta ferma senza errori. Aprendola da `Avvia Orion.command` il servizio usa i permessi del Terminale e si chiude con quella finestra.
+
+**Con Qwen4 su una copia di questo progetto**, 25 dicembre 2026, una prova per versione (`results/lunga-25dec/hermes*`):
+
+| Compito | Prima e seconda prova | Terza, dopo le correzioni |
+|---|---|---|
+| Trovare un bug nel codice partendo dai test falliti | non risolto in 1.800 e 2.700 s, 41 e 137 richieste | risolto in 2.223 s, la modifica giusta di una riga |
+| Scrivere uno script con i suoi test | non provato | 210 s, 4 test superati, più un'opzione non richiesta |
+
+Tutte le richieste sono arrivate in fondo, fino a 80.000 token. Fra la seconda e la terza prova sono cambiati il riconoscimento dei [giri a vuoto](#quando-un-agente-gira-a-vuoto) e la lettura dei [messaggi brevi](qwen4.md#messaggi-brevi-in-una-chat-aperta). Una sola riuscita non garantisce le successive. La prima risposta di una sessione nuova può richiedere un minuto e mezzo, per leggere le istruzioni di Hermes.
+
+Hermes manda 19 strumenti e circa 48.000 caratteri di istruzioni. Il contesto lo legge da `/v1/models`.
+
+Con macOS 27 e il Mac sotto carico, `hermes` da solo può fermarsi con «Gateway starting: deadline»: launchd rimanda l'avvio del suo processo di servizio. L'avvio di Orion lo fa partire direttamente, anche per l'app desktop. Dal Terminale basta aprire prima `hermes gateway run --quiet --idle-exit --sessions-only` in un'altra finestra.
+
 ## Unsloth Studio
 
 Da Impostazioni → Connections → Add Provider scegli un endpoint compatibile OpenAI, con indirizzo `http://127.0.0.1:8080/v1` e una chiave qualsiasi (vedi la [guida di Unsloth](https://unsloth.ai/docs/integrations/connections)). Questo passaggio non è stato provato nell'app.
@@ -164,7 +213,7 @@ Con un token alla volta i 2.447 token nuovi sarebbero costati circa 8 minuti (0,
 
 Con Qwen4 le tre risposte di OpenCode sono identiche byte per byte ("4 righe, l'ultima è kiwi"), con gli stessi token generati in ogni richiesta; con Defiant anche le due risposte sono identiche byte per byte. I tempi dell'ultima richiesta variano molto fra prove uguali (80–210 s), con 8–10 GB di swap in uso sul Mac. Con i due pezzi la risposta finale ragiona più a lungo che nella prova precedente (508 token contro 143): sono arrotondamenti diversi, con la stessa risposta.
 
-Dopo il primo prompt Qwen4 elabora il testo nuovo come la prima lettura, a blocchi, rileggendo dalla cache la KV già scritta. Ogni passata espande in FP16 quasi tutti gli esperti di ogni strato: circa 35 s fissi a qualunque lunghezza (`results/qwen4-chunk-21dec/sizes.log`). Sotto i 192 token (`CHUNK_MIN`) conviene ancora il passo singolo, che si usa in automatico. La stessa continuazione ripetuta dà gli stessi bit, e due conversazioni alternate danno gli stessi bit delle esecuzioni separate (`check.py`, `siblings.py`). Un unico prefill di tutta la storia usa altri confini e può differire negli ultimi bit, come già per i documenti salvati.
+Dopo il primo prompt Qwen4 elabora il testo nuovo come la prima lettura, a blocchi, rileggendo dalla cache la KV già scritta. Ogni passata espande in FP16 quasi tutti gli esperti di ogni strato: circa 35 s fissi a qualunque lunghezza (`results/qwen4-chunk-21dec/sizes.log`). Sotto i 192 token (`CHUNK_MIN`) si usano in automatico le operazioni del passo singolo, [uno strato alla volta](qwen4.md#messaggi-brevi-in-una-chat-aperta). La stessa continuazione ripetuta dà gli stessi bit, e due conversazioni alternate danno gli stessi bit delle esecuzioni separate (`check.py`, `siblings.py`). Un unico prefill di tutta la storia usa altri confini e può differire negli ultimi bit, come già per i documenti salvati.
 
 ## Prove del 22 dicembre 2026
 

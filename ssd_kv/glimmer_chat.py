@@ -40,6 +40,7 @@ class GlimmerConversation:
         self.target, self.draft, self.shared = models
         self.keep = keep
         self.points = [self._empty()]
+        self.anchor = None      # the point the next request most likely shares
         self.tokens, self.logits = [], None
         self.state = self.points[0]
         self.reused = self.computed = 0
@@ -48,10 +49,33 @@ class GlimmerConversation:
         return dict(ids=(), logits=None, kv=[None] * self.target.layers, position=0,
                     draft=[None] * self.draft.layers, end=0)
 
+    def start(self, state):
+        """Go on from a conversation read back from disk (glimmer_archive)."""
+        self.state = state
+        self.tokens, self.logits = list(state["ids"]), state["logits"]
+        self.points.append(self._slim(state))
+        self.anchor = self.points[-1]
+
     def _capture(self):
         t, d = self.target, self.draft
         return dict(ids=tuple(self.tokens), logits=self.logits, kv=list(t.kv), position=t.position,
                     draft=list(d.kv), end=d.kv_end)
+
+    def _slim(self, state):
+        """A saved point. Where a layer keeps every position, an earlier state is
+        the start of the present one: no second copy, which on a long chat
+        would take from the weights 13 KB a token for every point."""
+        return dict(state, kv=[kv if sliding else None for kv, sliding in zip(state["kv"], self.target.sliding)])
+
+    def _whole(self, state, now):
+        n = state["position"]
+        return [kv if kv is not None or not n else tuple(a[:, :, :n] for a in now[i])
+                for i, kv in enumerate(state["kv"])]
+
+    def arrays(self, point):
+        """The keys and values of a point, the target's layers and the draft's."""
+        now = self.target.kv if self.shared.get("owner") is self else self.state["kv"]
+        return self._whole(point, now) + point["draft"]
 
     def _enter(self):
         """Put this conversation's state in the shared models."""
@@ -63,7 +87,8 @@ class GlimmerConversation:
 
     def _load(self, state):
         t, d = self.target, self.draft
-        t.kv, t.position, t.pending = list(state["kv"]), state["position"], None
+        t.kv, t.position, t.pending = self._whole(state, t.kv), state["position"], None
+        t.after = None
         d.kv, d.kv_end = list(state["draft"]), state["end"]
 
     def match(self, ids):
@@ -74,28 +99,30 @@ class GlimmerConversation:
         return max((len(p["ids"]) for p in self.points if tuple(ids[:len(p["ids"])]) == p["ids"]
                     and (len(p["ids"]) < len(ids) or p["logits"] is not None)), default=-1)
 
-    def _run(self, ids, mark=None):
+    def _run(self, ids, mark=None, tail=()):
         """Read `ids`. With `mark`, also save a point after that many of them:
-        rows of a verify pass equal single steps, so it takes no extra pass."""
+        rows of a verify pass equal single steps, so it takes no extra pass.
+        `tail`: what the next _run will read, computed in the same pass."""
         t, d = self.target, self.draft
         if t.position and len(ids) <= SHORT:
             for s in range(0, len(ids), ROWS):
                 part, start = ids[s:s+ROWS], t.position
-                rows = t.verify(part)
+                rows = t.verify(part) if t.after is None else t.verify_tail()
                 mx.eval(rows)
                 cut = mark - s if mark is not None and 0 < mark - s <= len(part) else None
                 if cut is not None and cut < len(part):
                     kv, pending, held = list(t.kv), t.pending, (list(d.kv), d.kv_end)
                     t.commit(cut)
                     d.inject(t.features[:cut], start)
-                    self.points.append(dict(self._capture(), ids=tuple(self.tokens + ids[:s+cut]),
-                                            logits=rows[cut-1]))
+                    self.points.append(self._slim(dict(self._capture(), ids=tuple(self.tokens + ids[:s+cut]),
+                                                       logits=rows[cut-1])))
+                    self.anchor = self.points[-1]
                     t.kv, t.pending, (d.kv, d.kv_end) = kv, pending, held
                 t.commit(len(part))
                 d.inject(t.features, start)
             y = rows[-1]
         else:
-            y = t.forward(ids)
+            y = t.forward(ids, tail=tail)
             start = t.position - t.features.shape[0]
             if start != d.kv_end:
                 d.reset()     # longer than the draft's window: it needs nothing older
@@ -125,14 +152,21 @@ class GlimmerConversation:
                 self._run(ids[n:], mark and mark - n)
             else:
                 if mark:
-                    self._run(ids[n:mark])
+                    # The opening of the answer, after the mark, in the same pass.
+                    tail = ids[mark:] if len(ids) - mark <= SHORT else ()
+                    if self.target.position and mark - n <= SHORT:
+                        tail = ()
+                    self._run(ids[n:mark], tail=tail)
                     self._save()
+                    self.anchor = self.points[-1]
                 self._run(ids[mark or n:])
             self._save()
+        if mark is None:
+            self.anchor = self.points[-1]
         return self.logits
 
     def _save(self):
-        self.points.append(self._capture())
+        self.points.append(self._slim(self._capture()))
         while len(self.points) > self.keep + 1:
             del self.points[1]
 
@@ -234,7 +268,8 @@ class GlimmerTokenizer:
         return self._tok.apply_chat_template(messages, **kw)
 
 
-def load(context=32768, memory_gib="auto", slots=2):
+def load(context=32768, memory_gib="auto", slots=2, chats=None):
+    """chats: the folder where conversations wait for the next start."""
     from mlx_lm.utils import load_tokenizer
     from .dflash import Draft
     from .glimmer import Glimmer
@@ -247,14 +282,19 @@ def load(context=32768, memory_gib="auto", slots=2):
         if not models:     # on the MLX worker thread
             target = Glimmer(model, memory_gib)
             models.extend((target, Draft(draft, target), {}))
+            target.preload()
         return Slot(tuple(models))
 
     def converse(slot):
         conv = GlimmerConversation(slot.models)
         conv.slot = slot
         return conv
+    archive = None
+    if chats:
+        from .glimmer_archive import GlimmerArchive
+        archive = GlimmerArchive(chats, model)
     return Engine(build, tok, context, "orion-glimmer", stop=STOPS, slots=slots,
-                  converse=converse, stream=GlimmerStream)
+                  converse=converse, stream=GlimmerStream, archive=archive)
 
 
 def main():
@@ -266,6 +306,7 @@ def main():
     p.add_argument("--reasoning", default="low", choices=("low", "medium", "high", "xhigh"))
     a = p.parse_args()
     print("Carico Muse-Glimmer…", file=sys.stderr, flush=True)
+    mx.set_cache_limit(256 << 20)     # the rest of the memory is for the weights
     engine = load(a.context, slots=1)
     history = []
     try:

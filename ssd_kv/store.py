@@ -20,6 +20,7 @@ class PageStore:
         self.shape = (2, heads, tokens, dim)
         self.page_bytes = 4 * heads * tokens * dim
         self.prefix_pages = 0
+        self.awaited = None  # offsets still to write, during expect()
         self.mirror = None
         self.bits = ssd_bits
         self.codec = None
@@ -82,9 +83,27 @@ class PageStore:
         self.file.truncate(end-self.base_bytes)
         self.written = end
 
+    def expect(self, start, stop):
+        """Pages start..stop of every layer are about to come layer by layer
+        instead of page by page. They go where they always would. Close with
+        settled(). Reading one before it is written fails its checksum."""
+        offsets = [self.offset(layer, page) for page in range(start, stop) for layer in range(self.layers)]
+        if self.awaited is not None or offsets != [
+                self.written + n*self.record_bytes for n in range(len(offsets))]:
+            raise ValueError("Pagine non contigue o sovrascrittura")
+        if self.written + len(offsets)*self.record_bytes > self.limit:
+            raise BufferError("Budget SSD esaurito")
+        self.awaited = set(offsets)
+        self.written += len(offsets)*self.record_bytes
+
+    def settled(self):
+        if self.awaited:
+            raise RuntimeError("Pagine KV mancanti")
+        self.awaited = None
+
     def append(self, layer, page, kv):
         offset = self.offset(layer, page)
-        if offset != self.written:
+        if (offset != self.written if self.awaited is None else offset not in self.awaited):
             raise ValueError("Pagine non contigue o sovrascrittura")
         if offset + self.record_bytes > self.limit:
             raise BufferError("Budget SSD esaurito")
@@ -101,7 +120,10 @@ class PageStore:
                 raise OSError("Scrittura incompleta")
             offset += count
             data = data[count:]
-        self.written = offset
+        if self.awaited is None:
+            self.written = offset
+        else:
+            self.awaited.remove(self.offset(layer, page))
         if self.mirror is not None:
             self.mirror.append(layer, page, payload)
 

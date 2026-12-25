@@ -2,9 +2,9 @@
 
 ## Uso sul Mac configurato
 
-Apri **Avvia selettivo.command**. Premi Invio per usare Defiant Fable 9B e scegli auto, 25, 50 o 100. Il valore proposto è 100. Premi ancora Invio per la prova integrata, oppure scrivi una domanda. Ogni richiesta avvia una nuova sessione. Il comando usa MLX direttamente. Non occorre avviare Ollama e non si deve caricare contemporaneamente la stessa rete nei due motori.
+La quota si sceglie con `--fraction` (1 legge tutte le pagine, il valore predefinito) oppure con `--adaptive`. Ogni richiesta avvia una nuova sessione. Il comando usa MLX direttamente. Non occorre avviare Ollama e non si deve caricare contemporaneamente la stessa rete nei due motori.
 
-Dalla directory del progetto, per usare un file di testo come prompt si può eseguire il comando seguente.
+Dalla directory del progetto, con un file di testo come prompt:
 
 ```sh
 .venv/bin/python -m ssd_kv --model .models/defiant --ram-mib 8 --disk-mib 512 \

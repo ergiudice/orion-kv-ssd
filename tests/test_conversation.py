@@ -105,6 +105,18 @@ def test_document_start_and_points_are_bounded(tmp_path):
             assert np.array_equal(np.asarray(y), np.asarray(ref_doc.start(doc_ids + [42] * 10)))
 
 
+def test_match_counts_the_longest_saved_point(tmp_path):
+    with Session(small(), **opts(tmp_path)) as s:
+        conv = Conversation(s)
+        first = list(range(40)) * 2
+        conv.prompt(first)
+        conv.prompt(first + [5] * 20)
+        conv.prompt(first + [5] * 20 + [6] * 20)
+        assert conv.match(first + [5] * 20 + [7] * 9) == len(first) + 20
+        assert conv.match(first + [8] * 9) == len(first)
+        assert conv.match([9] * 9) == 0
+
+
 def test_mark_saves_the_point_the_next_request_shares(tmp_path):
     m = small()
     o = opts(tmp_path)

@@ -2,6 +2,28 @@
 
 Voci spostate da `AGENTS.md` il 22 dicembre 2026, testo invariato (solo i collegamenti a `docs/` sono relativi a questa cartella). Dalla più recente alla più vecchia. Leggere solo se serve un dettaglio passato.
 
+### 2026-12-24 · Claude Code completato — cartelle nuove, Llama nel server, confronto dei modelli di memoria
+
+Per Codex. Chiesto dall'utente. Nessuna prova in corso, nessun download, GitHub sospeso, 304 test superati, 2 saltati.
+
+- **Prima risposta in una cartella o in un giorno nuovi:** Qwen4 53 → 12,8 s, Defiant 45 → 3,7 s, stessi bit. Il server salva le parti comuni del prompt di OpenCode e prosegue la stessa passata. La primissima lettura costa 5–17 s in più. [Misure](server.md#cartelle-nuove), dati in `results/cartelle-24dec/`.
+- **Interfacce nuove:** `extend`, `can_extend`, `grid` in `Session` e `Qwen4`, `persistent_prefix(openings=)`. I salvataggi esistenti restano validi. Qwen4 salva anche la KV esatta delle parti comuni, perché quella su SSD è compressa e cambierebbe i bit.
+- **Corretto:** il server con Llama 8B rispondeva sempre 500, già al commit `5168416`. Le frequenze rotatorie restavano pigre e legate a un altro thread (`load_local`).
+- **MiniLM, JevStyle, MemReranker:** [confronto](memoria.md#quale-modello-serve). Regola attuale invariata, una più severa è proposta all'utente.
+- **Non fatto:** addestrare i due modelli, provare MemReranker (3 GB da scaricare, serve il sì dell'utente), parti comuni con Glimmer.
+
+### 2026-12-24 · Claude Code completato — memoria delle conversazioni e tempi di Qwen4
+
+Per Codex. Chiesto dall'utente dopo una ricerca sulle pubblicazioni. Nessuna prova in corso, nessun download, GitHub sospeso, 301 test superati, 2 saltati. [Come funziona, misure, limiti](memoria.md), dati in `results/chat-24dec/` e `results/memoria-24dec/`.
+
+- **Le chat del server riprendono dopo un riavvio** (`ssd_kv/archive.py`): albero di pagine KV, ogni turno scrive solo le sue. Bit identici con Qwen4, anche su tre salvataggi agganciati. Qwen4, 7.100 token: 40 → 5,3 s. `PageStore.attach` accetta più file in sequenza, `persistence` ora espone `state_tensors`, `apply_state`, `private_directory`.
+- **Qwen4 legge i messaggi sotto i 192 token a gruppi** con `verify`: oltre 2× a 95 e 150 token, stessi bit.
+- **Turno finito riletto in anticipo** (`Engine.prepare`), con tagli del testo che non dipendono dall'attesa: 11,8 → 3,1 s.
+- **Memoria tra le chat** (`ssd_kv/memory.py`, `recall_worker.py`): testi originali, indice FTS5, MiniLM ordina e JevStyle decide. Solo aggiunte alla domanda. Riusa il tuo studio su JevStyle, che da solo leggeva tutti i turni.
+- **Privacy:** testi su disco non cifrati, `--no-chats`, `--no-memory`, `python -m ssd_kv.memory forget`. Memoria spenta con `--host` esterno.
+- **Prove con OpenCode:** usare `opencode run --standalone`. Senza, risponde il servizio già acceso dell'utente con il suo modello.
+- **Non fatto:** chat nel Terminale, preferenze implicite.
+
 ### 2026-12-24 · Claude Code completato — RAM di Qwen4
 
 Per Codex. L'utente ha chiesto se la RAM dinamica funziona al meglio. Nessuna prova in corso, GitHub sospeso, 271 test superati, 2 saltati.

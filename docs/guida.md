@@ -7,6 +7,8 @@ Apri **Avvia Orion.command** dal Finder. Compaiono solo i modelli presenti sul M
 1. **Chat nel Terminale.** Una domanda per riga, `esci` per chiudere. Orion ricorda la conversazione finché resta aperta.
 2. **OpenCode su una cartella.** Trascina la cartella del progetto nella finestra. La tua configurazione di OpenCode non viene modificata. Le preferenze valide solo con Orion, come gli [strumenti da spegnere](server.md), stanno in `private/opencode.json`.
 3. **Server per altre app.** Compaiono indirizzo e nome del modello da inserire nell'app. Ctrl-C per chiudere.
+4. **Hermes Agent su una cartella.** Solo con Qwen4 e Defiant, se Hermes è installato: [come si installa](server.md#hermes-agent).
+5. **Hermes Agent, app desktop.** Con Qwen4 e Defiant, se `Hermes Agent.app` è in Applicazioni. Lascia aperta la finestra del Terminale mentre la usi.
 
 ## Quale modello
 
@@ -18,10 +20,10 @@ Mac M4 con 24 GiB. I tempi variano con la memoria occupata dalle altre app.
 | Qwen4 35B | Risposte più curate | 3–12 token/s, almeno 8–12 s per messaggi nuovi di 192 token o più | GGUF Q4_K_M nella cache di Hugging Face, tokenizzatore con `sh scripts/download_qwen_tokenizer.sh`, facoltativo ma consigliato il [modello ausiliario](qwen4.md#modello-ausiliario-dflash-2) |
 | Llama 3.1 8B | Chat | 13–18 token/s su conversazioni brevi | `sh scripts/download_8b.sh` |
 | Qwen3 30B MoE | Prove | 2–7 token/s | `.models/qwen3moe` |
-| Muse-Glimmer 1.5 30B | Domande singole senza fretta | circa 1 s per token | GGUF Q4_K_M e bozza DFlash Q4_0 nella cache di Hugging Face o in Download, [dettagli](glimmer.md) |
+| Muse-Glimmer 1.5 30B | Domande singole senza fretta | circa 0,4–0,8 s per token | GGUF Q4_K_M e bozza DFlash Q4_0 nella cache di Hugging Face o in Download, [dettagli](glimmer.md) |
 | SmolLM2 135M | Solo provare l'installazione | — | `sh scripts/download_smol.sh` |
 
-Funzionano sia modelli densi sia MoE, ma solo di queste famiglie: Llama, Qwen3 MoE, Qwen3.5 denso convertito, Qwen4 e Muse-Glimmer. Gemma, Mistral, DeepSeek e altre richiedono un adattatore. Muse-Glimmer non riprende le chat dopo un riavvio.
+Funzionano sia modelli densi sia MoE, ma solo di queste famiglie: Llama, Qwen3 MoE, Qwen3.5 denso convertito, Qwen4 e Muse-Glimmer. Gemma, Mistral, DeepSeek e altre richiedono un adattatore.
 
 ## Da sapere
 

@@ -14,21 +14,24 @@ Only the 13 global layers keep a KV that grows with the context (2 heads x
 128, about 1 KB per token per layer); the 39 sliding layers keep at most
 2,048 tokens.
 """
+import ctypes
+import fcntl
+import mmap
+import os
 import queue
 import threading
 
-import gguf
 import mlx.core as mx
 import numpy as np
 import psutil
 
 from .budget import GIB, pressure_level
 
-from .gguf_weights import Weights
+from .gguf_weights import Weights, read_header
 
 POST_EPS = 1e-8
 TILE = 512
-ROWS = 32   # tokens verified by one read of the weights
+ROWS = 128   # tokens verified by one read of the weights
 
 
 class Glimmer:
@@ -38,9 +41,7 @@ class Glimmer:
         current one computes. "auto" takes what is available now, less a
         margin. Residency never changes results: the same bytes go through
         the same kernel either way."""
-        reader = gguf.GGUFReader(str(path), mode="r")
-        meta = {k: v.contents() for k, v in reader.fields.items()
-                if k.startswith("muse-glimmer.") or k == "general.architecture"}
+        meta, _ = read_header(path, lambda k: k.startswith("muse-glimmer.") or k == "general.architecture")
         if meta.get("general.architecture") != "muse-glimmer":
             raise ValueError("Serve un GGUF muse-glimmer")
         g = lambda k: meta["muse-glimmer." + k]
@@ -56,8 +57,26 @@ class Glimmer:
         self.logit_scale = float(g("logit_scale"))
         self.softcap = float(g("final_logit_softcapping"))
         self.context = int(g("context_length"))
-        del reader
         self.weights = Weights(path)
+        # Layers come back in a circle, so a file cache that keeps the latest
+        # ones drops each just before its turn. Reads do not enter it, except
+        # those of the layers in `kept`: always the same, they stay there, in
+        # memory macOS can take back at any time without swapping.
+        self.kept, self.cached = frozenset(), None
+        self.early = None               # preload(): its thread and how to stop it
+        self.lent = 0                   # bytes of streamed layers in the file cache
+        if hasattr(fcntl, "F_NOCACHE"):
+            self.cached = open(path, "rb", buffering=0)
+            # Mapped only to ask mincore what is in the cache: never read here.
+            self.mapped = np.memmap(path, np.uint8, "r")
+            libc = ctypes.CDLL(None)
+            # Pages an earlier run left there count as used memory, and would
+            # shrink the budget to a third: start without them.
+            libc.msync.argtypes = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int
+            libc.msync(self.mapped.ctypes.data, self.mapped.nbytes, 2)   # MS_INVALIDATE
+            self.mincore = libc.mincore
+            self.mincore.argtypes = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p
+            fcntl.fcntl(self.weights.file.fileno(), fcntl.F_NOCACHE, 1)
         # gguf pads shapes to four dimensions: drop the leading ones.
         def squeeze(shape):
             while len(shape) > 1 and shape[0] == 1:
@@ -68,12 +87,16 @@ class Glimmer:
         self.traditional = True
         if memory_gib == "auto":
             vm = psutil.virtual_memory()
-            margin = max(1.5 * GIB, vm.total / 8) + 1 * GIB  # system, KV and work buffers
-            self.budget = max(0, int(vm.available - margin))
+            # A third of the memory for the system, the KV, the work buffers
+            # and the layers left to the file cache; the output matrix is ours.
+            self.budget = max(0, int(vm.available - max(2.5 * GIB, vm.total / 3)
+                                     - self.weights.tensors["output"][3]))
         else:
             self.budget = int(memory_gib * GIB)
         self.stream = None
         self.read_bytes = 0
+        self.calm, self.patience = 0, 2 # quiet passes, and how many to regrow
+        self.ceiling = self.layers      # resident layers macOS has not objected to
         self.packed, self.packed_bytes = {}, 0
         self.vectors = {}
         self.capture = ()   # layers whose input a DFlash draft reads
@@ -83,20 +106,34 @@ class Glimmer:
         self.position = 0
         self.kv = [None] * self.layers  # (k, v), each (1, kv_heads, n, head_dim) float16
         self.pending = None
+        self.after = None               # rows of forward()'s tail, for verify_tail()
         self.features = None
 
     def close(self):
+        self._stop_early()
         self._stop_stream()
+        if mx.metal.is_available():
+            mx.set_wired_limit(0)
+        if self.cached:
+            self.cached.close()
         self.weights.close()
 
     # -- weights -----------------------------------------------------------
-    def _dense(self, key):
-        return self.weights._matrix(key)
-
-    def _packed(self, key):
+    def _packed(self, key, keep=False, into=None):
+        """A matrix as the file holds it, read into the memory of `into` if
+        given. `keep`: through the file cache."""
         shape, kind, offset, length = self.weights.tensors[key]
-        raw = self.weights._read(key, offset, length, "dense")
-        return mx.array(np.frombuffer(raw, np.uint8)), kind.name, shape
+        out = mx.array(np.empty(length, np.uint8)) if into is None else into
+        view = memoryview(np.asarray(out))
+        if keep:    # mostly a copy from memory: one thread would be the limit
+            fd, part = self.cached.fileno(), 4 << 20
+            got = sum(self.weights.readers.map(
+                lambda at: os.preadv(fd, [view[at:at + part]], offset + at), range(0, length, part)))
+        else:
+            got = os.preadv(self.weights.file.fileno(), [view], offset)
+        if got != length:
+            raise OSError(f"GGUF troncato in {key}")
+        return out, kind.name, shape
 
     def _head(self, x):
         """Output projection on the packed Q6_K bytes: 1.1 GB instead of 2.7 GB in FP16."""
@@ -111,12 +148,19 @@ class Glimmer:
             self.vectors[key] = self.weights._matrix(key).astype(mx.float32)
         return self.vectors[key]
 
-    def _entries(self, i):
+    def _entries(self, i, spare=None):
+        """The packed matrices of layer i, in the memory of a layer nobody is
+        using any more when there is one in `spare`."""
+        try:
+            old = spare.get_nowait() if spare else {}
+        except queue.Empty:
+            old = {}
         out = {}
         for part in self.PARTS:
-            entry = self._packed(f"blk.{i}.{part}")
-            self.read_bytes += entry[0].nbytes
-            out[part] = entry
+            key = f"blk.{i}.{part}"
+            into = old[part][0] if part in old and old[part][0].size == self.weights.tensors[key][3] else None
+            out[part] = self._packed(key, i in self.kept, into)
+            self.read_bytes += out[part][0].nbytes
         return out
 
     def _plan(self):
@@ -126,6 +170,40 @@ class Glimmer:
         fit = min(self.layers, self.budget // size)
         resident = {int(j * self.layers / fit) for j in range(fit)} if fit else set()
         return resident
+
+    def preload(self):
+        """Read the output matrix and the resident layers in the background,
+        while the user writes the first question. A pass that starts earlier
+        takes over from the layer being read."""
+        self._stop_early()
+        self._resident = self._plan()
+        stop = threading.Event()
+
+        def run():
+            try:
+                if not hasattr(self, "head"):
+                    self.head = self._packed("output")
+                for i in sorted(self._resident):
+                    if stop.is_set() or pressure_level() > 1:
+                        return
+                    if f"blk.{i}.attn_q" not in self.packed:
+                        self._hold(i, self._entries(i))
+            except OSError:
+                pass     # the pass reads it again, and reports the error
+        self.early = threading.Thread(target=run, name="glimmer-preload", daemon=True), stop
+        self.early[0].start()
+
+    def _stop_early(self):
+        if self.early:
+            thread, stop = self.early
+            stop.set()
+            thread.join()
+            self.early = None
+
+    def _hold(self, i, entries):
+        for part, entry in entries.items():
+            self.packed_bytes += entry[0].nbytes
+            self.packed[f"blk.{i}.{part}"] = entry
 
     def _stop_stream(self):
         if self.stream is not None:
@@ -141,68 +219,174 @@ class Glimmer:
 
     def _start_stream(self, order, depth=2):
         """One thread reads the streamed layers in pass order, cyclically, up to
-        `depth` layers ahead: it keeps the SSD busy across passes and drafts."""
-        stop, q = threading.Event(), queue.Queue(depth)
+        `depth` layers ahead: it keeps the SSD busy across passes and drafts.
+        The first time round it also brings the resident layers not loaded yet."""
+        wanted = [i for i in range(self.layers) if i in order or f"blk.{i}.attn_q" not in self.packed]
+        stop, q, spare = threading.Event(), queue.Queue(depth), queue.Queue()
 
         def run():
-            while not stop.is_set():
-                for i in order:
-                    entries = self._entries(i)
+            turn = wanted
+            while turn and not stop.is_set():
+                try:
+                    self.kept = self._keep(order)
+                except Exception as error:
+                    q.put((error, None))
+                    return
+                for i in turn:
+                    try:
+                        entries = self._entries(i, spare)
+                    except Exception as error:   # else the pass would wait for ever
+                        i, entries = error, None
                     while not stop.is_set():
                         try:
                             q.put((i, entries), timeout=0.05)
                             break
                         except queue.Full:
                             pass
-                    if stop.is_set():
+                    if stop.is_set() or entries is None:
                         return
+                turn = order
         thread = threading.Thread(target=run, name="glimmer-read", daemon=True)
-        self.stream = dict(stop=stop, queue=q, thread=thread, order=tuple(order))
+        self.stream = dict(stop=stop, queue=q, spare=spare, busy=[], thread=thread, order=tuple(order))
         thread.start()
 
     def _layers(self):
-        """Packed matrices of every layer in order, for one decode or verify pass."""
+        """Packed matrices of every layer in order, for one pass."""
+        self._stop_early()
         if self.stream is None or getattr(self, "_resident", None) is None:
             self._resident = self._plan()
         self._shrink()
         order = [i for i in range(self.layers) if i not in self._resident]
         if self.stream is None or self.stream["order"] != tuple(order):
             self._stop_stream()
-            if order:
-                self._start_stream(order)
+            self._wire()
+            self._start_stream(order)
         complete = False
         try:
+            self._recycle(0)
             for i in range(self.layers):
                 complete = i == self.layers - 1
-                if i in self._resident:
-                    if f"blk.{i}.attn_q" not in self.packed:
-                        for part, entry in self._entries(i).items():
-                            self.packed[f"blk.{i}.{part}"] = entry
-                            self.packed_bytes += entry[0].nbytes
+                if f"blk.{i}.attn_q" in self.packed:
                     yield {part: self.packed[f"blk.{i}.{part}"] for part in self.PARTS}
                 else:
                     got, entries = self.stream["queue"].get()
+                    if isinstance(got, Exception):
+                        self._stop_stream()
+                        raise got
                     if got != i:
                         raise RuntimeError("Lettura dei pesi fuori ordine")
+                    if i in self._resident:
+                        self._hold(i, entries)
+                        yield entries
+                        continue
                     yield entries
+                    self.stream["busy"].append((entries, self.output))
+                    del entries
+                    self._recycle(1)
         finally:
             if not complete:   # a failed pass leaves the reader out of step
                 self._stop_stream()
 
-    def _shrink(self):
-        """Under kernel memory pressure give back resident layers, last first."""
-        level = pressure_level()  # 1 normal, 2 warning, 4 critical
-        if level < 2 or not self._resident:
+    def _wire(self):
+        """Keep macOS from compressing the resident weights. Idle between two
+        passes, they look unused; but quantized weights do not compress, so it
+        would spend the time and free nothing (results/glimmer-24dec)."""
+        if not mx.metal.is_available():
             return
-        keep = sorted(self._resident)[:len(self._resident) // (2 if level == 2 else 4)]
-        for i in set(self._resident) - set(keep):
+        size = sum(self.weights.tensors[f"blk.0.{p}"][3] for p in self.PARTS)
+        rest = max(0, mx.get_active_memory() - self.packed_bytes)   # output matrix, draft, KV
+        most = mx.device_info()["max_recommended_working_set_size"]
+        mx.set_wired_limit(int(min(most, len(self._resident) * size + rest + GIB)))
+
+    def _held(self, i, points=64):
+        """The share of layer i that macOS has in its file cache, from a few
+        pages of it: asking about all of them takes longer than reading."""
+        flag, have = ctypes.c_ubyte(), 0
+        spans = [self.weights.tensors[f"blk.{i}.{part}"][2:] for part in self.PARTS]
+        total = sum(length for _, length in spans)
+        for offset, length in spans:
+            n = max(1, points * length // total)
+            for j in range(n):
+                page = (offset + (2 * j + 1) * length // (2 * n)) // mmap.PAGESIZE * mmap.PAGESIZE
+                if self.mincore(self.mapped.ctypes.data + page, 1, ctypes.byref(flag)) == 0:
+                    have += (flag.value & 1) * length / n
+        return have / total
+
+    def _keep(self, order):
+        """The streamed layers left to the file cache, chosen again at every
+        pass: those macOS has managed to hold, and one more. Asking for more
+        than fits would make them push each other out. The first time, before
+        the resident layers are loaded, what the free memory promises."""
+        if not self.cached:
+            return frozenset()
+        size = sum(self.weights.tensors[f"blk.0.{p}"][3] for p in self.PARTS)
+        missing = sum(f"blk.{i}.attn_q" not in self.packed for i in list(self._resident))
+        held = {i: self._held(i) for i in order}
+        self.lent = int(size * sum(held.values()))
+        if missing:
+            fit = int((psutil.virtual_memory().available - 2.5 * GIB) // size) - missing
+        else:
+            fit = int(sum(held.values())) + 1
+        fit = max(0, min(len(order), fit))
+        best = sorted(order, key=lambda i: (-round(held[i], 1), i not in self.kept, i))
+        there = [i for i in best if held[i] > .5][:fit]
+        rest = sorted(set(order) - set(there))
+        fit -= len(there)
+        return frozenset(there) | {rest[int(j * len(rest) / fit)] for j in range(fit)}
+
+    def _recycle(self, spare):
+        """Give the reader back the memory of the streamed layers the GPU has
+        finished with; `spare` of them, the latest, may still be in use."""
+        busy = self.stream["busy"] if self.stream else []
+        while len(busy) > spare:
+            entries, output = busy.pop(0)
+            mx.eval(output)     # whatever read these weights leads to it
+            self.stream["spare"].put(entries)
+
+    @property
+    def streaming(self):
+        return len(getattr(self, "_resident", ())) < self.layers
+
+    def _shrink(self):
+        """Under kernel memory pressure give back resident layers, a quarter at
+        a warning and three quarters when critical, pass after pass until it is
+        over; take them again a few at a time once it has been quiet."""
+        level = pressure_level()  # 1 normal, 2 warning, 4 critical
+        if level < 2:
+            self.calm += 1
+            if self.calm >= self.patience:
+                self._regrow()
+            return
+        held = len(self._resident)
+        if self.calm and held:
+            # The first warning after a quiet time: stay below this from now on.
+            self.ceiling, self.patience = max(1, held - 3), min(64, 2 * self.patience)
+        self.calm = 0
+        if not held:
+            return
+        keep = held * 3 // 4 if level == 2 else held // 4
+        for i in sorted(self._resident)[::-1][:held - keep]:
+            self._resident.discard(i)
             for part in self.PARTS:
                 entry = self.packed.pop(f"blk.{i}.{part}", None)
                 if entry is not None:
                     self.packed_bytes -= entry[0].nbytes
-        self._resident = set(keep)
         self.budget = min(self.budget, self.packed_bytes)
         mx.clear_cache()
+
+    def _regrow(self, step=4):
+        """Up to `step` more resident layers if free memory allows, each in the
+        middle of the longest run of streamed ones."""
+        vm = psutil.virtual_memory()
+        size = sum(self.weights.tensors[f"blk.0.{p}"][3] for p in self.PARTS)
+        # The layers in the file cache are ours to move: a resident one costs
+        # no copy. The margin is wider because part of them is counted twice.
+        room = int(vm.available + self.lent - max(4 * GIB, vm.total * .4)) // size
+        for _ in range(min(step, room, self.ceiling - len(self._resident))):
+            edges = [-1, *sorted(self._resident), self.layers]
+            a, b = max(zip(edges, edges[1:]), key=lambda gap: gap[1] - gap[0])
+            self._resident.add((a + b) // 2)
+        self.budget = max(self.budget, len(self._resident) * size)
 
     # -- one layer over a tile of positions ----------------------------------
     def _attention(self, i, x, mm, start):
@@ -264,9 +448,11 @@ class Glimmer:
     PARTS = ("attn_q", "attn_k", "attn_v", "attn_gate", "attn_output",
              "ffn_gate", "ffn_up", "ffn_down")
 
-    def _expanded(self, i):
+    @staticmethod
+    def _expanded(entries):
         """Prefill: the layer's matrices expanded to FP16, dropped after the layer."""
-        w = {part: self._dense(f"blk.{i}.{part}") for part in self.PARTS}
+        from .gguf_metal import expand
+        w = {part: expand(*entry) for part, entry in entries.items()}
         return lambda part, x: x @ w[part].T
 
     @staticmethod
@@ -347,30 +533,36 @@ class Glimmer:
         f = mm("ffn_down", f).astype(mx.float32)
         return h + mx.fast.rms_norm(f, self._vector(b + "post_ffw_norm"), POST_EPS)
 
-    def verify(self, tokens, parents=None):
-        """Logits of every token of `tokens`, each equal bit for bit to the
-        logits forward() would return feeding, one at a time, the token and
-        its ancestors. parents[r] is the row before row r (-1: the committed
-        text); by default a chain. The weights are read once for all rows.
-        Nothing is committed: call commit(rows) with the kept path."""
+    def _rows(self, tokens, parents=None):
+        """The first hidden state of a verify pass, and the branch of every row."""
         ids = np.asarray(tokens, dtype=np.int64)
-        start = self.position
-        if start == 0 or not 1 <= len(ids) <= ROWS:
-            raise ValueError(f"verify: da 1 a {ROWS} token dopo il prompt")
+        if not 1 <= len(ids) <= ROWS:
+            raise ValueError(f"verify: da 1 a {ROWS} token")
         parents = list(range(-1, len(ids) - 1)) if parents is None else list(parents)
         self.paths = []
         for r, up in enumerate(parents):
             if not -1 <= up < r:
                 raise ValueError("verify: genitori non validi")
             self.paths.append((self.paths[up] if up >= 0 else []) + [r])
-        h = self.weights.embedding("token_embd", ids).astype(mx.float32)
-        h = mx.fast.rms_norm(h, None, self.eps)
         self.pending = [None] * self.layers
+        h = self.weights.embedding("token_embd", ids).astype(mx.float32)
+        return mx.fast.rms_norm(h, None, self.eps)
+
+    def verify(self, tokens, parents=None):
+        """Logits of every token of `tokens`, each equal bit for bit to the
+        logits forward() would return feeding, one at a time, the token and
+        its ancestors. parents[r] is the row before row r (-1: the committed
+        text); by default a chain. The weights are read once for all rows.
+        Nothing is committed: call commit(rows) with the kept path."""
+        start = self.position
+        if start == 0:
+            raise ValueError("verify: prima serve il prompt")
+        h = self._rows(tokens, parents)
         feats = []
         for i, entries in enumerate(self._layers()):
             if i in self.capture:
                 feats.append(h.astype(mx.float16))
-            h = self._verify_layer(i, h, entries, start)
+            h = self.output = self._verify_layer(i, h, entries, start)
             mx.async_eval(h)
         self.features = mx.concatenate(feats, axis=1) if feats else None
         self.pending_start = start
@@ -404,35 +596,69 @@ class Glimmer:
         logits = qmm(rows, packed, kind, height, width).astype(mx.float32) * self.logit_scale
         return mx.tanh(logits / self.softcap) * self.softcap
 
+    def _pass(self, h, start, decode, tail=None):
+        """h through every layer: one decode step, or a prefill in tiles. `tail`
+        holds the rows of a verify pass that follows the prefill: each layer
+        computes them right after its own tiles, on the weights already here."""
+        feats, after = [], []
+        for i, entries in enumerate(self._layers()):
+            if decode:
+                h = self.output = self._layer(i, h, self._compressed(entries), start)
+                mx.async_eval(h)
+                continue
+            if i in self.capture:
+                feats.append(h[-self.window:].astype(mx.float16))
+            mm = self._expanded(entries)
+            tiles = []
+            for s in range(0, len(h), TILE):
+                t = self._layer(i, h[s:s + TILE], mm, start + s)
+                (mx.async_eval if len(h) <= TILE else mx.eval)(t, *self.kv[i])
+                tiles.append(t)
+            h = self.output = mx.concatenate(tiles) if len(tiles) > 1 else tiles[0]
+            del mm
+            mx.async_eval(h)
+            if tail is not None:
+                if i in self.capture:
+                    after.append(tail.astype(mx.float16))
+                tail = self._verify_layer(i, tail, entries, start + len(h))
+                mx.async_eval(tail)
+                self.output = h, tail
+        if not decode:
+            mx.eval(h)
+        if tail is not None:
+            mx.eval(tail)
+            self.after = tail, mx.concatenate(after, axis=1) if after else None
+        return h, feats
+
     # -- public --------------------------------------------------------------
-    def forward(self, tokens, every=False):
+    def verify_tail(self):
+        """What verify(tail) returns after forward(tokens, tail=tail), which has
+        already computed it: same kernels and shapes, no second read of the weights."""
+        h, self.features = self.after
+        self.after, self.pending_start = None, self.position
+        return self._logits(h)
+
+    def forward(self, tokens, every=False, tail=()):
         """Process `tokens` after the current position, layer by layer.
-        Returns float32 logits of the last token (all rows with `every`)."""
+        Returns float32 logits of the last token (all rows with `every`).
+        `tail`: the few tokens to verify next, see verify_tail()."""
         ids = np.asarray(tokens, dtype=np.int64)
         start = self.position
         h = self.weights.embedding("token_embd", ids).astype(mx.float32)
         h = mx.fast.rms_norm(h, None, self.eps)
         mx.eval(h)
         decode = len(ids) == 1 and start > 0
-        feats = []
-        layers = self._layers() if decode else iter(())
-        for i in range(self.layers):
-            if decode:
-                entries = next(layers)
-                h = self._layer(i, h, self._compressed(entries), start)
-                mx.async_eval(h)
-                continue
-            if i in self.capture:
-                feats.append(h[-self.window:].astype(mx.float16))
-            mm = self._expanded(i)
-            tiles = []
-            for s in range(0, len(ids), TILE):
-                t = self._layer(i, h[s:s + TILE], mm, start + s)
-                mx.eval(t, *self.kv[i])
-                tiles.append(t)
-            h = mx.concatenate(tiles) if len(tiles) > 1 else tiles[0]
-            del mm
-            mx.eval(h)
+        if decode and tail:
+            raise ValueError("forward: tail solo dopo un prefill")
+        if not decode:   # room to use the memory of an expanded layer again for the next
+            limit = mx.set_cache_limit(0)
+            mx.set_cache_limit(max(limit, 3 * GIB // 2))
+        try:
+            h, feats = self._pass(h, start, decode, self._rows(tail) if tail else None)
+        finally:
+            if not decode:
+                mx.set_cache_limit(limit)
+                mx.clear_cache()
         self.position += len(ids)
         self.features = mx.concatenate(feats, axis=1) if feats else None
         rows = h if every else h[-1:]

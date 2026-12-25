@@ -52,6 +52,38 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-25 · Claude Code — sessioni lunghe, messaggi brevi, Hermes, **modifiche non committate**
+
+Per Codex. Chiesto dall'utente. Git resta fermo.
+
+- **Messaggi brevi di Qwen4:** 189 token da 7,5–9,9 a 4,9–7,5 s, stessi bit. `Qwen4.read` sostituisce il ciclo a pagine in `_forward`, `_rows` è in comune con `verify`, `PageStore.expect/settled` accetta le pagine strato per strato. [Misure](docs/qwen4.md#messaggi-brevi-in-una-chat-aperta).
+- **Agenti a vuoto:** `mark_loops` riconosce anche la stessa verifica che fallisce identica e il giro di azioni già fatte. [Regole](docs/server.md#quando-un-agente-gira-a-vuoto).
+- **Memoria tra le chat:** la conversazione prosegue oltre i riassunti degli agenti (`quotes`, `kin`, `asides`, `marks` in `memory.py`), le preferenze sono provate con Qwen4. [Come](docs/memoria.md).
+- **Glimmer:** riprende le chat dopo un riavvio (`glimmer_archive.py`), provato con 2.000 token di risposta e 12.162 di prompt.
+- **Avvio:** tolti i quattro vecchi `.command`. `Avvia Orion.command` apre anche Hermes Agent, dal Terminale o come app. [Come](docs/server.md#hermes-agent).
+- **Hermes con Qwen4:** al terzo tentativo risolve il bug che prima non trovava. Il servizio di Hermes va avviato dal Terminale: da launchd si ferma sui permessi di Scrivania e Documenti.
+- **Suite:** 344 superati, 2 saltati.
+- **Trappola di misura:** rileggere con un prefill una risposta generata segnala falsi errori nei quasi pareggi. Usare `verify` o i passi singoli.
+
+### 2026-12-25 · Claude Code — Glimmer circa due volte più rapido, **modifiche non committate**
+
+Per Codex. Chiesto dall'utente («lavoriamo anche su muse glimmer», risposte esatte, Git fermo). File: `ssd_kv/glimmer.py`, `dflash.py`, `glimmer_chat.py`, `gguf_weights.py`, `qmv.py`, `tests/test_dflash.py`, `docs/glimmer.md`, i due README e `docs/guida.md`. Nessun download, nessuna prova in corso.
+
+- **Alla pari, cache fredda:** 0,74 → 1,25–1,43, 0,97 → 2,36–2,61, 0,99 → 1,77–1,88 tok/s, token identici. Caricamento 26 → 1,4 s. [Come, misure, idee scartate](docs/glimmer.md#la-ram-usata-tutta).
+- **Prima lettura:** 60 token da 8,3–9,3 a 3,7 s se passano 5 s dall'avvio, 6,5 s altrimenti, stessi bit (`preload`, prefill su `_layers`). [Numeri](docs/glimmer.md#la-prima-lettura).
+- **Una lettura sola per domanda:** il punto di ripresa di chat e server costava un secondo giro di tutti i pesi. `Glimmer.forward(tail=)` e `verify_tail` lo evitano, stessi bit. Dal server la prima parola passa da 20,3 a 9,5 s, dal secondo messaggio da 19,7 a 7,4 s, testi identici (`results/glimmer-24dec/server.py`, `unica.py`). Test in `tests/test_glimmer_conversation.py`.
+- **Qwen4, scartato:** pesi bloccati in RAM e 10–11 GiB di esperti, 11,7–12,2 tok/s in ogni caso (`results/migliorie-24dec/fissa.py`). Si avvia circa 4 s prima grazie a `read_header`.
+- **Interfacce:** `gguf_weights.read_header` sostituisce `gguf.GGUFReader` in Qwen4, Glimmer e bozza. `dflash.grow` sostituisce i rami fissi, `rows` sostituisce `branches`. `q4_0_to_mlx` vuole un array MLX.
+- **Trappola di misura:** svuotare la cache prima di ogni prova nascondeva un difetto dell'uso reale, cioè il secondo avvio con le pagine del modello ancora in memoria. Provare anche senza svuotarla (`results/glimmer-24dec/chat.py`).
+
+### 2026-12-24 · Claude Code — token calcolati insieme, **modifiche non committate**
+
+Per Codex. L'utente ha chiesto di non toccare Git: niente commit né invio finché non lo dice. Restano nella cartella `ssd_kv/qwen4.py`, `tests/test_experts.py`, `docs/qwen4.md`, questo file, più quelli di Glimmer qui sopra. Suite: 323 superati, 2 saltati.
+
+- **Fatto:** `mix`, router ed esperto comune una volta per gruppo di token (`each`, `mix_rows`, `shared_rows`), stessi bit. 11,4–11,6 → 12,0 tok/s a freddo.
+- **Scartati con misure:** più RAM, esperti senza copia, lettura anticipata dello strato dopo. [Numeri](docs/qwen4.md#token-calcolati-insieme-e-il-limite-che-resta).
+- **Per misurare:** svuotare la cache dei file prima di ogni prova (`results/migliorie-24dec/pari.py`). Senza, l'ordine delle prove decide il risultato.
+
 ### 2026-12-24 · Claude Code completato — Qwen4 più rapido, MiniLM più leggero
 
 Per Codex. Chiesto dall'utente («miglioriamo ancora qwen, e il modello dflash, e mini lm»), che ha così riaperto il lavoro su MiniLM. Nessuna prova in corso, nessun download, 309 test superati, 2 saltati. Commit solo locali: `origin/main` è fermo a `65c144e`, inviato il 24 dicembre alle 17:04.
@@ -85,25 +117,3 @@ Per Codex. Chiesto dall'utente («Miglioriamo mini LM»). Nessuna prova in corso
 - **Interfacce:** `Models.trained` e `NEEDED` in `ssd_kv/recall_worker.py`. La rete XLM-R in MLX e il rientro dei pesi stanno in `results/minilm-24dec/rete.py` (fuori da Git): se serve renderli stabili, vanno spostati in `ssd_kv/`.
 - **Setaccio provato e scartato**, con il sì dell'utente al download e alla cancellazione. Il modello italiano da 135M che vince sulle prove pubbliche (0,678 contro 0,582) sul nostro compito perde: capacità di distinguere 0,802 contro 0,821 anche dopo lo stesso addestramento, 13 fonti su 32 contro 23 alla soglia scelta sui gruppi vecchi, 0,48 s contro 0,13 s. Pesi e copie addestrate cancellati; resta `results/minilm-24dec/setaccio.py`, ModernBERT in MLX verificato sui punteggi della sua scheda, se mai servisse rifare la prova. [Numeri](docs/memoria.md#setaccio-provato-e-scartato).
 - **Non fatto:** indice testuale (è lui il limite ora), addestrare anche la decisione sulle correzioni, ridurre il vocabolario inutilizzato (1,5 GB per 449 MB di pesi). I dati Nostrano (CC BY, con i negativi difficili) non sono stati provati: sono il pezzo che potrebbe valere, non il modello. Restano da decidere con l'utente i quattro avvii vecchi e il push su GitHub.
-
-### 2026-12-24 · Claude Code completato — cartelle nuove, Llama nel server, confronto dei modelli di memoria
-
-Per Codex. Chiesto dall'utente. Nessuna prova in corso, nessun download, GitHub sospeso, 304 test superati, 2 saltati.
-
-- **Prima risposta in una cartella o in un giorno nuovi:** Qwen4 53 → 12,8 s, Defiant 45 → 3,7 s, stessi bit. Il server salva le parti comuni del prompt di OpenCode e prosegue la stessa passata. La primissima lettura costa 5–17 s in più. [Misure](docs/server.md#cartelle-nuove), dati in `results/cartelle-24dec/`.
-- **Interfacce nuove:** `extend`, `can_extend`, `grid` in `Session` e `Qwen4`, `persistent_prefix(openings=)`. I salvataggi esistenti restano validi. Qwen4 salva anche la KV esatta delle parti comuni, perché quella su SSD è compressa e cambierebbe i bit.
-- **Corretto:** il server con Llama 8B rispondeva sempre 500, già al commit `5168416`. Le frequenze rotatorie restavano pigre e legate a un altro thread (`load_local`).
-- **MiniLM, JevStyle, MemReranker:** [confronto](docs/memoria.md#quale-modello-serve). Regola attuale invariata, una più severa è proposta all'utente.
-- **Non fatto:** addestrare i due modelli, provare MemReranker (3 GB da scaricare, serve il sì dell'utente), parti comuni con Glimmer.
-
-### 2026-12-24 · Claude Code completato — memoria delle conversazioni e tempi di Qwen4
-
-Per Codex. Chiesto dall'utente dopo una ricerca sulle pubblicazioni. Nessuna prova in corso, nessun download, GitHub sospeso, 301 test superati, 2 saltati. [Come funziona, misure, limiti](docs/memoria.md), dati in `results/chat-24dec/` e `results/memoria-24dec/`.
-
-- **Le chat del server riprendono dopo un riavvio** (`ssd_kv/archive.py`): albero di pagine KV, ogni turno scrive solo le sue. Bit identici con Qwen4, anche su tre salvataggi agganciati. Qwen4, 7.100 token: 40 → 5,3 s. `PageStore.attach` accetta più file in sequenza, `persistence` ora espone `state_tensors`, `apply_state`, `private_directory`.
-- **Qwen4 legge i messaggi sotto i 192 token a gruppi** con `verify`: oltre 2× a 95 e 150 token, stessi bit.
-- **Turno finito riletto in anticipo** (`Engine.prepare`), con tagli del testo che non dipendono dall'attesa: 11,8 → 3,1 s.
-- **Memoria tra le chat** (`ssd_kv/memory.py`, `recall_worker.py`): testi originali, indice FTS5, MiniLM ordina e JevStyle decide. Solo aggiunte alla domanda. Riusa il tuo studio su JevStyle, che da solo leggeva tutti i turni.
-- **Privacy:** testi su disco non cifrati, `--no-chats`, `--no-memory`, `python -m ssd_kv.memory forget`. Memoria spenta con `--host` esterno.
-- **Prove con OpenCode:** usare `opencode run --standalone`. Senza, risponde il servizio già acceso dell'utente con il suo modello.
-- **Non fatto:** chat nel Terminale, preferenze implicite.

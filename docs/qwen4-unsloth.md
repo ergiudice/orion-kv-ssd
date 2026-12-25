@@ -23,8 +23,8 @@ La KV di Qwen4 occupa circa 2 KB per token in Unsloth, quindi **la RAM non è il
 
 | 131.138 token | Orion Q4 | Unsloth IQ2 | Unsloth Q4 |
 |---|---:|---:|---:|
-| Prima parola | 614 s | 637 s | quasi 2 ore, stima a 19 tok/s |
-| Generazione | 2,0 tok/s, 2,9 con `--packed-reuse` | 22–23 tok/s | non provata |
+| Prima parola | 614 s, 507 s dal 25 dicembre | 637 s | quasi 2 ore, stima a 19 tok/s |
+| Generazione | 2,0 tok/s, 2,9 con `--packed-reuse`, circa 3,7 dal 25 dicembre | 22–23 tok/s | non provata |
 
 Orion rende praticabili con Q4 contesti che Unsloth accetta ma legge troppo lentamente. Provato fino a 256K con un solo dato da ritrovare. Con IQ2 Unsloth arriva a 128K negli stessi tempi e genera molto più in fretta.
 
