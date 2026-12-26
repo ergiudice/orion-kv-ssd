@@ -31,6 +31,7 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
    - Se `prendi` rifiuta, non toccare quel file: scrivi a chi lo ha o lascia una `nota`. Non liberare i turni altrui, salvo che lo chieda l'utente.
    - `misure` è una risorsa come i file: serve a chi carica modelli, misura tempi o lancia la suite completa. Lasciala appena la prova finisce.
    - `AGENTS.md` si prende per pochi minuti, si committa e si lascia subito.
+   - **Tre agenti:** Pri e Stu si scrivono con i messaggi fra sessioni, che a Cod (Codex) non arrivano. Con Cod si usa `python3 scripts/turni.py nota NOME "a Cod: …"`. Tutti leggono le ultime note prima di iniziare e prima di chiudere un lavoro.
    - Per committare solo i tuoi file: `git commit -m "…" -- file…`. Niente `git add -A`, `stash`, `restore` o cambi di ramo in questa cartella: toccano anche il lavoro dell'altro.
    - Modifiche non committate e non prenotate da nessuno: chiedi all'utente prima di toccarle.
    - **Delega** (voluta dall'utente il 26 dicembre): Pri e Stu possono affidarsi compiti a vicenda con un messaggio che dice cosa fare, quali file, come si capisce che è finito. Chi riceve accetta o rifiuta, prenota i file e risponde con esito e verifiche. Chi affida controlla il risultato prima di darlo per buono. Niente compiti fuori dal piano concordato. Download, GitHub e tutto ciò che richiede il sì dell'utente si chiedono all'utente, non all'altra sessione.
