@@ -214,6 +214,41 @@ Token identici in tutte le prove. Logits identici fra le due versioni dopo messa
 | Tenere le aree prestate finché anche il secondo gruppo ha finito | meno riletture, stessa velocità, 0,25 GiB di picco in più |
 | Un solo nucleo Metal per due delle tre matrici di un esperto | stessi tempi, bit diversi |
 
+## Bozza che prosegue e calcoli più leggeri, 26 dicembre 2026
+
+Stessi bit, budget 8 GiB, versioni alternate (prima, ora, ora, prima), due prove per versione.
+
+| Uso | Prima | Ora |
+|---|---:|---:|
+| Modificare funzioni di un file, 130 token | 11,1 e 11,9 tok/s | 12,7 e 13,3 tok/s (+13%) |
+| Chiamate di strumenti con testo citato | 9,4 e 9,9 tok/s | 11,0 e 11,4 tok/s (+16%) |
+| Elenco JSON | 13,8 e 14,5 tok/s | 14,3 e 14,8 tok/s (+3%) |
+| Prosa nuova | 9,1 e 9,3 tok/s | 9,4 e 9,4 tok/s (+2%, entro il rumore) |
+| Messaggi di 40, 120 e 191 token, chat da 800 | 2,20, 3,49 e 4,44 s | 1,96, 3,09 e 3,95 s (−11%) |
+| Sessione mista: tre file, tre messaggi, sei risposte da 60 token | 108,2 e 101,5 s | 108,7 e 105,9 s (**nessun guadagno**) |
+
+Nella sessione mista domina la lettura dal disco (circa 130 GiB) e il testo è quasi tutto nuovo: lì questi cambi non si vedono.
+
+- **La bozza prosegue con il testo** (`ExactLookup._model`). Dopo le proposte sicure di DFlash-2, se le ultime parole compaiono già nella chat per più di tre token, Orion aggiunge fino a 8 token copiati da lì. La fiducia in queste aggiunte si impara a parte.
+- **Attenzione di più token insieme** (`SparseLayer._prepare` e `_attend_rows`). Nei messaggi sotto i 192 token e nella verifica, i token della stessa pagina condividono indice, scelta e chiavi espanse. In un messaggio da 139 token l'attenzione passa da 0,88 a circa 0,45 s.
+- **Pesi Q4_K decompressi più in fretta** (`qmv._Q4_WEIGHTS`). Scale e minimi si caricano a coppie: dal 5 al 21% in meno per esperto in una prova isolata.
+- **Righe degli esperti prese insieme** (`ExpertCache.begin_rows`): una sola raccolta per gruppo di esperti, circa il 7% in meno con 5 token, quasi nulla con uno.
+
+Token identici in tutte le prove, logits identici dopo messaggi da 5, 40, 120, 191 e 40 token, 1.152 confronti su 48 matrici fra il nucleo nuovo e il vecchio.
+
+**Provato e scartato** (`results/nucleo-26dec/`, `results/riserva-26dec/`, `results/proposte-26dec/`):
+
+| Idea | Esito |
+|---|---|
+| Esperti di riserva in memoria che macOS può riprendersi | sessione mista più lenta del 5%, 3,7 GiB di RAM vera in più: la cache dei file fa già parte del lavoro |
+| Leggere tre o quattro strati in anticipo nei file invece di due | più lento |
+| Leggere i primi tre strati mentre il motore è fermo | circa −5% a 1.000 token, entro il rumore; nulla a 139; 1,4 GiB di letture a ogni pausa |
+| Esperti calcolati per livelli (tutti gli ingressi, poi tutte le uscite) | nessun guadagno oltre alla raccolta unica |
+| Più righe della matrice per gruppo di thread | Q4_K più lento; Q6_K −17% solo oltre 16 righe, circa 1% di un messaggio |
+| Tarare la fiducia di DFlash-2 | già ben calibrata, stima sotto l'1% |
+
+**Misurando il nucleo:** se la GPU resta ferma fra una prova e l'altra, lo stesso esperto costa 55 µs invece di 31. I controlli dei bit vanno fuori dal ciclo delle misure.
+
 ## Messaggi brevi in una chat aperta
 
 Dal 25 dicembre 2026, stessi bit. Un agente manda a ogni passo il risultato di uno strumento, spesso meno di 200 token. Sotto i 192 token (`CHUNK_MIN`) Qwen4 li leggeva a gruppi di 32, uno per pagina della KV, e ogni gruppo ripercorreva tutti gli strati: gli stessi esperti uscivano dalla cache e si rileggevano. Per 189 token arrivavano dall'SSD circa 18 GiB, quanto tutti gli esperti del modello.
