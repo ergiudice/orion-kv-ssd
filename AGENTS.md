@@ -68,7 +68,7 @@ Per Codex. Stessi bit, budget 8 GiB, commit locali 5eb4159, d07ba09, 3980711 e f
 - **Attenzione:** `SparseLayer.verify` lavora su tutte le righe della stessa pagina se la copia della KV in RAM copre le pagine fredde. Il primo token di una pagina resta da solo, perché scarica la pagina più vecchia arrotondata. Senza copia resta riga per riga, con `async_eval` subito (trovato da Stu). `each` ora sta in qsa.py.
 - **Nucleo:** `qmv._Q4_WEIGHTS` è comune a `qmv` e `qmm`.
 - **Errore mio, corretto:** 3980711 da solo si blocca scrivendo un token alla volta. I test provavano solo più righe insieme. f23d7ee corregge e aggiunge il test: non fermarsi mai a 3980711 in un `bisect`.
-- **Suite completa:** da lanciare dopo la correzione del budget di Stu.
+- **Suite completa** su b7a5d23, con la correzione del budget di Stu: 384 superati, 2 saltati. Con le modifiche di Cod non ancora committate: 397 superati, 2 saltati, stessi token e bit sul modello vero.
 
 ### 2026-12-26 · Claude Code (Pri) — scrittura e messaggi brevi di Qwen4 più rapidi
 
