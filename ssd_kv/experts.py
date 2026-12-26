@@ -56,6 +56,9 @@ class ExpertCache:
         self.held = self.peak = 0
         self.stats = Counter()
         self.pending = {}
+        # Buffers of the experts that do not stay, reused layer after layer
+        # while a message is read (see lend()).
+        self.lent, self.spare = None, {}
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.predictive = predictive
         self.matches = None
@@ -132,7 +135,8 @@ class ExpertCache:
             del bank[victim]
             self.held -= self.sizes[layer]
             self.stats['evictions'] += 1
-        bank[expert] = tuple(mx.array(np.frombuffer(x, np.uint8)) for x in parts)
+        bank[expert] = tuple(x if isinstance(x, mx.array) else mx.array(np.frombuffer(x, np.uint8))
+                             for x in parts)
         if self.order is not None:
             self.order[layer, expert] = None
         self.held += self.sizes[layer]
@@ -205,12 +209,16 @@ class ExpertCache:
             for i,c in enumerate(self.frequencies):
                 self.frequencies[i] = Counter({k:v//2 for k,v in c.items() if v>1})
 
-    def active_rows(self, i, rows):
+    def active_rows(self, i, rows, near=(), group=0):
         """Packed weights for several tokens of layer i: those in memory, and an
         iterator over the missing ones, each read once. No prediction: the
-        drafts already fill the wait."""
+        drafts already fill the wait. `near`: experts another group of tokens
+        still has, kept or not."""
         if self.pending:
             raise RuntimeError("Prefetch fuori sequenza")
+        if self.lent is not None:
+            self.spare[group] = self.spare.get(group, []) + self.lent.get(group, [])
+            self.lent[group] = []
         bank, ready = self.rows[i], {}
         wanted = []
         for ids in rows:
@@ -225,11 +233,14 @@ class ExpertCache:
                     self.stats['hits'] += 1
                     self._touch(i, e)
                     ready[e] = bank[e]
+                elif e in near:
+                    self.stats['hits'] += 1
+                    ready[e] = near[e]
                 else:
                     wanted.append(e)
-        return ready, self._fetch(i, wanted, ready)
+        return ready, self._fetch(i, wanted, ready, group)
 
-    def _slot(self, i, busy, flying):
+    def _slot(self, i, busy, flying, group=0):
         """Three buffers for one expert of layer i, and whether it may stay.
         When the layer is full they are those of the expert that leaves: the
         file is read straight into them, with no copy and no new memory. Safe
@@ -238,7 +249,10 @@ class ExpertCache:
         bank, parts = self.rows[i], None
         keep = self._fits(i)
         if keep and self.order is not None:
-            self._make_room(self.sizes[i]*(flying+1))
+            # What is still arriving takes room too, and cannot leave yet.
+            keep = self.sizes[i]*(flying+1) <= self.limit
+            if keep:
+                self._make_room(self.sizes[i]*(flying+1))
         elif keep and len(bank)+flying >= self.capacity[i]:
             # Prefer frequent experts among the least recently used.
             old = [e for e in list(bank)[:8] if e not in busy]
@@ -250,14 +264,29 @@ class ExpertCache:
             else:
                 keep = False
         if parts is None:
-            parts = tuple(mx.array(np.empty(spec[-1], np.uint8)) for spec in self.layout[i])
+            sizes = [spec[-1] for spec in self.layout[i]]
+            if not keep and self.lent is not None:
+                spare = self.spare[group]
+                n = next((n for n, p in enumerate(spare) if [x.size for x in p] == sizes), None)
+                parts = spare.pop(n) if n is not None else None
+            if parts is None:
+                parts = tuple(mx.array(np.empty(size, np.uint8)) for size in sizes)
+            if not keep and self.lent is not None:
+                self.lent[group].append(parts)
         return parts, keep
 
-    def _fetch(self, i, wanted, busy):
+    def lend(self, on):
+        """While on, what an expert that does not stay was read into serves the
+        next layer. Its last use is over by then: the router's wait of a layer
+        comes after the layer before. The caller waits for the last one. Each
+        group of tokens has its own: another may be a layer behind."""
+        self.lent, self.spare = {} if on else None, {}
+
+    def _fetch(self, i, wanted, busy, group=0):
         """Start reading the missing experts. Yields each one once it is there."""
         jobs, flying = [], 0
         for e in wanted:
-            parts, keep = self._slot(i, busy, flying)
+            parts, keep = self._slot(i, busy, flying, group)
             flying += keep
             jobs.append((e, parts, keep, [
                 self.pool.submit(self._read_into, spec, e, memoryview(np.asarray(part)))
@@ -282,33 +311,50 @@ class ExpertCache:
         if os.preadv(self.weights.file.fileno(), [view], start+expert*stride) != stride:
             raise OSError(f"Esperto troncato in {key}")
 
-    def compute_rows(self, i, xs, choices, also=()):
-        """apply(active()) for several tokens of layer i, same bits. The GPU
-        works on the experts already here, and on `also`, while the missing
-        ones arrive; an expert shared by several tokens is decoded once."""
-        rows = [tuple(map(int, np.asarray(ids)[0])) for ids, _ in choices]
-        ready, missing = self.active_rows(i, rows)
+    def compute_rows(self, i, x, ids, prob, also=()):
+        """apply(active()) for every row of x, tokens of layer i, same bits."""
+        return self.begin_rows(i, x, ids, prob, also)[0]()
+
+    def begin_rows(self, i, x, ids, prob, also=(), near=(), group=0):
+        """compute_rows() in two steps. The GPU works on the experts already
+        here, and on `also`, while the missing ones arrive: the call it gives
+        back waits for them. Also gives the experts in use, complete after
+        that call, for a `group` that comes later. An expert shared by several
+        tokens is decoded once."""
+        rows = [tuple(row) for row in np.asarray(ids).tolist()]
+        # What was lent is overwritten before the next group gets here.
+        ready, missing = self.active_rows(i, rows, near if self.lent is None else (), group)
         users = {}
         for r, ids in enumerate(rows):
             for e in ids:
                 users.setdefault(e, []).append(r)
         kinds = [spec[1] for spec in self.layout[i]]
-        whole = mx.concatenate(xs) if len(xs) > 1 else xs[0]
-        done = {}
+        done, at = [], {}
         def run(e, parts):
             who = users[e]
-            x = whole if len(who) == len(xs) else (
-                xs[who[0]] if len(who) == 1 else mx.concatenate([xs[r] for r in who]))
-            gate, up = (qmm(x, w, kind, 512, 2048) for w, kind in zip(parts[:2], kinds))
+            mine = x if len(who) == len(rows) else (
+                x[who[0]:who[0]+1] if len(who) == 1 else x[mx.array(who)])
+            gate, up = (qmm(mine, w, kind, 512, 2048) for w, kind in zip(parts[:2], kinds))
             y = qmm(gate*mx.sigmoid(gate)*up, parts[2], kinds[2], 2048, 512)
-            for n, r in enumerate(who):
-                done[r, e] = y[n:n+1] if len(who) > 1 else y
+            for r in who:
+                at[r, e] = len(at)      # its row in the outputs, one after the other
+            done.append(y)
             return y
         mx.async_eval([run(e, parts) for e, parts in ready.items()], *also)
-        for e, parts in missing:
-            mx.async_eval(run(e, parts))
-        return [mx.sum(mx.concatenate([done[r, e] for e in ids])*prob.reshape(-1, 1), axis=0, keepdims=True)
-                for r, (ids, (_, prob)) in enumerate(zip(rows, choices))]
+        def finish():
+            # Long messages miss many experts: a few at a time to the GPU.
+            batch, some = 1 if len(rows) <= 8 else 4, []
+            for e, parts in missing:
+                ready[e] = parts
+                some.append(run(e, parts))
+                if len(some) == batch:
+                    mx.async_eval(some)
+                    some = []
+            if some:
+                mx.async_eval(some)
+            place = mx.array([[at[r, e] for e in ids] for r, ids in enumerate(rows)])
+            return mx.sum(mx.concatenate(done)[place]*prob[:, :, None], axis=1)
+        return finish, ready
 
     def advance(self, count):
         """After a pass over several tokens, keep the predictor's alignment."""

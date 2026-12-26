@@ -57,17 +57,15 @@ def top_tokens(query, bank, offset, budget=2048):
 # (results/qsa-attend-19dec), without the copy of 64 x 2051 keys per chunk.
 # Each threadgroup serves two query heads of one KV head: every key is loaded
 # once for both and each head runs the same sequence of operations (20%
-# faster; four heads spill registers).
+# faster; four heads spill registers). Loads and updates go four values at a
+# time, 9% faster (results/lunghi-26dec/attend.py); the sums keep their order.
 _INDEXED_SOURCE = """
     constexpr int D = 256;
     constexpr int G = GROUP;
     constexpr int qk_per_thread = D / BD;
     constexpr int v_per_thread = D / BD;
     typedef float U;
-    thread U qr[G][qk_per_thread];
-    thread U k[qk_per_thread];
-    thread U v[v_per_thread];
-    thread U o[G][v_per_thread];
+    float4 qr[G][2], o[G][2];
     thread U max_score[G];
     thread U sum_exp_score[G];
     threadgroup U outputs[BN * BD];
@@ -82,9 +80,11 @@ _INDEXED_SOURCE = """
     const int simd_lid = thread_index_in_simdgroup;
     const int N = ids_shape[1];
     for (int h = 0; h < G; h++) {
-        const device half* qp = q + (b * heads + hg * G + h) * D + simd_lid * qk_per_thread;
-        for (int i = 0; i < qk_per_thread; i++) qr[h][i] = static_cast<U>(scale[0]) * qp[i];
-        for (int i = 0; i < v_per_thread; i++) o[h][i] = 0;
+        auto qp = (const device half4*)(q + (b * heads + hg * G + h) * D + simd_lid * qk_per_thread);
+        for (int i = 0; i < 2; i++) {
+            qr[h][i] = scale[0] * float4(qp[i]);
+            o[h][i] = 0;
+        }
         max_score[h] = -metal::numeric_limits<U>::max();
         sum_exp_score[h] = 0;
     }
@@ -92,20 +92,23 @@ _INDEXED_SOURCE = """
     for (int i = simd_gid; i < N; i += BN) {
         int tok = row[i];
         if (tok >= 0) {
-            const device half* kp = keys + (tok * kvh + g) * D + simd_lid * qk_per_thread;
-            const device half* vp = values + (tok * kvh + g) * D + simd_lid * v_per_thread;
-            for (int j = 0; j < qk_per_thread; j++) k[j] = kp[j];
-            for (int j = 0; j < v_per_thread; j++) v[j] = vp[j];
+            auto kp = (const device half4*)(keys + (tok * kvh + g) * D + simd_lid * qk_per_thread);
+            auto vp = (const device half4*)(values + (tok * kvh + g) * D + simd_lid * v_per_thread);
+            float4 k0 = float4(kp[0]), k1 = float4(kp[1]), v0 = float4(vp[0]), v1 = float4(vp[1]);
             for (int h = 0; h < G; h++) {
                 U score = 0;
-                for (int j = 0; j < qk_per_thread; j++) score += qr[h][j] * k[j];
+                score += qr[h][0].x * k0.x; score += qr[h][0].y * k0.y;
+                score += qr[h][0].z * k0.z; score += qr[h][0].w * k0.w;
+                score += qr[h][1].x * k1.x; score += qr[h][1].y * k1.y;
+                score += qr[h][1].z * k1.z; score += qr[h][1].w * k1.w;
                 score = simd_sum(score);
-                U new_max = max(max_score[h], score);
-                U factor = fast::exp(max_score[h] - new_max);
-                U exp_score = fast::exp(score - new_max);
-                max_score[h] = new_max;
+                // One of the two exponentials is always exp(0) = 1.
+                U diff = max_score[h] - score, other = fast::exp(-abs(diff));
+                U factor = diff < 0 ? other : 1, exp_score = diff < 0 ? 1 : other;
+                max_score[h] = max(max_score[h], score);
                 sum_exp_score[h] = sum_exp_score[h] * factor + exp_score;
-                for (int j = 0; j < v_per_thread; j++) o[h][j] = o[h][j] * factor + exp_score * v[j];
+                o[h][0] = o[h][0] * factor + exp_score * v0;
+                o[h][1] = o[h][1] * factor + exp_score * v1;
             }
         }
     }
@@ -122,7 +125,7 @@ _INDEXED_SOURCE = """
         U total = simd_sum(sum_exp_scores[simd_lid] * factor);
         U res[v_per_thread];
         for (int i = 0; i < v_per_thread; i++) {
-            outputs[simd_lid * BD + simd_gid] = o[h][i];
+            outputs[simd_lid * BD + simd_gid] = o[h][i/4][i%4];
             threadgroup_barrier(mem_flags::mem_threadgroup);
             res[i] = simd_sum(outputs[simd_gid * BD + simd_lid] * factor);
             res[i] = total == 0 ? res[i] : (res[i] / total);

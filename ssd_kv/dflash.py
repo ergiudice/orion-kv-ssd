@@ -206,12 +206,17 @@ class Draft:
         """Candidates (n, K) for the n positions after `anchor`, and the score
         of each one after each candidate of the previous position (n, K, K)."""
         hidden = self._forward([anchor] + [self.mask_token] * n, start)[1:]
+        return self._choices(hidden, mx.array([anchor] * self.top_k))
+
+    def _choices(self, hidden, before):
+        """_lattice for some consecutive positions; `before`: the candidates
+        of the position that precedes them."""
         logits = self._logits(hidden)
         cand = mx.argpartition(-logits, self.top_k - 1, axis=1)[:, :self.top_k]
         unary = mx.take_along_axis(logits, cand, axis=1)
         gate = self._mm("selector_hidden", hidden)                                     # (n, rank)
         succ = self.vec["selector_successor"][cand].astype(mx.float32)                 # (n, K, rank)
-        prev_ids = mx.concatenate([mx.array([[anchor]] * self.top_k).T, cand[:-1]])     # (n, K)
+        prev_ids = mx.concatenate([before[None].astype(cand.dtype), cand[:-1]])         # (n, K)
         pred = self.vec["selector_predecessor"][prev_ids].astype(mx.float32)           # (n, K, rank)
         scores = (pred * gate[:, None]) @ succ.transpose(0, 2, 1) + unary[:, None]     # (n, Kprev, K)
         mx.eval(cand, scores)

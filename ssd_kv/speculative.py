@@ -308,20 +308,28 @@ class Pace:
     """Seconds of a pass over n tokens, as a line a + b n fitted to the recent
     passes: the machine, the context and the expert cache all move it. Until
     the passes differ in length it keeps the shape measured on the M4 at 8 GiB,
-    0.53 + 0.47 n single steps (results/migliorie-24dec/calibra.py)."""
+    0.53 + 0.47 n single steps (results/migliorie-24dec/calibra.py). From the
+    fifth on a token costs 0.6 of the first ones: verify() then works in two
+    groups (results/scrivi-26dec/pari.py)."""
     SHAPE = 0.53, 0.47
+    KNEE, BEYOND = 4, 0.6
 
     def __init__(self, decay=0.97):
         self.decay, self.sums = decay, [0.0]*5   # 1, n, n*n, t, n*t
+
+    def _size(self, n):
+        return min(n, self.KNEE) + self.BEYOND*max(0, n - self.KNEE)
 
     def add(self, n, seconds):
         # A pass that waited for something else must not bend the line.
         if self.sums[0]:
             seconds = min(seconds, 3*self(n))
+        n = self._size(n)
         self.sums = [self.decay*x + y for x, y in
                      zip(self.sums, (1, n, n*n, seconds, n*seconds))]
 
     def __call__(self, n):
+        n = self._size(n)
         one, sn, snn, st, snt = self.sums
         a, b = self.SHAPE
         if not one:
@@ -346,11 +354,12 @@ class ExactLookup:
     With a DFlash-2 draft on the session (qwen4_dflash.py) new text is proposed
     too, wherever a long repeat is not found."""
 
-    def __init__(self, session, text, width=15, ngram=3):
+    def __init__(self, session, text, width=31, ngram=3):
         self.s, self.width = session, width
         self.repeats = Repeats(text, ngram)
         self.fed = []
-        self.rates = [0.5, 0.8]        # short and long matches
+        # Tokens copied right and copies cut short, for short and long matches.
+        self.right, self.wrong = [2.0, 8.0], [2.0, 2.0]
         self.pace = Pace()
         self.draft = getattr(session, "draft", None)
         # single steps saved per proposal asked, how many asked, tokens to wait
@@ -369,8 +378,17 @@ class ExactLookup:
         if self.asked >= 24 and self.gain < -0.08:
             self.gain, self.asked, self.pause = 0.0, 0, 32
 
+    def _learn(self, kind, accepted, asked):
+        """The chance that a copied token is right counts the tokens, half of
+        the weight on the last 40: a copy of 28 says more than one of 1
+        (results/scrivi-26dec/politica2.py)."""
+        keep = 0.5 ** ((accepted + 1) / 40)
+        self.right[kind] = self.right[kind]*keep + accepted
+        self.wrong[kind] = self.wrong[kind]*keep + (accepted < asked)
+
     def _width(self, room, kind):
-        a, best, value = min(self.rates[kind], 0.99), 0, 1 / self.pace(1)
+        rate = self.right[kind] / (self.right[kind] + self.wrong[kind])
+        a, best, value = min(rate, 0.99), 0, 1 / self.pace(1)
         for w in range(1, room + 1):
             speed = (1 - a ** (w + 1)) / (1 - a) / self.pace(w + 1)
             if speed > value:
@@ -384,15 +402,21 @@ class ExactLookup:
         if self.pause:
             self.pause -= 1
             return []
-        drafts, sure = self.draft.chain(token, len(self.s.tokens), room)
-        best, value, chance, expected = 0, 1 / self.pace(1), 1.0, 1.0
-        for w, p in enumerate(sure, 1):
-            chance *= p ** 1.5
-            expected += chance
-            speed = expected / self.pace(w + 1)
-            if speed > value:
-                best, value = w, speed
-        return drafts[:best]
+        def cut(sure):
+            best, value, chance, expected = 0, 1 / self.pace(1), 1.0, 1.0
+            for w, p in enumerate(sure, 1):
+                chance *= p ** 1.5
+                expected += chance
+                speed = expected / self.pace(w + 1)
+                if speed > value:
+                    best, value = w, speed
+            return best
+        # Each proposal adds less than the one before: when the last one seen
+        # does not pay, hardly any after it does, even at the lower cost from
+        # the fifth token on. Stopping early never changes the answer.
+        drafts, sure = self.draft.chain(token, len(self.s.tokens), room,
+                                        lambda sure: cut(sure) == len(sure))
+        return drafts[:cut(sure)]
 
     def iter_tokens(self, logits, limit, stops=()):
         s, st = self.s, self.stats
@@ -428,7 +452,7 @@ class ExactLookup:
                     self._weigh(-spent / self.pace(1))
                 elif room > 0:
                     # Not worth it now: let the estimate recover slowly.
-                    self.rates[kind] = min(0.8, self.rates[kind] + 0.02)
+                    self.wrong[kind] = max(self.right[kind] / 4, self.wrong[kind] * 0.95)
                 self.fed += held
                 continue
             best = [mx.argmax(y).item() for y in s.verify([token, *drafts])]
@@ -445,8 +469,7 @@ class ExactLookup:
                 st["model_drafted"] += len(drafts)
                 st["model_accepted"] += accepted
             else:
-                self.rates[kind] = Speculator._ema(self.rates[kind],
-                                                   accepted / min(accepted + 1, len(drafts)))
+                self._learn(kind, accepted, len(drafts))
             st["cycles"] += 1
             st["drafted"] += len(drafts)
             st["accepted"] += accepted

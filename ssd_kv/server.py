@@ -519,9 +519,9 @@ class Engine:
         return n
 
     # Lines where the system prompts of one agent start to differ: the project's
-    # instructions, then the date and the folder.
-    PROJECT = re.compile(r"^Instructions from: ", re.M)
-    TODAY = re.compile(r"^[ \t]*(?:(?:today'?s|current) date\b[^:\n]{0,20}:|<env>|<cwd>|"
+    # instructions, then the date and the folder. OpenCode, then Hermes Agent.
+    PROJECT = re.compile(r"^(?:Instructions from: |# Project Context$)", re.M)
+    TODAY = re.compile(r"^[ \t]*(?:(?:today'?s|current) date\b[^:\n]{0,20}:|Conversation started: |<env>|<cwd>|"
                        r"(?:(?:primary|current) )?working directory\b[^:\n]{0,20}:)", re.M | re.I)
 
     def _openings(self, session, ids):

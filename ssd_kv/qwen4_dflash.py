@@ -44,6 +44,7 @@ def rename(key):
 
 class Draft(Block):
     causal = True
+    LOOK = 3        # most passes verify two or three proposals
     traditional = False
     bits = 8
 
@@ -147,19 +148,26 @@ class Draft(Block):
             self.inject(rows, start)
 
     # -- proposals -----------------------------------------------------------
-    def chain(self, anchor, start, n):
-        """Up to n tokens after `anchor`, and how sure the selector is of each."""
+    def chain(self, anchor, start, n, worth=None):
+        """Up to n tokens after `anchor`, and how sure the selector is of each.
+        The output matrix costs more than the network: with `worth` it reads
+        the first LOOK positions, and the others only if worth(sure) says so."""
         self.flush()
         n = min(n, self.block - 1)
         if n < 1 or self.kv_end != start:
             return [], []
-        cand, scores = self._lattice(anchor, start, n)
-        tokens, sure, j = [], [], 0
-        for p in range(n):
-            row = scores[p, j]
-            j = int(np.argmax(row))
-            tokens.append(int(cand[p, j]))
-            sure.append(float(1 / np.exp(row - row[j]).sum()))
+        hidden = self._forward([anchor] + [self.mask_token] * n, start)[1:]
+        before, tokens, sure, j = mx.array([anchor] * self.top_k), [], [], 0
+        for part in (hidden[:self.LOOK], hidden[self.LOOK:]) if worth else (hidden,):
+            if not len(part) or tokens and not worth(sure):
+                break
+            cand, scores = self._choices(part, before)
+            for ids, table in zip(cand, scores):
+                row = table[j]
+                j = int(np.argmax(row))
+                tokens.append(int(ids[j]))
+                sure.append(float(1 / np.exp(row - row[j]).sum()))
+            before = mx.array(cand[-1])
         return tokens, sure
 
 

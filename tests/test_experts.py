@@ -234,9 +234,9 @@ def test_rows_computed_together_keep_the_bits_of_single_steps(monkeypatch, kinds
         xs = [mx.array(rng.normal(size=(1, 2048)).astype(np.float16)) for _ in range(3)]
         ids = [mx.array(rng.choice(16, 8, replace=False)[None]) for _ in xs]
         prob = [mx.softmax(mx.array(rng.normal(size=(1, 8)).astype(np.float32)), axis=1) for _ in xs]
-        together = bank.compute_rows(0, xs, list(zip(ids, prob)))
+        together = bank.compute_rows(0, *map(mx.concatenate, (xs, ids, prob)))
         mx.eval(together)
-        for x, i, p, y in zip(xs, ids, prob, together):
+        for x, i, p, y in zip(xs, ids, prob, together[:, None]):
             alone = bank.compute(0, x, (i, p))
             assert mx.all(mx.isfinite(alone)).item() and mx.array_equal(alone, y).item()
     finally:
@@ -268,3 +268,167 @@ def test_tokens_sharing_a_dispatch_keep_the_bits_of_single_tokens():
         same([[a.reshape(1, -1) for a in qwen4.shared_expert(r, w)] for r in rows],
              [a.reshape(n, -1) for a in qwen4.shared_rows(h, w)])
         same([qwen4.route(r, w) for r in rows], qwen4.route(h, w, wait=False))
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="Metal")
+def test_consecutive_tokens_in_one_recurrent_call_keep_the_bits_of_single_steps():
+    """delta_state with `each`: outputs, convolution tail and recurrent state."""
+    from ssd_kv import qwen4
+    rng = np.random.default_rng(11)
+    def weight(*shape, scale=.05, kind='f2'):
+        return mx.array(rng.normal(scale=scale, size=shape).astype(kind))
+    w = {'ssm_conv1d': weight(8192, 4), 'ssm_beta_alpha': weight(64, 2048), 'ssm_norm': weight(128, kind='f4'),
+         'ssm_a': -mx.abs(weight(32, scale=1, kind='f4')) - 1, 'ssm_dt.bias': weight(32, kind='f4')}.__getitem__
+    for n in (2, 5, 33):
+        x, z = weight(n, 2048, scale=1), weight(n, 8192 + 4096, scale=1)
+        start = qwen4.delta_state(x[:1], z[:1], w, (None, None))[1]
+        state, out = start, []
+        for r in range(n):
+            y, state = qwen4.delta_state(x[r:r+1], z[r:r+1], w, state)
+            out.append(y)
+        together, end = qwen4.delta_state(x, z, w, start, qwen4.each)
+        for alone, batch in ((mx.concatenate(out), together), *zip(state, end)):
+            np.testing.assert_array_equal(np.asarray(alone), np.asarray(batch))
+
+
+def test_buffers_of_experts_that_do_not_stay_serve_the_next_layer(monkeypatch):
+    bank = _bank(monkeypatch, False)
+    bank._read_into = lambda spec, e, view: view.__setitem__(slice(None), bytes([e]) * len(view))
+    try:
+        bank.capacity[:2] = [8, 8]
+        bank.layout = [[(*spec[:-1], 1) for spec in layer] for layer in bank.layout]    # as _bank stores them
+        first = tuple(range(8))
+        for layer in (0, 1):
+            list(bank.active_rows(layer, [first])[1])
+        bank.lend(True)
+        def missing(layer):
+            ready, arriving = bank.active_rows(layer, [first, tuple(range(20, 28))])
+            return {e: parts for e, parts in arriving}
+        one = missing(0)
+        kept = [id(p) for parts in one.values() for p in parts]
+        two = missing(1)
+        assert sorted(two) == sorted(one) and {id(p) for parts in two.values() for p in parts} == set(kept)
+        assert all((np.asarray(p) == e).all() for e, parts in two.items() for p in parts)
+        assert not set(kept) & {id(p) for layer in (0, 1) for parts in bank.rows[layer].values() for p in parts}
+        bank.lend(False)
+        assert not bank.spare and bank.lent is None
+    finally:
+        bank.close()
+
+
+def test_experts_in_memory_are_copied_instead_of_read(tmp_path):
+    """The prefill's packed rows are the same bytes, wherever they come from."""
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+    from ssd_kv.gguf_weights import Weights
+    data = np.random.default_rng(4).integers(0, 256, (40, 1000), dtype=np.uint8)
+    path = tmp_path/"pesi"
+    path.write_bytes(b"x"*32 + data.tobytes())
+    w = Weights.__new__(Weights)
+    w.file, w.bytes, w.calls = path.open("rb", buffering=0), Counter(), Counter()
+    w.readers = w.scatter = ThreadPoolExecutor(2)
+    runs = [(2, 1), (5, 7), (20, 20)]
+    rows = [2, *range(5, 12), *range(20, 40)]
+    for have in ((), (2,), (5, 11), (20, 21, 39), rows):
+        w.bytes.clear()
+        out = w._gather("k", runs, 32, 1000, "experts", {r: data[r].copy() for r in have})()
+        np.testing.assert_array_equal(out.reshape(-1, 1000), data[rows])
+        assert w.bytes["experts"] == (len(rows)-len(have))*1000
+    w.readers.shutdown()
+    w.file.close()
+
+
+def test_global_lru_with_more_arrivals_than_room(monkeypatch):
+    # The experts still arriving take room too, and none of them can leave yet.
+    bank = _bank(monkeypatch, False, True)
+    try:
+        size = bank.sizes[2]
+        bank.limit = 20*size
+        rows = [tuple(range(at, at+8)) for at in range(0, 160, 8)]
+        ready, missing = bank.active_rows(2, rows)
+        assert not ready
+        arrived = dict(missing)
+        assert sorted(arrived) == list(range(160))
+        assert len(bank.rows[2]) == 20 and bank.held == bank.limit
+    finally:
+        bank.close()
+
+
+def test_a_second_group_finds_what_the_first_was_lent_untouched(monkeypatch):
+    # Two groups of tokens, the second a layer behind (Qwen4._staggered).
+    bank = _bank(monkeypatch, False)
+    try:
+        bank.capacity[:] = [0]*40
+        monkeypatch.setattr('numpy.empty', np.zeros)    # whole buffers: only those are reused
+        value = lambda parts: [int(p[0].item()) for p in parts]
+        bank.lend(True)
+        first = dict(bank.active_rows(2, [range(8)])[1])
+        ahead = dict(bank.active_rows(3, [range(20, 28)])[1])     # first group, next layer
+        assert {id(p[0]) for p in ahead.values()} == {id(p[0]) for p in first.values()}
+        second = dict(bank.active_rows(2, [range(8)], (), 1)[1])
+        assert not {id(p[0]) for p in ahead.values()} & {id(p[0]) for p in second.values()}
+        assert all(value(p) == [e, 0, 255-e] for group in (ahead, second) for e, p in group.items())
+        bank.lend(False)
+        # Without lending, an expert the first group holds is not read again.
+        held = dict(bank.active_rows(2, [range(8)])[1])
+        ready, missing = bank.active_rows(2, [range(4, 12)], held)
+        assert set(ready) == {4, 5, 6, 7} and [e for e, _ in missing] == [8, 9, 10, 11]
+        assert ready[4] is held[4]
+    finally:
+        bank.close()
+
+
+@pytest.mark.parametrize('kept', [1, 3, 5, 7])
+def test_two_groups_of_tokens_leave_what_one_would(monkeypatch, kept):
+    """Every layer sees the second group after the first, and commit() finds
+    one trial whatever part of it stays."""
+    from types import SimpleNamespace
+    from ssd_kv import qwen4
+    monkeypatch.setattr(qwen4, 'mix_rows', lambda x, *_: x)
+    monkeypatch.setattr(qwen4, 'delta_state', lambda h, z, w, before, times: (None, before+mx.sum(h)))
+
+    def run(split):
+        m = qwen4.Qwen4.__new__(qwen4.Qwen4)
+        order, seen = [], {}
+        m.closed, m.tokens, m.expert_counts, m.taps = False, [1, 2, 3], [], {}
+        m.states, m.ple_state = {5: mx.array(0.)}, mx.zeros((9,))
+        m.sparse = {7: SimpleNamespace(bank=None, tail=None)}
+        m.draft = SimpleNamespace(targets=[4], note=lambda at, taps: seen.update(taps=taps[0].tolist()))
+        m.cache = SimpleNamespace(positions=[3]*2, check_step=lambda *a, **k: None)
+        m.bank = SimpleNamespace(resize=lambda: None, advance=lambda n: None)
+        m.weights = SimpleNamespace(dense=None, embedding=lambda key, ids: mx.array(ids, mx.float32)[:, None],
+                                    matvecs=lambda key, rows: [r[None, :, 0] for r in rows])
+        m._claim = lambda: None
+        m.close = lambda: None
+        m.ngram_rows = lambda tokens, count, cuts: list(cuts)
+
+        def verify_layer(i, rows, tables, trial, near=(), group=0):
+            order.append((i, group, len(rows), sorted(near)))
+            row = rows[:, 0, 0]
+            if i == 1:
+                trial['ple'] = mx.concatenate([m.ple_state, row])
+                m.ple_state = trial['ple'][-9:]
+            if i == 4:
+                trial['taps'][i] = row
+            if i == 5:
+                trial['states'][i] = row, row, m.states[i]
+                m.states[i] = m.states[i] + mx.sum(row)
+            if i == 7:
+                before = len(seen.setdefault('index', []))
+                seen['index'] += row.tolist()
+                trial['index'][i] = [(before+r, before+r+1) for r in range(len(row))]
+            return lambda: rows+1, {i: None}
+        m.verify_layer = verify_layer
+        monkeypatch.setattr(qwen4, 'SPLIT_MIN', 4 if split else 100)
+        out = [y.tolist() for y in m._rows([10, 20, 30, 40, 50, 60, 70], 7)]
+        m.commit(kept)
+        return order, (out, m.tokens, m.cache.positions, m.states[5].item(), m.ple_state.tolist(),
+                       m.sparse[7].bank, m.sparse[7].tail, seen)
+
+    whole, split = run(False), run(True)
+    assert whole[1] == split[1]
+    assert [n for _, _, n, _ in whole[0]] == [7]*40
+    at = {(i, group): n for n, (i, group, *_) in enumerate(split[0])}
+    assert len(at) == 80 and {n for _, _, n, _ in split[0]} == {4, 3}
+    assert all(at[i, 0] < at[i, 1] and at[i+1, 0] < at[i, 1] for i in range(39))
+    assert all(near == ([i] if group else []) for i, group, _, near in split[0])

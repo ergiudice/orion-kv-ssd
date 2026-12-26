@@ -91,6 +91,17 @@ Il prompt di OpenCode cambia tra una cartella e l'altra solo verso la fine: le i
 
 I primi 60 token (27 con Qwen4, risposta completa) sono identici nelle prove con lo stesso prompt. Le tre cartelle insieme occupano 1,2 GB con Qwen4 e 2,0 GB con Defiant, entro il limite di 24 GiB. Dati in `results/cartelle-24dec/`.
 
+Dal 25 dicembre 2026 vale anche per Hermes Agent, che intesta le stesse parti in altro modo (`# Project Context`, `Conversation started:`). Le istruzioni arrivano al modello intere. Qwen4, server riavviato a ogni caso, risposta completa, una prova per caso, risposte identiche:
+
+| Chat nuova di Hermes, in ordine | Prima | Ora |
+|---|---:|---:|
+| Progetto con istruzioni, prima volta in assoluto, 16.449 token | 70,7 s | 78,9 s |
+| Istruzioni del progetto cambiate in fondo | 15,8 s | 15,5 s |
+| Altro progetto, 16.488 token | 70,4 s | 36,9 s |
+| Cartella senza istruzioni, 11.661 token | 53,2 s | 12,5 s |
+
+Una chat nuova nella stessa cartella e nello stesso giorno risponde in 3,7 s, in un'altra cartella o in un altro giorno in circa 12, come prima. La prima volta costa circa 8 s in più, per salvare le parti comuni. Script in `results/brevi-25dec/` (`hermes_nuove.py`).
+
 ## OpenCode
 
 `Avvia Orion.command` usa la configurazione [scripts/opencode.json](../scripts/opencode.json) tramite `OPENCODE_CONFIG`, senza modificare quella personale. Con Qwen4 parte dal modello senza ragionamento (`ORION_MODE=-nothink`). Le istruzioni aggiuntive si leggono da `~/Library/Caches/Orion/opencode.md`, che l'avvio copia ogni volta: a mano serve prima `cp scripts/opencode-orion.md ~/Library/Caches/Orion/opencode.md`. Con il server sulla porta 8080:
@@ -147,7 +158,7 @@ auth:
 
 **App desktop.** Il pacchetto per Mac con Apple Silicon è su [hermesagent.com/desktop](https://hermesagent.com/desktop): apri il DMG e copia `Hermes Agent.app` in Applicazioni (2,4 GB). Usa la stessa configurazione, le stesse conversazioni e la stessa memoria del Terminale, quindi basta il file qui sopra. La voce «Hermes Agent, app desktop» di `Avvia Orion.command` apre il server sulla porta 8080, imposta il modello scelto e apre l'app. Se Hermes è collegato a un altro fornitore, l'avvio non lo cambia. Provata con l'app 1.1.1 e Qwen4: due domande passate dal servizio condiviso con l'app, compresa la lettura di un file sulla Scrivania. La finestra dell'app non è stata usata a mano.
 
-Se apri l'app da sola, il suo servizio parte da macOS e deve chiedere un permesso per le cartelle in Scrivania, Documenti e Download: finché nessuno risponde, la chat resta ferma senza errori. Aprendola da `Avvia Orion.command` il servizio usa i permessi del Terminale e si chiude con quella finestra.
+Se apri l'app da sola, macOS può tenere in attesa il suo servizio e la finestra resta su «loading». Anche quando parte, deve chiedere un permesso per le cartelle in Scrivania, Documenti e Download: finché nessuno risponde, la chat resta ferma senza errori. `Avvia Orion.command` avvia il servizio con i permessi del Terminale, sostituendo quello dell'app se è già aperta, e lo chiude con quella finestra.
 
 **Con Qwen4 su una copia di questo progetto**, 25 dicembre 2026, una prova per versione (`results/lunga-25dec/hermes*`):
 
@@ -156,9 +167,20 @@ Se apri l'app da sola, il suo servizio parte da macOS e deve chiedere un permess
 | Trovare un bug nel codice partendo dai test falliti | non risolto in 1.800 e 2.700 s, 41 e 137 richieste | risolto in 2.223 s, la modifica giusta di una riga |
 | Scrivere uno script con i suoi test | non provato | 210 s, 4 test superati, più un'opzione non richiesta |
 
-Tutte le richieste sono arrivate in fondo, fino a 80.000 token. Fra la seconda e la terza prova sono cambiati il riconoscimento dei [giri a vuoto](#quando-un-agente-gira-a-vuoto) e la lettura dei [messaggi brevi](qwen4.md#messaggi-brevi-in-una-chat-aperta). Una sola riuscita non garantisce le successive. La prima risposta di una sessione nuova può richiedere un minuto e mezzo, per leggere le istruzioni di Hermes.
+Tutte le richieste sono arrivate in fondo, fino a 80.000 token. Fra la seconda e la terza prova sono cambiati il riconoscimento dei [giri a vuoto](#quando-un-agente-gira-a-vuoto) e la lettura dei [messaggi brevi](qwen4.md#messaggi-brevi-in-una-chat-aperta). Una sola riuscita non garantisce le successive. La prima lettura delle istruzioni di Hermes richiede circa un minuto, [le chat successive molto meno](#cartelle-nuove).
 
 Hermes manda 19 strumenti e circa 48.000 caratteri di istruzioni. Il contesto lo legge da `/v1/models`.
+
+**Con le ottimizzazioni del 25 e 26 dicembre**, stessi due compiti dal vivo: 192 e 1.065 s, codice corretto. Il secondo non si confronta con i 2.223 s di prima, perché Hermes ha preso una strada più corta (33 richieste invece di 41, metà del testo). Il confronto vero rigioca le stesse richieste con il codice del 25 dicembre, prima dei messaggi brevi, e con quello nuovo (`results/scrittura-26dec/rigioca.py`, dati in `results/lunga-25dec/hermes4/`):
+
+| Stesse richieste, risposte identiche fra le versioni | Prima | Ora |
+|---|---:|---:|
+| Passi 1–17, due prove alternate | 444 e 444 s | 424 e 422 s (−5%) |
+| di cui 2–5, messaggi brevi e scrittura | 97 e 97 s | 82 e 81 s (−16%) |
+| di cui 8–17, file da 1.400–6.200 token | 225 e 226 s | 226 e 226 s |
+| Passi 25–33, molta scrittura, una prova | 667 s | 621 s (−7%) |
+
+Con la [lettura dei file](qwen4.md#file-letti-in-una-chat-aperta) del 26 dicembre anche i passi 8–17 scendono, da 232 a 185 s (−20%): 12–29 s l'uno invece di 16–33, stesse risposte. Una prova per versione, ripartendo dal passo 7 (`results/file-26dec/rigioca.py`). Gli altri passi non sono stati rigiocati. I passi 25–33 ripartono da una lettura unica di 49.498 token, quindi il testo può differire da quello dal vivo: gli ultimi bit dipendono da come il prompt è diviso.
 
 Con macOS 27 e il Mac sotto carico, `hermes` da solo può fermarsi con «Gateway starting: deadline»: launchd rimanda l'avvio del suo processo di servizio. L'avvio di Orion lo fa partire direttamente, anche per l'app desktop. Dal Terminale basta aprire prima `hermes gateway run --quiet --idle-exit --sessions-only` in un'altra finestra.
 
@@ -249,7 +271,7 @@ Defiant 9B con OpenCode 2.2, M4 24 GiB, 10,8 GB di swap già in uso alla fine de
 ## Limiti
 
 - Una richiesta alla volta: le altre aspettano in coda.
-- Qwen4 legge un messaggio sotto i 192 token a gruppi fino a 32 (95 token: 8 s, prima 17–20), quelli più lunghi con un costo fisso di 9–14 s per espandere gli esperti. Defiant resta il più rapido per gli agenti.
+- Qwen4 legge un messaggio sotto i 192 token uno strato alla volta, [in due gruppi sfalsati](qwen4.md#disco-e-gpu-insieme-26-dicembre-2026) (150 token: circa 4 s), quelli più lunghi [come un file](qwen4.md#file-letti-in-una-chat-aperta) (400 token: circa 5 s). Defiant resta il più rapido per gli agenti.
 - Con Qwen4 ogni nuovo messaggio dell'utente fa rileggere il lavoro del turno precedente (risposte e risultati degli strumenti): il template ufficiale toglie il ragionamento dai turni passati, anche quando è vuoto, quindi il testo cambia davvero. Nelle prove 38–129 s. Dal 24 dicembre 2026 lo fa subito dopo aver risposto, mentre leggi: se rispondi prima che finisca, aspetti il resto. Dentro lo stesso turno il riuso è completo.
 - Il primo prompt di un agente viene letto per intero solo la prima volta (per OpenCode circa 9.480 token: 50 s con Defiant, 70 s con Qwen4). Poi arriva dal disco, e nelle [cartelle nuove](#cartelle-nuove) si legge solo ciò che cambia.
 - Solo contenuti di testo, niente immagini.

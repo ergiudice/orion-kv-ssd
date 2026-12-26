@@ -133,7 +133,7 @@ class Counter:
 def test_any_proposal_gives_the_greedy_text(right, limit):
     rng = np.random.default_rng(limit)
 
-    def chain(anchor, start, n):
+    def chain(anchor, start, n, worth=None):
         out, t = [], anchor
         for _ in range(min(n, 7)):
             t = (t*7+3) % V if rng.random() < right else int(rng.integers(V))
@@ -178,3 +178,14 @@ def test_the_draft_rests_only_after_a_long_loss():
     spec.pause, spec.t_plain = 5, 1.0
     assert len(list(spec.iter_tokens(mx.eye(V)[1], 8))) == 8
     assert len(asked) == 1 and spec.pause == 0
+
+
+def test_looking_at_the_first_positions_gives_the_same_proposals(draft):
+    x = features(12)
+    feed(draft, x, 0, [12])
+    whole = draft.chain(5, 12, 7)
+    for stop in (3, 7):
+        seen = []
+        tokens, sure = draft.chain(5, 12, 7, lambda sure: seen.append(len(sure)) or stop > 3)
+        assert tokens == whole[0][:stop] and np.allclose(sure, whole[1][:stop]) and seen == [3]
+    assert draft.chain(5, 12, 2, lambda sure: 1/0)[0] == whole[0][:2]

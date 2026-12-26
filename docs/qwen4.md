@@ -48,7 +48,7 @@ Il test qui sopra usa il prompt sintetico sul colore. Per ripetere il confronto 
 
 ## Cosa passa tra SSD e memoria unificata
 
-- Il router seleziona otto esperti su 256 per token in ciascuno dei 40 strati. Durante il prefill si leggono una volta per strato gli esperti distinti richiesti. Il prefill usa matrici FP16 temporanee. In generazione la baseline rilegge le sole matrici selezionate. Il profilo adattivo riutilizza le matrici compresse e può leggere in anticipo alcuni esperti.
+- Il router seleziona otto esperti su 256 per token in ciascuno dei 40 strati. Durante il prefill si leggono una volta per strato gli esperti distinti richiesti. Il prefill espande gli esperti in FP16 a gruppi di 16, oppure li moltiplica compressi, con gli stessi bit ([come](#file-letti-in-una-chat-aperta)). In generazione la baseline rilegge le sole matrici selezionate. Il profilo adattivo riutilizza le matrici compresse e può leggere in anticipo alcuni esperti.
 - Le tabelle di embedding restano sul disco. Per ciascun blocco si leggono le sole righe distinte indicate dai token o dagli hash di bigrammi e trigrammi. I pesi densi già usati, l’uscita, gli stati ricorrenti e l’indice QSA rimangono in memoria.
 - I dieci strati con attenzione sparsa usano l’indice appreso del modello. Per ogni query si scelgono fino a 512 gruppi completi di quattro token, più la coda parziale. Solo le pagine necessarie vengono recuperate e gli indici sono rimappati prima dell’attenzione. Le pagine recenti e quelle riutilizzate possono evitare una lettura. Lo stesso file temporaneo non viene condiviso fra richieste.
 - Durante il prefill si conservano le attivazioni del prefisso e la KV dello strato corrente. Il formato della KV su disco influisce sulla generazione successiva. Il primo token viene calcolato prima di dover rileggere le pagine compresse. Il profilo usa pagine da 32 token, 8 MiB per anello e trasferimenti, fino a 32 MiB di riuso e 2 GiB di limite su file.
@@ -122,7 +122,7 @@ Dal 24 dicembre 2026, stessi bit di prima. A 8 GiB il profilo mostrava dal 30 al
 - **La GPU non aspetta.** Appena il router sceglie, partono insieme la lettura degli esperti mancanti e il calcolo di quelli già in RAM. Un esperto comune a più token si decodifica una volta.
 - **Lettura sul posto.** Il file viene letto direttamente nella memoria dell'esperto che esce dalla cache, senza copie. Quell'esperto non serve al passaggio in corso e la GPU ha già finito di usarlo.
 - **Un token alla volta** segue la stessa strada: 154 → 129 e 174 → 143 ms, alternando i due percorsi sullo stesso testo. L'anticipo degli esperti (`--no-expert-prefetch`) riguarda ormai solo le sessioni con `--head-index`.
-- **Quanti token proporre** dipende dal tempo misurato dei passaggi recenti, una retta che segue macchina e contesto (`speculative.Pace`), non più da una formula fissa.
+- **Quanti token proporre** dipende dal tempo misurato dei passaggi recenti, una retta che segue macchina e contesto (`speculative.Pace`, dal 26 dicembre più bassa oltre i 4 token), non più da una formula fissa.
 - **Lettura del prompt.** Le righe sparse della tabella di n-grammi si leggono con 16 lettori invece che una alla volta, le tre matrici degli esperti insieme.
 
 | M4 24 GiB, budget 8 GiB, DFlash-2 attivo | Prima | Dopo |
@@ -165,19 +165,121 @@ Token identici sulle tre richieste, logits bit identici dopo 3.000 token a passi
 
 **Dove si ferma questa strada.** Un passaggio tiene in media da 2,0 a 2,6 token e dura 160–195 ms, più 27 per la bozza. Con quattro token che avanzano nel testo, circa un terzo del tempo è attesa del disco: anche una cache perfetta renderebbe meno di 1,5 volte.
 
+## Scrittura con la bozza, 26 dicembre 2026
+
+Stessi bit, budget 8 GiB. Una chat con tre domande, 200 token l'una, versioni alternate: da 11,9 e 12,2 a 12,4 e 12,8 tok/s, circa **+5%**. Tre richieste brevi (`pari.py`), due prove per versione: 10,7 → 11,1 tok/s. La lettura non cambia.
+
+- **Bozza in due tempi.** La matrice finale costa più della rete: 7 proposte 19 ms, 3 proposte 12. `Draft.chain` guarda le prime 3 posizioni e calcola le altre solo se l'ultima vista conviene ancora. Le proposte sono le stesse.
+- **Ricorrenza in una chiamata anche nella verifica.** Se una proposta viene rifiutata, `commit` ripete la ricorrenza sui soli token tenuti, dentro il passaggio successivo.
+- **Esperti già in RAM** copiati e non riletti quando arriva un messaggio da 192 token in su: a 6.000 token, 192 token leggono 7,4 GiB invece di 8,8.
+
+Logits identici a passi singoli, a gruppi di 1, 3, 4 e 8, con proposte sbagliate (3.000 token) e in 20 confronti a 6.000. Token identici in tutte le prove.
+
+**Provato e scartato** (`results/scrittura-26dec/`):
+
+| Idea | Esito |
+|---|---|
+| Budget automatico, da 8 a 12 GiB con RAM libera, esperti letti fuori dalla cache dei file (`F_NOCACHE`) | letture chieste dimezzate, ma 12,5 tok/s contro 12,2, come la sola bozza più leggera, e lettura dei messaggi da 9,7 a 11,3 s. Le prime prove non alternate davano +27%: era oscillazione del Mac. Codice in `experts-memoria-automatica.py` |
+| Indovinare sulla CPU gli esperti dello strato successivo dai conteggi | giusto 1 su 4 |
+| Inviare alla GPU gli esperti a gruppi invece che uno alla volta | +2 e +5 ms per verifica, cioè nessun guadagno |
+
+## Disco e GPU insieme, 26 dicembre 2026
+
+Stessi bit, budget 8 GiB, versioni alternate (prima, ora, ora, prima). Durante la scrittura circa metà del tempo era attesa dell'SSD, che legge già alla sua velocità massima con quattro lettori: né più lettori né pezzi più piccoli la cambiano (`letture.py`, `uno.py`).
+
+| Uso | Prima | Ora |
+|---|---:|---:|
+| Riscrivere un file cambiando un nome, 260 token, quattro prove per versione | 13,0–14,1 tok/s | 15,4–17,0 tok/s (+19%) |
+| Messaggio di 12 token, chat da 800 | 0,87 e 0,86 s | 0,67 e 0,66 s (−24%) |
+| Messaggio di 50 token | 2,26 e 2,13 s | 1,97 e 1,96 s (−10%) |
+| Messaggio di 150 token | 4,36 e 4,35 s | 3,62 e 3,66 s (−17%) |
+| Testo e codice nuovi con DFlash-2, 300 token, quattro prove per versione | 8,6–8,9 tok/s | 8,6–9,5 tok/s (+4% in media, vicino all'oscillazione fra prove; due delle quattro con i soli gruppi sfalsati) |
+
+- **Due gruppi sfalsati** (`Qwen4._staggered`). Da 4 token in su (`SPLIT_MIN`) la verifica si divide in due gruppi, il secondo uno strato indietro: mentre l'SSD legge gli esperti che mancano a uno, la GPU calcola l'altro. KV e stati ricorrenti arrivano al secondo come se il primo fosse già passato. A parità di testo 4 token scendono del 12%, 6 del 19%, 8 e 16 del 25%. Con 2 o 3 non si guadagna nulla, ed è il caso più comune nel testo nuovo.
+- **Anche i messaggi sotto i 192 token** (`Qwen4.read`). Ogni gruppo ha le proprie aree per gli esperti che non restano in cache, quindi il secondo può rileggerne alcuni: a 150 token le letture chieste salgono da 7,1 a 9,0 GiB. Il picco passa da 8,1 a 8,2 GiB, poco sopra il budget come prima.
+- **Copie più lunghe**, fino a 31 token invece di 15. La probabilità che una copia sia giusta ora pesa i token e non le passate: prima una copia riuscita da 28 contava quanto una da 1 e le successive erano troppo prudenti.
+- **Stima dei tempi** (`speculative.Pace`): dalla quinta riga un token costa circa 0,6 delle prime. Senza saperlo, dopo i primi passi freddi Orion sceglieva copie da 3 token.
+
+Token identici in tutte le prove. Logits identici fra le due versioni dopo messaggi da 5, 40, 120 e 191 token e dopo i passi seguenti, e contro i passi singoli a gruppi di 1, 3, 4, 8 e 11, con proposte sbagliate (3.000 token).
+
+**Corretto:** con `--global-experts` e poca memoria, un messaggio con molti esperti mancanti chiudeva la sessione. Ora quelli che non trovano posto si usano senza tenerli.
+
+**Provato e scartato** (`results/scrivi-26dec/`):
+
+| Idea | Esito |
+|---|---|
+| Prevedere gli esperti dallo stesso token, dalla stessa coppia di token o dallo strato precedente | giusti dall'11 al 31%, coprono al massimo il 18% dei mancanti |
+| Caricare la bozza senza lasciare 490 MiB occupati | nessun effetto: il budget se li riprende già alla prima lettura |
+| Margine di memoria da 480 a 128 MiB, 0,25 GiB di esperti in più | 7% di letture in meno, stessa velocità, picco più vicino al budget |
+| Tenere le aree prestate finché anche il secondo gruppo ha finito | meno riletture, stessa velocità, 0,25 GiB di picco in più |
+| Un solo nucleo Metal per due delle tre matrici di un esperto | stessi tempi, bit diversi |
+
 ## Messaggi brevi in una chat aperta
 
 Dal 25 dicembre 2026, stessi bit. Un agente manda a ogni passo il risultato di uno strumento, spesso meno di 200 token. Sotto i 192 token (`CHUNK_MIN`) Qwen4 li leggeva a gruppi di 32, uno per pagina della KV, e ogni gruppo ripercorreva tutti gli strati: gli stessi esperti uscivano dalla cache e si rileggevano. Per 189 token arrivavano dall'SSD circa 18 GiB, quanto tutti gli esperti del modello.
 
-Ora `Qwen4.read` finisce uno strato per tutto il messaggio prima di passare al successivo. Ogni esperto mancante si legge una volta. Righe, forme e gruppi dell'attenzione restano quelli di prima. Le pagine della KV si scrivono strato per strato nello stesso posto del file (`PageStore.expect`).
+- **Uno strato alla volta.** `Qwen4.read` finisce uno strato per tutto il messaggio prima di passare al successivo, così ogni esperto mancante si legge una volta (dal 26 dicembre [una volta per gruppo](#disco-e-gpu-insieme-26-dicembre-2026)). I gruppi dell'attenzione restano quelli di prima. Le pagine della KV si scrivono strato per strato nello stesso posto del file (`PageStore.expect`).
+- **Parti ricorrenti insieme.** La ricorrenza procede comunque token per token dentro la GPU: una sola chiamata al posto di 189 per strato dà gli stessi bit (`delta_state` con `each`, 16 prove con i pesi veri in `ricorrente.py`). Da sola rende circa il 6%.
+- **Memoria riusata.** Gli esperti che non restano in cache si leggono nelle stesse aree da uno strato all'altro (`ExpertCache.lend`), invece di crearne circa 4.800 per messaggio.
+- **Righe raccolte in una volta.** La somma degli 8 esperti di ogni token usa una sola raccolta per strato, non un ritaglio per token ed esperto (`compute_rows`). Vale anche per i token proposti dalla bozza.
 
 | M4 24 GiB, 8 GiB, senza bozza | Prima | Ora |
 |---|---:|---:|
-| 189 token, chat da 6.000 | 7,5–9,6 s, 16–20 GiB letti | 4,9–7,1 s, 6–8 GiB letti |
-| 100 token, chat da 6.000 | 4,2 s | 3,1 s |
-| 189 token, chat da 40.000 | 8,8–9,9 s, 19–20 GiB letti | 6,9–7,5 s, 7–8 GiB letti |
+| 189 token, chat da 6.000 | 7,5–9,6 s, 16–20 GiB letti | 4,2–5,8 s, 6–8 GiB letti |
+| 100 token, chat da 6.000 | 4,2 s | 2,5 s |
+| 189 token, chat da 40.000 | 10,2–11,2 s, 19–20 GiB letti | 5,2–5,9 s, 7–8 GiB letti |
+| Generazione con DFlash-2, tre richieste, due prove alternate | 10,4 e 10,6 tok/s | 11,2 e 11,2 tok/s |
 
-Logits identici in 28 confronti su 28, dopo ogni messaggio e dopo gli 8 token seguenti. Una prova per versione, tre o quattro messaggi per riga (uno per i 100 token). Script e dati in `results/brevi-25dec/`. Con 192 token o più il percorso non cambia.
+Logits identici in 28 confronti su 28, dopo ogni messaggio e dopo gli 8 token seguenti, e token identici nelle tre richieste. Tre o quattro messaggi da 189 token per riga, uno da 100. Script e dati in `results/brevi-25dec/`. Con 192 token o più il percorso non cambia.
+
+**Tra 192 e 511 token (26 dicembre 2026).** Il prefill non legge più in anticipo tutti gli esperti dello strato successivo (`WARM_MIN` = 512): ne servono meno della metà. Stessi bit, 192 token da 6,9 a 6,3 s, 384 da 8,0 a 7,7 s; a 768 la lettura anticipata conviene ancora (9,0 contro 9,9 s). Due messaggi per lunghezza, ordine alternato (`anticipo.py`). Vale solo per il primo prompt: dai successivi si anticipano gli esperti giusti, come sotto.
+
+**La soglia `CHUNK_MIN` resta a 192, provato.** Leggere a righe anche i messaggi più lunghi conviene solo fino a circa 600 token, per 1–2 s l'uno: tra lo 0,3 e l'1,3% del tempo stimato in sei sessioni registrate. Le risposte però cambiano: 4 su 4 diverse dal prefill entro 100 token, due già dal primo (`soglia.py`, `risposte.py`). Diverse non vuol dire peggiori, ma l'utente le vuole identiche.
+
+**Non si elimina:** quando un turno finisce, il formato di chat toglie i segnaposto del ragionamento dai messaggi passati, e il turno va riletto (fino a 18.600 token in una sessione di OpenCode). Orion lo fa in anticipo dopo la risposta, quindi si aspetta solo se la domanda successiva arriva subito.
+
+## File letti in una chat aperta
+
+Dal 26 dicembre 2026, stessi bit. Da 192 token in su un messaggio passa dal prefill, che costava 9–11 s anche per poche centinaia di token. Budget 8 GiB, due prove alternate per versione a 2.000 token di contesto, una a 20.000:
+
+| Messaggio | Prima | Ora |
+|---|---:|---:|
+| 400 token, chat da 3.400 | 9,2 e 9,0 s | 4,6 e 4,8 s (−48%) |
+| 1.400 token, chat da 2.000 | 11,4 e 11,7 s | 7,2 e 7,0 s (−39%) |
+| 4.000 token, chat da 3.800 | 20,8 e 20,6 s | 15,8 e 15,5 s (−24%) |
+| 1.400 token, chat da 20.000 | 13,0 s | 7,7 s (−41%) |
+| 9.000 token, chat da 21.400 | 40,4 s | 35,9 s (−11%) |
+| Prompt iniziale da 2.000 | 14,4 e 13,9 s | 10,3 e 10,2 s (−27%) |
+| Prompt iniziale da 20.000 | 73,2 s | 73,2 s |
+
+Quattro cambi:
+
+- **Esperti a gruppi di 16** (`Weights.through_experts`). Prima ogni strato allocava fino a 1,5 GiB per espandere tutti i suoi esperti e poi li liberava. Ora tre aree fisse si alternano: la GPU calcola un gruppo mentre arriva il successivo. Il picco del processo scende di 1,3–1,5 GiB sul prompt iniziale.
+- **Matrici dense dalla RAM.** Dopo il primo prompt restano in memoria compresse, ma ogni messaggio le rileggeva dal file.
+- **Lettura anticipata mirata** (`Qwen4.warm`). Si anticipano due strati, solo gli esperti che il prompt precedente ha usato e che non sono già in RAM, e ci si ferma quando il router ha scelto. Giusti circa 9 su 10. Anche le righe della tabella di n-grammi partono subito.
+- **Prodotto sui pesi compressi** (`gguf_metal.gather_product`). Fino a 128 righe per esperto in media, il nucleo Metal legge i blocchi GGUF e ripete le operazioni di `gather_mm` di MLX nello stesso ordine, senza espandere. Al primo uso confronta i bit con MLX: se non coincidono, per esempio con un'altra GPU o versione, torna all'espansione.
+
+Logits identici in 12 confronti su 12, dopo ogni messaggio e dopo i 16 token seguenti, e in `results/migliorie-24dec/bit.py` a 3.000 token.
+
+**Provato e scartato:** tenere 3,3–3,9 GiB di esperti in RAM durante la lettura invece di 1,4, usando la memoria liberata. Lettura più lenta del 3%, nessun vantaggio sui 16 token seguenti. Codice in `results/file-26dec/scartate/`, script e misure in `results/file-26dec/`.
+
+**Prompt lunghi, stesso giorno.** Altri quattro cambi, stessi bit, confrontati con la versione della tabella qui sopra. Due prove alternate, una sola a 20.000 token:
+
+| Lettura | Prima | Ora |
+|---|---:|---:|
+| Prompt iniziale da 12.000 | 44,6 e 44,7 s, 34,5 GiB letti | 40,5 e 39,5 s, 17,7 GiB letti (−10%) |
+| Prompt iniziale da 20.000 | 73,6 s, 52,1 GiB letti | 64,4 s, 17,8 GiB letti (−12%) |
+| 4.000 token, chat da 12.000 | 16,3 e 16,6 s | 15,3 e 15,3 s (−7%) |
+| 1.400 token, chat da 16.000 | 8,3 e 8,3 s | 7,6 e 7,5 s (−9%) |
+
+- **Una passata sugli esperti** fino a 32.768 token (`EXPERT_BATCH`), prima ogni 8.192.
+- **Somma degli 8 esperti sul posto** (`gguf_metal.weigh`): le uscite dei gruppi non si uniscono né si riordinano più, da 79 a 7 ms per strato a 12.000 token nella prova isolata (`somma.py`).
+- **Attenzione a quattro valori per volta** nel nucleo di `qsa.py`, 9% più rapido da solo, somme nello stesso ordine (`attend.py`).
+- **Quattro flussi sommati in un passaggio** (`_join`), da 0,43 a 0,27 ms per blocco (`fusione.py`).
+
+Logits identici in 8 confronti su 8 e in `bit.py` a 3.000 token. Il picco cresce di circa 0,2 GiB a 20.000 token; tra 20.000 e 32.768 non è stato misurato.
+
+**Provato e scartato:** non aspettare la GPU dopo ogni blocco (43,1 contro 42,8 s a 12.000 token: era già sempre occupata) e raggruppare gli esperti per frequenza (fino al 15% in più sugli esperti dei messaggi da 1.400 token, niente sui lunghi). Il resto del tempo è quasi tutto prodotti di matrici a 3–3,6 TFLOPS, vicino al massimo misurato su questo M4 (`pezzi.py`). Script e dati in `results/lunghi-26dec/`.
 
 ## Budget e velocità
 

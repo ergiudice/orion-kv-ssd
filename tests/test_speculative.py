@@ -264,8 +264,9 @@ def test_pace_learns_the_line_and_survives_a_stall():
     assert abs(pace(1) - 0.12) < 1e-9      # one length only: the shape holds
     for _ in range(60):
         for n in (1, 3, 5):
-            pace.add(n, 0.06 + 0.05*n)
-    assert abs(pace(1) - 0.11) < 0.01 and abs(pace(8) - 0.46) < 0.03
+            pace.add(n, 0.06 + 0.05*(n if n <= 4 else 4 + 0.6*(n-4)))
+    # From the fifth token on a token costs 0.6 of the first ones.
+    assert abs(pace(1) - 0.11) < 0.01 and abs(pace(8) - 0.38) < 0.03
     pace.add(3, 30.0)
     assert pace(3) < 0.25
     for n in range(1, 17):

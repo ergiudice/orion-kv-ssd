@@ -132,15 +132,110 @@ def test_expert_offload_reads_only_distinct_rows(tmp_path):
     w.tensors = {f'blk.0.ffn_{part}_exps': (rows.shape, gguf.GGMLQuantizationType.F16,
                                           0, rows.nbytes) for part in ('gate','up','down')}
     with path.open('rb', buffering=0) as w.file, ThreadPoolExecutor(2) as w.readers:
-        w.scatter = w.readers
-        mapping, selected = w.experts(0, [48, 9, 10, 48])
-        np.testing.assert_array_equal(np.asarray(selected[0]), rows[[9,10,48]])
-        assert np.asarray(mapping)[[9, 10, 48, 1]].tolist() == [0,1,2,-1]
-        assert w.bytes['experts'] == 3*3*8 and w.calls['experts'] == 3*2
+        w.scatter, w.staging, w.compressed = w.readers, None, {}
+        x = mx.array(np.eye(2, dtype='f2'))
+        kept, seen = {10: []}, []
+        def work(a, b, times):
+            seen.append((a, b))
+            return mx.concatenate([times(part, x, np.full(2, e-a)) for e in range(a, b) for part in range(3)])
+        out, = w.through_experts(0, np.array([9, 10, 48]), work, kept, {48: [rows[48].view('u1').ravel()]*3})
+        np.testing.assert_array_equal(np.asarray(out).reshape(3, 3, 2, 2),
+                                      np.repeat(rows[[9,10,48]].swapaxes(1, 2)[:, None], 3, 1))
+        assert seen == [(0, 3)] and w.bytes['experts'] == 3*2*8 and w.calls['experts'] == 3
+        assert [np.asarray(p).tobytes() for p in kept[10]] == [rows[10].tobytes()]*3
         with pytest.raises(ValueError):
             w.dense('blk.0.ffn_down_exps')
         with pytest.raises(ValueError):
-            w.experts(0, [256])
+            w.through_experts(0, np.array([256]), work)
+
+
+def _packed_rows(kind, count, seed=0):
+    """Valid GGUF bytes of `count` rows of 256 values, with small weights."""
+    block, at, scale = {"Q4_K": (144, slice(0, 4), .0008), "Q6_K": (210, slice(208, 210), .0001)}[kind]
+    raw = np.random.default_rng(seed).integers(0, 256, (count, block), np.uint8)
+    raw[:, at] = np.full((at.stop-at.start)//2, scale, np.float16).view(np.uint8)
+    return raw
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason='Metal')
+@pytest.mark.parametrize('kind', ['Q4_K', 'Q6_K'])
+@pytest.mark.parametrize('n,k', [(512, 2048), (2048, 512)])
+def test_product_on_packed_experts_has_the_bits_of_gather_mm(kind, n, k):
+    """Any number of rows per expert, also none, one, and more than a tile."""
+    from ssd_kv.gguf_metal import _direct, _expanded, direct_is_exact
+    assert direct_is_exact()
+    rng = np.random.default_rng(3)
+    packed = mx.array(_packed_rows(kind, 4*n*k//256).ravel())
+    for sizes in ((1, 0, 32, 33), (7, 31, 90, 0), (0, 1, 0, 0)):
+        local = np.repeat(np.arange(4), sizes)
+        x = mx.array((rng.normal(size=(len(local), k))*rng.choice([.01, 1, 40], (len(local), 1))).astype('f2'))
+        a = _direct(x, packed, kind, n, k, local)
+        b = _expanded(x, packed, kind, (4, n, k), 4, local)
+        assert np.asarray(a).tobytes() == np.asarray(b).tobytes()
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason='Metal')
+def test_dense_matrices_expand_again_from_memory(tmp_path):
+    """A second prompt uses the packed bytes kept by the first: no reads."""
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+    from ssd_kv.gguf_weights import Weights
+    raw = _packed_rows("Q4_K", 4*8)
+    path = tmp_path / 'dense.bin'
+    path.write_bytes(raw.tobytes())
+    w, key = Weights.__new__(Weights), 'blk.3.attn_q'
+    w.resident, w.pending, w.compressed, w.resident_bytes, w.pack_dense = {}, {}, {}, 0, True
+    w.bytes, w.calls = Counter(), Counter()
+    w.tensors = {key: ((4, 2048), gguf.GGMLQuantizationType.Q4_K, 0, raw.size)}
+    with path.open('rb', buffering=0) as w.file, ThreadPoolExecutor(2) as w.readers:
+        w.scatter = w.readers
+        first = np.asarray(w.dense(key)).tobytes()
+        for _ in range(2):
+            w.finish_dense()
+            assert not w.resident and not w.pending and w.resident_bytes == raw.size
+            assert np.asarray(w.dense(key)).tobytes() == first and w.bytes['dense'] == raw.size
+
+
+def test_experts_are_read_ahead_until_the_layer_knows_its_own():
+    """Those in memory and those the last prompt hardly used are left out."""
+    from threading import Event
+    from types import SimpleNamespace
+    from ssd_kv import gguf_weights
+    from ssd_kv.gguf_weights import Weights
+    from ssd_kv.qwen4 import Qwen4
+    from concurrent.futures import ThreadPoolExecutor
+    asked = []
+    m = Qwen4.__new__(Qwen4)
+    m.shared, m.bank = dict(routes={}), SimpleNamespace(rows=[{3: None}]*40)
+    m.weights = SimpleNamespace(warm_experts=lambda i, ids: asked.append((i, ids.tolist())))
+    m.warm(5, 300)
+    m.warm(40, 5000)
+    assert not asked        # a short message, and nothing known about it
+    m.warm(5, 600)
+    assert asked.pop() == (5, [e for e in range(256) if e != 3])
+    m.shared['routes'][5] = np.bincount([3]*4000 + [7]*3990 + [9]*10, minlength=256)
+    m.warm(5, 50)
+    m.warm(5, 600)
+    assert asked == [(5, [7]), (5, [7, 9])]
+
+    w, reads, gate, busy = Weights.__new__(Weights), [], Event(), Event()
+    w.tensors = {f'blk.{i}.ffn_{part}_exps': ((256, 1), None, (3*i+p)*2560, 2560)
+                 for i in range(2) for p, part in enumerate(('gate', 'up', 'down'))}
+    w.file, w.warming = SimpleNamespace(fileno=lambda: 0), set()
+    def pread(fd, size, at):
+        reads.append((at, size))
+        busy.set()
+        assert gate.wait(5)
+    with pytest.MonkeyPatch.context() as patch, ThreadPoolExecutor(1) as w.warmer:
+        patch.setattr(gguf_weights.os, 'pread', pread)
+        w.warm_experts(0, np.array([2, 3, 9]))
+        w.warm_experts(0, np.array([5]))        # already asked
+        w.warm_experts(1, np.array([4]))
+        assert busy.wait(5)
+        w.cool(0)
+        gate.set()
+        w.warmer.shutdown(wait=True)
+    assert reads == [(20, 20)] + [((3+p)*2560+40, 10) for p in range(3)]
 
 
 def test_qsa_pool_across_partial_tiles():
@@ -232,18 +327,51 @@ def test_indexed_qsa_attention_is_bit_identical_to_gathered_sdpa():
 
 
 def test_batched_routed_experts_match_single_tiles():
-    import mlx.core as mx
-    from ssd_kv.qwen4 import routed_experts
+    """Neither the other tiles nor the groups the experts come in change a row."""
+    from functools import partial
+    from ssd_kv.qwen4 import nn, routed_experts
     mx.random.seed(5)
-    E = 12
+    E = 37
     weights = [(mx.random.normal(shape) * .02).astype(mx.float16)
                for shape in ((E, 512, 2048), (E, 512, 2048), (E, 2048, 512))]
-    experts = (mx.arange(E), weights)
+    class Fake:
+        GROUP = 16
+        def through_experts(self, number, ids, work, retain, held):
+            def times(a, part, x, local):
+                assert (np.diff(local) >= 0).all()
+                return mx.gather_mm(x[:, None], weights[part].swapaxes(-1, -2), sorted_indices=True,
+                                    rhs_indices=mx.array(ids[a+local].astype(np.int32)))[:, 0]
+            return [work(a, min(a+self.GROUP, len(ids)), partial(times, a))
+                    for a in range(0, len(ids), self.GROUP)]
+    fake = Fake()
     xs = [mx.random.normal((n, 2048)).astype(mx.float16) for n in (64, 32, 96)]
-    ids = [mx.random.randint(0, E, (len(x), 8)).astype(mx.uint32) for x in xs]
-    batched = routed_experts(xs, ids, experts)
-    for x, i, b in zip(xs, ids, batched):
-        assert np.array_equal(np.asarray(routed_experts([x], [i], experts)[0]), np.asarray(b))
+    ids = [np.asarray(mx.random.randint(0, E, (len(x), 8)).astype(mx.uint32)) for x in xs]
+    probs = [mx.softmax(mx.random.normal((len(x), 8)), axis=1) for x in xs]
+    batched = [np.asarray(y) for y in routed_experts(xs, ids, probs, fake, 0)]
+    fake.GROUP = E
+    for x, i, p, b in zip(xs, ids, probs, batched):
+        np.testing.assert_array_equal(np.asarray(next(routed_experts([x], [i], [p], fake, 0))), b)
+    # Row 5 of the second tile, one product at a time.
+    x, expected = xs[1][5:6].astype(mx.float32), 0
+    for j, e in enumerate(ids[1][5].tolist()):
+        gate, up, down = (w[e].astype(mx.float32).T for w in weights)
+        expected += (nn.silu(x @ gate) * (x @ up)) @ down * probs[1][5, j]
+    np.testing.assert_allclose(batched[1][5], np.asarray(expected)[0], rtol=.02, atol=.002)
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason='Metal')
+@pytest.mark.parametrize('groups', [1, 3, 16])
+def test_weighing_experts_in_place_has_the_bits_of_gather_and_sum(groups):
+    from ssd_kv.gguf_metal import weigh
+    rng = np.random.default_rng(groups)
+    sizes = rng.multinomial(8*70 - groups, np.ones(groups)/groups) + 1
+    outputs = [mx.array((rng.normal(size=(n, 2048))*rng.choice([.001, 1, 50], (n, 1))).astype('f2')) for n in sizes]
+    where = np.concatenate([np.stack([np.full(n, g), np.arange(n)], 1) for g, n in enumerate(sizes)])
+    order = rng.permutation(len(where))
+    prob = mx.softmax(mx.array(rng.normal(size=(70, 8)).astype('f4')*3), axis=1)
+    chosen = mx.concatenate(outputs)[mx.array(order)].reshape(70, 8, 2048)
+    expected = np.asarray(mx.sum(chosen*prob[:, :, None], axis=1))
+    assert np.asarray(weigh(outputs, where[order].reshape(70, 8, 2), prob)).tobytes() == expected.tobytes()
 
 
 @pytest.mark.parametrize("first,total", [(500, 900), (2000, 2100)])
@@ -354,16 +482,47 @@ def test_exact_lookup_follows_the_greedy_text_whatever_it_proposes():
             return [self._after(self.held + t[:i+1]) for i in range(len(t))]
         def commit(self, n):
             self.held += self.trial[:n]
+    class Flat:                    # always worth trying: no timing in the test
+        def add(self, n, seconds):
+            pass
+        def __call__(self, n):
+            return .01
     s = Session()
     spec = ExactLookup(s, base)
-    spec.cost = lambda n: .01      # always worth trying: no timing in the test
+    spec.pace = Flat()
     out = list(spec.iter_tokens(s._after([]), 200, {99}))
     assert out == truth[:truth.index(99)] and s.held == spec.fed == out
     assert spec.stats["accepted"] > 15 and s.passes < len(out) - 15
     s = Session()
     spec = ExactLookup(s, base)
-    spec.cost = lambda n: .01      # always worth trying: no timing in the test
+    spec.pace = Flat()
     g = spec.iter_tokens(s._after([]), 200, {99})
     assert [next(g) for _ in range(20)] == truth[:20]
     g.close()
     assert s.held == spec.fed and s.held[:19] == truth[:19]
+
+
+def test_long_copies_are_judged_by_their_tokens_and_their_real_cost():
+    from ssd_kv.speculative import ExactLookup, Pace
+    # From the fifth token on a pass costs less per token, known from the start.
+    pace = Pace()
+    assert pace(4) == pytest.approx(0.53 + 0.47*4)
+    assert pace(24) == pytest.approx(0.53 + 0.47*16)
+    for _ in range(50):
+        for n in (1, 3, 8, 24):
+            pace.add(n, 0.1*(1 + min(n, 4) + 0.6*max(0, n-4)))
+    assert pace(16) == pytest.approx(0.1*12.2, rel=0.02)
+
+    spec = ExactLookup(object(), [1, 2, 3])
+    short, start = spec._width(31, 0), spec._width(31, 1)
+    spec._learn(1, 28, 28)
+    after_long = spec._width(31, 1)
+    assert short < start < after_long <= 31
+    # Copies always wrong are left out, then tried again after a while.
+    for _ in range(60):
+        spec._learn(1, 0, 4)
+    assert spec._width(31, 1) == 0
+    spec.pace.add(1, 0.1)
+    for _ in range(200):
+        spec.wrong[1] = max(spec.right[1] / 4, spec.wrong[1] * 0.95)
+    assert spec._width(31, 1) > 0

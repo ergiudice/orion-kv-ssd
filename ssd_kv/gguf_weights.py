@@ -1,6 +1,8 @@
 """Read selected expert matrices and embedding rows without loading a GGUF."""
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import partial
 import mmap
 import os
 from pathlib import Path
@@ -100,10 +102,10 @@ class Weights:
         self.file = Path(path).open("rb", buffering=0)
         self.readers = ThreadPoolExecutor(max_workers=4)
         self.scatter = ThreadPoolExecutor(max_workers=16)
-        # One background reader that warms the page cache with the next
-        # layer's experts during prefill. Bytes are discarded; nothing in MLX.
-        self.warmer = ThreadPoolExecutor(max_workers=1)
-        self.warming = None
+        # Background readers that warm the page cache with the next layers'
+        # experts during prefill. Bytes are discarded; nothing in MLX.
+        self.warmer = ThreadPoolExecutor(max_workers=4)
+        self.warming = set()
         self.bytes = Counter()
         self.calls = Counter()
         self.pack_dense = False
@@ -111,6 +113,7 @@ class Weights:
         self.compressed = {}
         self.resident = {}
         self.resident_bytes = 0
+        self.staging = None
 
     def close(self):
         self.readers.shutdown(wait=True, cancel_futures=True)
@@ -120,20 +123,36 @@ class Weights:
         self.pending.clear()
         self.compressed.clear()
         self.resident_bytes = 0
+        self.staging = None
         self.file.close()
 
-    def warm_experts(self, number):
-        """Read layer `number`'s expert tensors ahead into the page cache."""
-        keys = [f"blk.{number}.ffn_{part}_exps" for part in ("gate", "up", "down")]
-        if self.warming is not None and not self.warming.done():
+    def warm_experts(self, number, ids):
+        """Read these experts of layer `number` ahead into the page cache, in
+        turn after the layers asked before, until cool() says to stop."""
+        if number in self.warming or not len(ids):
             return
-        spans = [self.tensors[k][2:4] for k in keys if k in self.tensors]
-        def run():
-            fd = self.file.fileno()
-            for offset, length in spans:
-                for at in range(offset, offset+length, 8 << 20):
-                    os.pread(fd, min(8 << 20, offset+length-at), at)
-        self.warming = self.warmer.submit(run)
+        self.warming.add(number)
+        fd, spans = self.file.fileno(), []
+        for part in ("gate", "up", "down"):
+            _, _, offset, length = self.tensors[f"blk.{number}.ffn_{part}_exps"]
+            stride = length//256
+            most = max(1, (8 << 20)//stride)
+            for first, count in self._runs(ids, 256):
+                spans += [(offset+at*stride, min(most, first+count-at)*stride)
+                          for at in range(first, first+count, most)]
+        def run(at, size):
+            if number in self.warming:
+                os.pread(fd, size, at)
+        for span in spans:
+            self.warmer.submit(run, *span)
+
+    def cool(self, number=None):
+        """The experts of a layer (or of all) are known now: whatever is still
+        to be warmed is no longer worth reading ahead."""
+        if number is None:
+            self.warming.clear()
+        else:
+            self.warming.discard(number)
 
     def _read(self, key, at, size, category):
         data = os.pread(self.file.fileno(), size, at)
@@ -143,23 +162,34 @@ class Weights:
         self.calls[category] += 1
         return data
 
-    def _gather(self, key, runs, offset, stride, category):
+    def _gather(self, key, runs, offset, stride, category, have=(), out=None):
         """The rows of `runs`, one after the other, read in parallel into one
-        buffer. Returns at once: the call it gives back waits for them.
-        Workers never touch MLX."""
+        buffer (`out`, or a new one). Returns at once: the call it gives back
+        waits for them. `have`: rows already in memory, copied instead of
+        read. Workers never touch MLX."""
         total = sum(n for _, n in runs)
-        out = np.empty(total*stride, np.uint8)
+        out = np.empty(total*stride, np.uint8) if out is None else out[:total*stride]
         view, fd = memoryview(out), self.file.fileno()
         chunk = max(1, (4 << 20) // stride)
-        parts, at = [], 0
+        parts, at, copied = [], 0, 0
         for start, count in runs:
-            for i in range(0, count, chunk):
-                n = min(chunk, count-i)
-                parts.append((at*stride, n*stride, offset+(start+i)*stride))
+            i = 0
+            while i < count:
+                if start+i in have:
+                    parts.append((at*stride, stride, have[start+i]))
+                    n, copied = 1, copied+1
+                else:
+                    n = 1
+                    while n < min(chunk, count-i) and start+i+n not in have:
+                        n += 1
+                    parts.append((at*stride, n*stride, offset+(start+i)*stride))
                 at += n
+                i += n
         def read(some):
             for to, size, where in some:
-                if os.preadv(fd, [view[to:to+size]], where) != size:
+                if isinstance(where, np.ndarray):
+                    out[to:to+size] = where
+                elif os.preadv(fd, [view[to:to+size]], where) != size:
                     raise OSError(f"GGUF troncato in {key}")
         jobs = []
         if len(parts) > 1 or category == "experts":
@@ -174,48 +204,38 @@ class Weights:
                 read(parts)
             for job in jobs:
                 job.result()
-            self.bytes[category] += total*stride
-            self.calls[category] += len(parts)
+            self.bytes[category] += (total-copied)*stride
+            self.calls[category] += len(parts)-copied
             return out
         return wait
 
-    def _matrix(self, key, rows=None, category="dense", retain=None, *, decode_only=False):
-        return self._start(key, rows, category, retain, decode_only)()
+    @staticmethod
+    def _runs(rows, count):
+        """Sorted distinct rows as (first, how many) runs of neighbours."""
+        rows = np.asarray(rows, dtype=np.int64)
+        if (rows.ndim != 1 or not rows.size or rows[0] < 0 or rows[-1] >= count
+                or np.any(np.diff(rows) <= 0)):
+            raise ValueError("Indici non ordinati o fuori intervallo")
+        return [(int(g[0]), len(g)) for g in np.split(rows, np.flatnonzero(np.diff(rows) > 1)+1)]
 
-    def _start(self, key, rows=None, category="dense", retain=None, decode_only=False):
-        """Begin reading a matrix. The call it gives back finishes the work."""
+    def _layout(self, key):
+        """Shape, type, offset of a tensor and the bytes of one of its rows."""
         shape, kind, offset, length = self.tensors[key]
         block, size = gguf.GGML_QUANT_SIZES[kind]
-        if shape[-1] % block or length != int(np.prod(shape)) // block * size:
+        if shape[-1] % block or length != int(np.prod(shape, dtype=np.int64)) // block * size:
             raise ValueError(f"Layout non valido per {key}")
-        stride = length // shape[0]
-        if rows is None:
-            runs = [(0, shape[0])]
-        else:
-            rows = np.asarray(rows, dtype=np.int64)
-            if (rows.ndim != 1 or not rows.size or rows[0] < 0 or rows[-1] >= shape[0]
-                    or np.any(np.diff(rows) <= 0)):
-                raise ValueError("Indici non ordinati o fuori intervallo")
-            groups = np.split(rows, np.flatnonzero(np.diff(rows) > 1)+1)
-            runs = [(int(g[0]), len(g)) for g in groups]
-            shape = (len(rows), *shape[1:])
-        if kind == gguf.GGMLQuantizationType.F32:
-            raw = b"".join(self._read(key, offset+r*stride, n*stride, category) for r, n in runs)
-            value = mx.array(np.frombuffer(raw, np.float32).reshape(shape))
-            return lambda: value
-        wait = self._gather(key, runs, offset, stride, category)
-        return lambda: self._finish(key, wait(), rows, shape, kind, stride, category, retain, decode_only)
+        return shape, kind, offset, length // shape[0]
 
-    def _finish(self, key, raw, rows, shape, kind, stride, category, retain, decode_only):
-        block, size = gguf.GGML_QUANT_SIZES[kind]
+    def _matrix(self, key, *, decode_only=False):
+        shape, kind, offset, stride = self._layout(key)
+        if kind == gguf.GGMLQuantizationType.F32:
+            raw = self._read(key, offset, shape[0]*stride, "dense")
+            return mx.array(np.frombuffer(raw, np.float32).reshape(shape))
+        raw = self._gather(key, [(0, shape[0])], offset, stride, "dense")()
         if kind.name in ("Q4_K", "Q6_K") and mx.metal.is_available():
             from .gguf_metal import expand
-            if retain:
-                for j, e in enumerate(range(shape[0]) if rows is None else rows.tolist()):
-                    if e in retain:
-                        retain[e].append(raw[j*stride:(j+1)*stride].copy())
             packed = mx.array(raw)
-            if (self.pack_dense and category == "dense" and len(shape) == 2 and
+            if (self.pack_dense and len(shape) == 2 and
                     (key.endswith((".attn_qkv_gate", ".ssm_out", ".attn_q", ".attn_output")) or key == "output")):
                 self.pending[key] = packed
                 if key == 'output' or decode_only:
@@ -223,6 +243,11 @@ class Weights:
                     self.resident_bytes += packed.nbytes
                     return None
             return expand(packed, kind.name, shape)
+        return self._dequantize(raw, kind, shape, stride)
+
+    @staticmethod
+    def _dequantize(raw, kind, shape, stride):
+        block, size = gguf.GGML_QUANT_SIZES[kind]
         result = np.empty(shape, np.float16)
         # Bound intermediate dequantization buffers independently of model size.
         chunk = max(1, (4 << 20) // stride)
@@ -231,11 +256,29 @@ class Weights:
             result[i:i+chunk] = gguf.dequantize(part, kind).reshape(-1, *shape[1:])
         return mx.array(result)
 
+    @contextmanager
+    def prefill(self):
+        """Room in MLX's cache for the buffers of three groups of experts, only
+        while a prompt is read."""
+        before = mx.set_cache_limit(0)
+        mx.set_cache_limit(max(before, 512 << 20))
+        try:
+            yield
+        finally:
+            self.staging = None
+            self.cool()
+            mx.set_cache_limit(before)
+            if mx.get_cache_memory() > before:
+                mx.clear_cache()
+
     def finish_dense(self):
+        """Keep only the packed bytes of the matrices this layer expanded."""
         for key, packed in self.pending.items():
             w = self.resident.pop(key)
-            self.resident_bytes += packed.nbytes - w.nbytes
-            self.compressed[key] = packed
+            self.resident_bytes -= w.nbytes
+            if key not in self.compressed:
+                self.compressed[key] = packed
+                self.resident_bytes += packed.nbytes
         self.pending.clear()
 
     def matvec(self, key, x):
@@ -259,36 +302,109 @@ class Weights:
         first = self.matvec(key, xs[0]) if key not in self.compressed else None
         if key not in self.compressed:
             return [first] + [self.matvec(key, x) for x in xs[1:]]
+        y = self.matrows(key, mx.concatenate(xs) if len(xs) > 1 else xs[0])
+        return [y[r:r+1] for r in range(y.shape[0])]
+
+    def matrows(self, key, x):
+        """matvec for every row of x, bit for bit, as one matrix."""
+        if len(x) == 1 or key not in self.compressed:
+            return mx.concatenate([self.matvec(key, x[r:r+1]) for r in range(len(x))])
         from .qmv import qmm
         shape, kind, _, _ = self.tensors[key]
-        out = []
-        for s in range(0, len(xs), 32):
-            y = qmm(mx.concatenate(xs[s:s+32]), self.compressed[key], kind.name, *shape)
-            out += [y[r:r+1] for r in range(y.shape[0])]
-        return out
+        return qmm(x, self.compressed[key], kind.name, *shape)
 
     def dense(self, key):
         if key.endswith("_exps") or key in ("token_embd", "per_layer_token_embd"):
             raise ValueError("I pesi selettivi richiedono indici espliciti")
         if key not in self.resident:
-            w = self._matrix(key)
+            packed = self.compressed.get(key)
+            if packed is None:
+                w = self._matrix(key)
+            else:   # read once already, for an earlier prompt or by decode
+                from .gguf_metal import expand
+                shape, kind, _, _ = self.tensors[key]
+                w, self.pending[key] = expand(packed, kind.name, shape), packed
             self.resident[key] = w
             self.resident_bytes += w.nbytes
         return self.resident[key]
 
     def embedding(self, key, ids):
-        rows, inverse = np.unique(ids, return_inverse=True)
-        weights = self._matrix(key, rows, category=key)
-        return weights[mx.array(inverse.reshape(ids.shape).astype(np.int32))]
+        return next(self.embeddings(key, [ids]))
 
-    def experts(self, number, ids, retain=None):
-        # Local expert indices are a dense remapping of the router's choices.
-        rows = np.unique(ids)
-        if not len(rows) or rows[0] < 0 or rows[-1] >= 256:
-            raise ValueError("Esperto fuori intervallo")
-        remap = np.full(256, -1, np.int32)
-        remap[rows] = np.arange(len(rows))
-        # All three are read at once: the GPU expands one while the next arrives.
-        started = [self._start(f"blk.{number}.ffn_{part}_exps", rows, "experts", retain)
-                   for part in ("gate", "up", "down")]
-        return mx.array(remap), [finish() for finish in started]
+    def embeddings(self, key, tiles, ahead=16):
+        """embedding() for each of `tiles`, in order. The reads of the first
+        `ahead` start at once, the others as these are used."""
+        shape, kind, offset, stride = self._layout(key)
+        def begin(ids):
+            rows, inverse = np.unique(ids, return_inverse=True)
+            return (self._gather(key, self._runs(rows, shape[0]), offset, stride, key),
+                    len(rows), inverse.reshape(ids.shape).astype(np.int32))
+        def values(wait, count, inverse):
+            some, raw = (count, *shape[1:]), wait()
+            if kind.name in ("Q4_K", "Q6_K") and mx.metal.is_available():
+                from .gguf_metal import expand
+                return expand(mx.array(raw), kind.name, some)[mx.array(inverse)]
+            return self._dequantize(raw, kind, some, stride)[mx.array(inverse)]
+        started = deque(begin(ids) for ids in tiles[:ahead])
+        def arrive():
+            for n in range(len(tiles)):
+                if n+ahead < len(tiles):
+                    started.append(begin(tiles[n+ahead]))
+                yield values(*started.popleft())
+        return arrive()
+
+    # Experts expanded together, and the buffers their packed rows rotate through.
+    GROUP, SLOTS = 16, 3
+
+    def through_experts(self, number, ids, work, retain=None, held=()):
+        """[work(a, b, times), ...] over ids[a:b], the sorted experts of a
+        layer, GROUP at a time: while the GPU works on some, the next ones
+        arrive. times(part, x, local) is x[r] @ the matrix `part` (0 gate, 1 up,
+        2 down) of ids[a+local[r]], for sorted `local`. Expanded matrices always
+        have GROUP rows, so their buffers are used again and again instead of
+        filling 1.5 GiB of new memory per layer.
+        `held`: packed (gate, up, down) of the experts already in memory.
+        `retain`: a list for each expert whose packed rows are to be kept."""
+        self._runs(ids, 256)
+        if retain is None:
+            retain = {}
+        specs = [(key, *self._layout(key)) for key in
+                 (f"blk.{number}.ffn_{part}_exps" for part in ("gate", "up", "down"))]
+        strides = [spec[-1] for spec in specs]
+        if self.staging is None or any(p.size < self.GROUP*n for p, n in zip(self.staging[0], strides)):
+            most = [max(self.tensors[k][3]//256 for k in self.tensors if k.endswith(f"ffn_{part}_exps"))
+                    for part in ("gate", "up", "down")]
+            self.staging = [[mx.array(np.empty(self.GROUP*n, np.uint8)) for n in most]
+                            for _ in range(self.SLOTS)]
+        groups = [ids[at:at+self.GROUP] for at in range(0, len(ids), self.GROUP)]
+
+        def begin(c):
+            runs, there = self._runs(groups[c], 256), [e for e in groups[c].tolist() if e in held]
+            return [self._gather(key, runs, offset, stride, "experts",
+                                 {e: np.asarray(held[e][p]) for e in there},
+                                 np.asarray(self.staging[c % self.SLOTS][p]))
+                    for p, (key, _, _, offset, stride) in enumerate(specs)]
+
+        def times(c, raws, part, x, local):
+            _, shape, kind, _, stride = specs[part]
+            count = len(groups[c])
+            if kind.name in ("Q4_K", "Q6_K") and mx.metal.is_available():
+                from .gguf_metal import gather_product
+                return gather_product(x, self.staging[c % self.SLOTS][part], kind.name,
+                                      (self.GROUP, *shape[1:]), count, local)
+            weight = self._dequantize(raws[part], kind, (count, *shape[1:]), stride)
+            return (x[:, None] @ weight[mx.array(local)].swapaxes(-1, -2))[:, 0]
+
+        reads, out = [begin(c) for c in range(min(self.SLOTS, len(groups)))], []
+        for c, group in enumerate(groups):
+            raws = [wait() for wait in reads[c]]
+            for j, e in enumerate(group.tolist()):
+                if e in retain and not retain[e]:
+                    retain[e] += [mx.array(raw[j*n:(j+1)*n]) for raw, n in zip(raws, strides)]
+            out.append(work(c*self.GROUP, c*self.GROUP+len(group), partial(times, c, raws)))
+            mx.async_eval(out[c])
+            if len(reads) < len(groups) and c >= self.SLOTS-2:
+                # The GPU has read the slot that the next group is written to.
+                mx.eval(out[len(reads)-self.SLOTS])
+                reads.append(begin(len(reads)))
+        return out

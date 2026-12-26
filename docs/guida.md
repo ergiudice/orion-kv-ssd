@@ -17,7 +17,7 @@ Mac M4 con 24 GiB. I tempi variano con la memoria occupata dalle altre app.
 | Modello | Per cosa | Velocità indicativa | Dove deve stare |
 |---|---|---|---|
 | Defiant 9B | Agenti e uso quotidiano | circa 10 token/s, 4 con 30.000 token di conversazione, 30–80 quando riscrive testo già presente | `.models/defiant`, [note](selezione.md) |
-| Qwen4 35B | Risposte più curate | 3–12 token/s, almeno 8–12 s per messaggi nuovi di 192 token o più | GGUF Q4_K_M nella cache di Hugging Face, tokenizzatore con `sh scripts/download_qwen_tokenizer.sh`, facoltativo ma consigliato il [modello ausiliario](qwen4.md#modello-ausiliario-dflash-2) |
+| Qwen4 35B | Risposte più curate | 3–12 token/s, circa 4–8 s per messaggi nuovi da 300 a 1.400 token, 16 s per 4.000 | GGUF Q4_K_M nella cache di Hugging Face, tokenizzatore con `sh scripts/download_qwen_tokenizer.sh`, facoltativo ma consigliato il [modello ausiliario](qwen4.md#modello-ausiliario-dflash-2) |
 | Llama 3.1 8B | Chat | 13–18 token/s su conversazioni brevi | `sh scripts/download_8b.sh` |
 | Qwen3 30B MoE | Prove | 2–7 token/s | `.models/qwen3moe` |
 | Muse-Glimmer 1.5 30B | Domande singole senza fretta | circa 0,4–0,8 s per token | GGUF Q4_K_M e bozza DFlash Q4_0 nella cache di Hugging Face o in Download, [dettagli](glimmer.md) |

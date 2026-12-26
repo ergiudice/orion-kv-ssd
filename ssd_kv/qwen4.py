@@ -1,4 +1,5 @@
 """Experimental, batch-one Qwen4-35B-A3B text inference from local GGUF."""
+from contextlib import nullcontext
 from functools import partial
 
 import mlx.core as mx
@@ -56,6 +57,10 @@ def _mix(x, scale, down, up, last):
 _mix_compiled = {last: mx.compile(partial(_mix, last=last)) for last in (False, True)}
 
 
+# x + y[:, None, :] * scale for the four streams, in one pass over them.
+_join = mx.compile(lambda x, y, scale: x + y[:, None, :] * scale)
+
+
 def mix_rows(x, w, branch):
     """mix for each token of x, (n, 4, 2048), with the bits of mix(x[n:n+1])."""
     if len(x) == 1:
@@ -102,7 +107,9 @@ def delta(x, w, prev, *, project=None):
     return out, state
 
 
-def delta_state(x, z, w, prev):
+def delta_state(x, z, w, prev, times=None):
+    """`times` multiplies x by a matrix: `each` for consecutive decode steps in
+    one call, with their bits. The recurrence runs token by token either way."""
     qkv, gate = mx.split(z, [8192], axis=-1)
     qkv, tail = conv(qkv, w('ssm_conv1d'), prev[0])
     q, k, v = mx.split(qkv, [2048, 4096], axis=-1)
@@ -110,7 +117,7 @@ def delta_state(x, z, w, prev):
                         inv_scale=128**-.5, eps=1e-6)
     # GGUF tiles the 16 key heads twice instead of interleaving value heads.
     q, k = (mx.tile(y, (1, 1, 2, 1)) for y in (q, k))
-    b, a = mx.split((x @ w("ssm_beta_alpha").T)[None], 2, axis=-1)
+    b, a = mx.split((times or mx.matmul)(x, w("ssm_beta_alpha").T)[None], 2, axis=-1)
     y, state = gated_delta_update(q, k, v.reshape(1, -1, 32, 128), a, b,
                                   mx.log(-w('ssm_a')), w('ssm_dt.bias'), prev[1])
     y = norm(y, w('ssm_norm')).reshape(-1, 4096)
@@ -127,43 +134,52 @@ def route(x, w, wait=True):
     return ids, prob
 
 
-# About 1 GiB of transient rows and activations per batch.
-EXPERT_BATCH = 8192
+# Tokens that share one pass over a layer's experts: their outputs, 32 KiB a
+# token, wait in memory for the last expert.
+EXPERT_BATCH = 32768
 # A continuation shorter than this decodes token by token: the prefill path
 # expands nearly every expert of every layer, about 40 s at any length
 # (results/qwen4-chunk-21dec/sizes.log), against about 0.2 s per decode step.
 CHUNK_MIN = 192
+# From here a prompt uses enough of a layer's 256 experts for reading them all
+# ahead to pay, when no prompt before tells which ones; below, that would read
+# about twice what is needed (results/brevi-25dec/anticipo.py).
+WARM_MIN = 512
 
 
-def routed_experts(xs, ids_list, experts):
-    """Routed expert outputs, (n, 8, 2048) per tile, for several tiles at once.
+# From here verify() and read() go through the layers in two groups of tokens:
+# with fewer the second one costs what it saves (results/scrivi-26dec/pari.py).
+SPLIT_MIN = 4
+
+
+def routed_experts(xs, choices, probs, weights, number, retain=None, held=()):
+    """Yields the weighted sum of the routed experts for each tile, (n, 2048).
 
     Each expert's weights are read once for the whole batch instead of once
-    per tile. gather_mm gives every row the same bits whatever the batch
-    (results/experts-19dec/batch_check.py and e2e check), unlike the dense
-    shared-expert and router GEMMs, which stay per tile."""
-    mapping, (gate, up, down) = experts
+    per tile. gather_mm gives every row the same bits whatever the batch, of
+    tokens or of experts (results/experts-19dec/batch_check.py,
+    results/file-26dec/flusso.py), unlike the dense shared-expert and router
+    GEMMs, which stay per tile."""
+    from .gguf_metal import weigh
     x = xs[0] if len(xs) == 1 else mx.concatenate(xs)
-    ids = mapping[ids_list[0] if len(ids_list) == 1 else mx.concatenate(ids_list)].reshape(-1)
-    order = mx.argsort(ids)
-    idx = ids[order]
-    rows = x[order//8, None, :]
+    flat = np.concatenate(choices).ravel()
+    order = np.argsort(flat, kind='stable')
+    ids, local = np.unique(flat[order], return_inverse=True)
+    first, size = np.searchsorted(local, np.arange(len(ids)+1)), weights.GROUP
 
-    def project(a, weight):
-        return mx.gather_mm(a, weight.swapaxes(-1, -2), rhs_indices=idx, sorted_indices=True)
+    def work(a, b, times):
+        span = slice(first[a], first[b])
+        rows, mine = x[mx.array(order[span]//8)], local[span]-a
+        return times(2, nn.silu(times(0, rows, mine)) * times(1, rows, mine), mine)
 
-    routed = project(nn.silu(project(rows, gate)) * project(rows, up), down)
-    routed = routed[mx.argsort(order)].reshape(-1, 8, 2048)
-    bounds = np.cumsum([0] + [len(t) for t in xs])
-    return [routed[a:b] for a, b in zip(bounds[:-1], bounds[1:])]
-
-
-def feed_forward(x, w, choices, experts, routed=None):
-    ids, prob = choices
-    if routed is None:
-        routed = routed_experts([x], [ids], experts)[0]
-    routed = mx.sum(routed * prob[:, :, None], axis=1)
-    return finish_ffn(x, w, routed)
+    routed = weights.through_experts(number, ids, work, retain, held)
+    place = np.empty((len(order), 2), np.int32)     # group and row of each choice of each token
+    place[order, 0] = local // size
+    place[order, 1] = np.arange(len(order)) - first[local//size*size]
+    place, at = place.reshape(-1, 8, 2), 0
+    for prob in probs:
+        yield weigh(routed, place[at:at+len(prob)], prob)
+        at += len(prob)
 
 
 def finish_ffn(x, w, routed):
@@ -197,8 +213,9 @@ class Qwen4:
         self.cache = None
         self.progress = progress
         self.bank = None
-        # Weights and the expert cache, shared with sibling conversations.
-        self.shared = dict(users=1, owner=None)
+        # Weights and the expert cache, shared with sibling conversations, and
+        # how often the last prompt used each expert of a layer.
+        self.shared = dict(users=1, owner=None, routes={})
         self.prediction = None
         self.draft = None       # qwen4_dflash.Draft, fed with the inputs of its layers
         self.taps = {}
@@ -307,25 +324,37 @@ class Qwen4:
     def layer_weight(self, layer, key):
         return self.weights.dense(f"blk.{layer}.{key}")
 
-    def ple(self, x, ids, w):
-        emb = self.weights.embedding('per_layer_token_embd', ids).reshape(-1, 2048)
-        key = (emb @ w('ple_key').T).reshape(-1, 4, 2048)
+    def ple(self, x, tables, w, times=mx.matmul, trial=None):
+        """`tables`: what ngram_rows() gave for these tokens, read meanwhile."""
+        emb = next(tables).reshape(-1, 2048)
+        key = times(emb, w('ple_key').T).reshape(-1, 4, 2048)
         key = norm(key, w('ple_norm_key').reshape(4, -1))
         q = norm(x, w('ple_norm_query').reshape(4, -1))
         s = mx.sum(key.astype(mx.float32)*q, axis=-1, keepdims=True) * 2048**-.5
         gate = mx.sigmoid(mx.sign(s)*mx.sqrt(mx.maximum(mx.abs(s), 1e-6)))
-        v = (gate * (emb @ w('ple_value').T)[:, None]).astype(x.dtype)
+        v = (gate * times(emb, w('ple_value').T)[:, None]).astype(x.dtype)
         inputs = norm(v, w('ple_norm_conv').reshape(4, -1)).reshape(-1, 8192)
-        y, self.ple_state = conv(inputs, w('ple_conv1d'), self.ple_state, dilation=3)
+        before = self.ple_state
+        y, self.ple_state = conv(inputs, w('ple_conv1d'), before, dilation=3)
+        if trial is not None:   # for commit(): rows m to m+9 are the state after m tokens
+            trial["ple"] = mx.concatenate([before, inputs])
         return x + (v + y.reshape(x.shape))
+
+    def ngram_rows(self, tokens, count, cuts):
+        """Start reading the n-gram rows of the last `count` tokens, which
+        layer 1 takes in pieces that start at `cuts`: sixteen small reads per
+        token."""
+        gram = ngrams(tokens[-count-2:], self.meta)[-count:]
+        return self.weights.embeddings('per_layer_token_embd',
+                                       [gram[a:b] for a, b in zip(cuts, [*cuts[1:], count])])
 
     def expert_stats(self):
         return self.bank.metrics() if self.bank else {}
 
-    def decode_layer(self, i, x, hashes):
+    def decode_layer(self, i, x, tables):
         w = partial(self.layer_weight, i)
         if i == 1:
-            x = self.ple(x, hashes, w)
+            x = self.ple(x, tables, w)
         h, inject = mix(x, w, 'hc_attn')
         if self.draft and i in self.draft.layers_read:
             self.taps[i] = h
@@ -344,24 +373,21 @@ class Qwen4:
         self.expert_counts.append(8)
         return x + inject*finish_ffn(h,w,routed)[:,None,:]
 
-    def verify_layer(self, i, rows, hashes, trial):
+    def verify_layer(self, i, whole, tables, trial, near=(), group=0):
         """decode_layer for consecutive tokens, with one wait for the router
-        instead of one per token. Same operations and shapes for each row."""
+        instead of one per token. Same operations and shapes for each row.
+        Stops when the missing experts are being read: gives back the call that
+        finishes, and the experts in use."""
         w = partial(self.layer_weight, i)
+        apart = lambda x: [x[r:r+1] for r in range(len(x))]
         if i == 1:
-            for r, x in enumerate(rows):
-                rows[r] = self.ple(x, hashes[r:r+1], w)
-                trial["ple"].append(self.ple_state)
-                if not trial["rows"]:
-                    del trial["ple"][:-1]
+            whole = self.ple(whole, tables, w, each, trial if trial["rows"] else None)
         def project(key, values):
             return self.weights.matvecs(f'blk.{i}.{key}', values)
-        apart = lambda x: [x[r:r+1] for r in range(len(x))]
-        whole = mx.concatenate(rows) if len(rows) > 1 else rows[0]
         h, inject = mix_rows(whole, w, 'hc_attn')
         hs = apart(h)
         if self.draft and i in self.draft.layers_read:
-            self.taps[i] = hs
+            trial["taps"][i] = h
         if i in self.sparse:
             # Page by page: the rows of a page share what they read of the KV.
             layer, outs, after = self.sparse[i], [], []
@@ -374,23 +400,18 @@ class Qwen4:
                     mx.eval(more)
             trial["index"][i] = after
         else:
-            ys, states = [], []
-            for h, z in zip(hs, project('attn_qkv_gate', hs)):
-                y, self.states[i] = delta_state(h, z, w, self.states[i])
-                ys.append(y)
-                states.append(self.states[i])
-                if not trial["rows"]:
-                    del states[:-1]
-            outs = project('ssm_out', ys)
-            trial["states"][i] = states
+            z = self.weights.matrows(f'blk.{i}.attn_qkv_gate', h)
+            if trial["rows"]:
+                trial["states"][i] = h, z, self.states[i]   # for commit() after a rejection
+            y, self.states[i] = delta_state(h, z, w, self.states[i], each)
+            outs = [self.weights.matrows(f'blk.{i}.ssm_out', y)]
         whole = whole + mx.concatenate(outs)[:, None, :]*inject
         h, inject = mix_rows(whole, w, 'hc_ffn')
         ids, prob = route(h, w, wait=False)
         mx.eval(ids, prob, whole)
         common = shared_rows(h, w)
-        routed = self.bank.compute_rows(i, apart(h), list(zip(apart(ids), apart(prob))), common)
-        whole = whole + inject*add_shared(h, mx.concatenate(routed), *common)[:, None, :]
-        return apart(whole)
+        arrive, used = self.bank.begin_rows(i, h, ids, prob, common, near, group)
+        return lambda: whole + inject*add_shared(h, arrive(), *common)[:, None, :], used
 
     def verify_room(self):
         """How many tokens one verify may take: a rejected token must not have
@@ -410,10 +431,16 @@ class Qwen4:
 
     def read(self, tokens):
         """forward([t]) for each of `tokens`, bit for bit, one layer at a time
-        for the whole message: every missing expert is read once. Returns the
+        for the whole message: every missing expert is read once, or once per
+        group of tokens when it does not stay. Returns the
         logits after the last token."""
         pos, cache = self.cache.positions[0], self.cache
-        y = self._rows(tokens, 1, (cache.cold_count(pos), cache.cold_count(pos+len(tokens))))[-1]
+        self.bank.lend(True)
+        try:
+            y = self._rows(tokens, 1, (cache.cold_count(pos), cache.cold_count(pos+len(tokens))))[-1]
+        finally:
+            if self.bank:
+                self.bank.lend(False)
         self.commit(len(tokens))
         return y
 
@@ -426,17 +453,24 @@ class Qwen4:
         try:
             if pages:
                 self.cache.store.expect(*pages)
-            gram = ngrams((self.tokens+list(tokens))[-len(tokens)-2:], self.meta)[-len(tokens):]
-            rows = [mx.tile(self.weights.embedding('token_embd', np.asarray([t]))[:, None], (1, 4, 1))
-                    for t in tokens]
-            trial = dict(start=n, tokens=list(tokens), ple=[], states={}, index={},
-                         rows=pages is None)  # without rejections only the last state counts
+            cuts = [0] if len(tokens) < SPLIT_MIN else [0, (len(tokens)+1)//2]
+            tables = self.ngram_rows(self.tokens[-2:]+list(tokens), len(tokens), cuts)
+            rows = mx.tile(self.weights.embedding('token_embd', np.asarray(tokens))[:, None], (1, 4, 1))
+            trials = [dict(start=n, tokens=list(tokens), ple=None, states={}, index={}, taps={},
+                           rows=pages is None)  # without rejections only the last state counts
+                      for _ in cuts]
             self.bank.resize()
-            for i in range(40):
-                rows = self.verify_layer(i, rows, gram, trial)
+            if len(cuts) == 1:
+                for i in range(40):
+                    rows = self.verify_layer(i, rows, tables, trials[0])[0]()
+            else:
+                rows = self._staggered([rows[a:b] for a, b in zip(cuts, [*cuts[1:], len(tokens)])], tables, trials)
+            trial = self._joined(trials)
+            self.taps.update(trial["taps"])
             if pages:
                 self.cache.store.settled()
-            last = mix_rows(mx.concatenate(rows[-wanted:]), self.weights.dense, 'output_hc')
+                mx.eval(rows)   # the buffers of the last experts are free now
+            last = mix_rows(rows[-wanted:], self.weights.dense, 'output_hc')
             out = [y[0].astype(mx.float32) for y in self.weights.matvecs(
                 'output', [last[r:r+1] for r in range(len(last))])]
             mx.eval(out)
@@ -448,6 +482,38 @@ class Qwen4:
             self.close()
             raise
 
+    def _staggered(self, groups, tables, trials):
+        """verify_layer over all layers for two groups of consecutive tokens,
+        the second one layer behind the first: while the SSD reads the experts
+        that one misses, the GPU works on the other. Each finds the KV and the
+        recurrent states as if the first had gone through before it."""
+        first, second = (lambda x=x: x for x in groups)
+        used = {}
+        for i in range(41):
+            x = first()
+            if i < 40:
+                first, used[i] = self.verify_layer(i, x, tables, trials[0])
+            else:
+                mx.eval(x)      # its last experts may leave the memory now
+            if i:
+                second, _ = self.verify_layer(i-1, second(), tables, trials[1], used.pop(i-1), 1)
+        return mx.concatenate([x, second()])
+
+    def _joined(self, trials):
+        """The trials of consecutive groups as one, for commit()."""
+        whole = trials[0]
+        for more in trials[1:]:
+            if whole["rows"]:
+                whole["ple"] = mx.concatenate([whole["ple"], more["ple"][9:]])
+            for i, (h, z, _) in more["states"].items():
+                a, b, before = whole["states"][i]
+                whole["states"][i] = mx.concatenate([a, h]), mx.concatenate([b, z]), before
+            for i, after in more["index"].items():
+                whole["index"][i] = whole["index"][i] + after
+            for i, h in more["taps"].items():
+                whole["taps"][i] = mx.concatenate([whole["taps"][i], h])
+        return whole
+
     def commit(self, count):
         """Keep the first `count` tokens of the last verify."""
         trial, self.trial = self.trial, None
@@ -456,22 +522,42 @@ class Qwen4:
         self.tokens += trial["tokens"][:count]
         self.cache.positions[:] = [trial["start"]+count]*len(self.cache.positions)
         last = count-1 if trial["rows"] else -1
-        self.ple_state = trial["ple"][last]
-        for i, states in trial["states"].items():
-            self.states[i] = states[last]
+        if count < len(trial["tokens"]):
+            # The recurrent states hold the rejected tokens too: run them again
+            # over the ones kept, lazily, inside the next pass.
+            self.ple_state = mx.contiguous(trial["ple"][count:count+9])
+            for i, (h, z, before) in trial["states"].items():
+                self.states[i] = delta_state(h[:count], z[:count], partial(self.layer_weight, i),
+                                             before, each)[1]
         for i, after in trial["index"].items():
             self.sparse[i].bank, self.sparse[i].tail = after[last]
         self.expert_counts += [8]*(40*count)
         self.bank.advance(count)
         if self.draft:
-            self.draft.note(trial["start"], [mx.concatenate(self.taps[i][:count])
-                                             for i in self.draft.targets])
+            self.draft.note(trial["start"], [self.taps[i][:count] for i in self.draft.targets])
 
-    def layer(self, i, tiles, hashes, decode, keep=False):
+    def warm(self, i, count):
+        """Read ahead the experts of layer i that a prompt of `count` tokens is
+        likely to use: those the last prompt used often enough, or all of them
+        without one. It only fills the file cache: same bits."""
+        if i >= 40:
+            return
+        last = self.shared["routes"].get(i)
+        if last is not None:
+            ids = np.flatnonzero(last*(8*count) >= last.sum())
+        elif count >= WARM_MIN:
+            ids = np.arange(256)
+        else:
+            return
+        if self.bank:
+            ids = ids[[e not in self.bank.rows[i] for e in ids.tolist()]]
+        self.weights.warm_experts(i, ids)
+
+    def layer(self, i, tiles, tables, decode, keep=False):
         w = partial(self.layer_weight, i)
         if i == 1:
             for j, x in enumerate(tiles):
-                tiles[j] = self.ple(x, hashes[j], w)
+                tiles[j] = self.ple(x, tables, w)
                 mx.eval(tiles[j], self.ple_state)
         mixed = [mix(x, w, 'hc_attn') for x in tiles]
         if self.draft and i in self.draft.layers_read:
@@ -485,21 +571,23 @@ class Qwen4:
                 outputs.append(y)
         routed = []
         for j, (y, (_, scale)) in enumerate(zip(outputs, mixed)):
-            tiles[j] = tiles[j] + y[:, None, :] * scale
+            tiles[j] = _join(tiles[j], y, scale)
             x, inject = mix(tiles[j], w, 'hc_ffn')
             choices = route(x, w)
             mx.eval(tiles[j], x, inject)
             routed.append((x, inject, choices))
         del mixed, outputs
-        choices_all = np.concatenate([np.asarray(r[2][0]) for r in routed])
+        chosen = [np.asarray(r[2][0]) for r in routed]
+        choices_all = np.concatenate(chosen)
+        self.weights.cool(i)
+        self.shared["routes"][i] = np.bincount(choices_all.ravel(), minlength=256)
         ids = np.unique(choices_all)
         retain = None
         if self.bank:
             self.bank.resize(prefill=True)
             selected = self.bank.observe(i,choices_all)
-            retain = {e:[] for e in selected}
+            retain = {e:[] for e in selected if e not in self.bank.rows[i]}
         self.expert_counts.append(len(ids))
-        experts = self.weights.experts(i, ids, retain)
         # Batches of tiles up to EXPERT_BATCH tokens share one pass over the experts.
         start = 0
         while start < len(routed):
@@ -508,17 +596,19 @@ class Qwen4:
                 size += len(routed[end][0])
                 end += 1
             group = routed[start:end]
-            outs = routed_experts([r[0] for r in group], [r[2][0] for r in group], experts)
-            for j, (x, inject, choices), out in zip(range(start, end), group, outs):
-                y = feed_forward(x, w, choices, experts, out)
-                tiles[j] = tiles[j] + inject * y[:, None, :]
+            outs = routed_experts([r[0] for r in group], chosen[start:end], [r[2][1] for r in group],
+                                  self.weights, i, retain, self.bank.rows[i] if self.bank else ())
+            for j, (x, inject, _), out in zip(range(start, end), group, outs):
+                y = finish_ffn(x, w, out)
+                tiles[j] = _join(tiles[j], y, inject)
                 mx.eval(tiles[j])
             del outs
             start = end
-        if retain:
-            del experts
-            for e in sorted(retain,key=self.bank.frequencies[i].get):
-                if len(retain[e]) == 3:
+        if self.bank:
+            for e in sorted(selected,key=self.bank.frequencies[i].get):
+                if e in self.bank.rows[i]:
+                    self.bank._touch(i,e)
+                elif len(retain.get(e, ())) == 3:
                     self.bank.insert(i,e,retain.pop(e))
 
     def forward(self, tokens):
@@ -564,29 +654,35 @@ class Qwen4:
             self.commit(1)
             return y
         self.cache.check_step(len(tokens), initial=not self.tokens, span=True)
+        with nullcontext() if decode else self.weights.prefill():
+            return self._pass(tokens, decode, stop_after, keep)
+
+    def _pass(self, tokens, decode, stop_after, keep):
+        """One decode step, or a prompt layer by layer."""
         try:
             if not self.tokens:
                 self.cache.store.prefix_pages = self.cache.cold_count(len(tokens))
                 self.tile = prefill_tile(self.scratch, 2048, streams=4)
             self.tokens.extend(tokens)
-            gram = ngrams(self.tokens[-len(tokens)-2:], self.meta)[-len(tokens):]
-            tiles, hashes = [], []
+            tiles = []
             for start in range(0, len(tokens), self.tile):
                 ids = np.asarray(tokens[start:start+self.tile])
                 x = self.weights.embedding('token_embd', ids)
                 tiles.append(mx.tile(x[:, None], (1, 4, 1)))
-                hashes.append(gram[start:start+self.tile])
                 mx.eval(tiles[-1])
+            tables = self.ngram_rows(self.tokens, len(tokens), range(0, len(tokens), self.tile))
             if decode and self.bank:
                 self.bank.begin(self.tokens)
+            if not decode:
+                self.warm(0, len(tokens))
+                self.warm(1, len(tokens))
             for i in range(40):
                 if decode and self.bank:
-                    tiles[0] = self.decode_layer(i,tiles[0],hashes[0])
+                    tiles[0] = self.decode_layer(i,tiles[0],tables)
                 else:
-                    if not decode and i+1 < 40 and len(tokens) >= CHUNK_MIN:
-                        # Prompts this long use nearly all 256 experts of every layer.
-                        self.weights.warm_experts(i+1)
-                    self.layer(i, tiles, hashes, decode, keep)
+                    if not decode:
+                        self.warm(i+2, len(tokens))
+                    self.layer(i, tiles, tables, decode, keep)
                 if self.bank and not decode:
                     self.weights.finish_dense()
                 if i == stop_after:

@@ -564,3 +564,19 @@ def test_an_agent_that_repeats_itself_is_told_and_reasons(server):
                       f"row {i}{k}" for k in range(50)))],
                   [m for i in range(4) for m in ask + step(i, "pytest", "ok")]):
         assert request(other)[0] == normalize(other)
+
+
+@pytest.mark.parametrize("project,today", [
+    ("Instructions from: /x/AGENTS.md", "Current date: today\n<cwd>"),                   # OpenCode
+    ("# Project Context", "Conversation started: Friday\n\nCurrent working directory: /x"),  # Hermes Agent
+])
+def test_openings_stop_where_an_agent_prompt_starts_to_vary(project, today):
+    from types import SimpleNamespace
+    tok = CharTokenizer()
+    same, rules = "You are an agent. " * 9, "Answer in Italian. " * 7
+    at = SimpleNamespace(tok=tok, PROJECT=Engine.PROJECT, TODAY=Engine.TODAY)
+    openings = lambda text: Engine._openings(at, SimpleNamespace(grid=8), tok.encode(text))
+    first, second = len(same.rstrip()) // 8 * 8, len(f"{same}\n{project}\n{rules}".rstrip()) // 8 * 8
+    assert openings(f"{same}\n{project}\n{rules}\n{today}\nend") == (first, second)
+    assert openings(f"{same}\n{today}\nend") == (first,)
+    assert openings(same) == ()
