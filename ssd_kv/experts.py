@@ -330,28 +330,33 @@ class ExpertCache:
                 users.setdefault(e, []).append(r)
         kinds = [spec[1] for spec in self.layout[i]]
         done, at = [], {}
-        def run(e, parts):
-            who = users[e]
-            mine = x if len(who) == len(rows) else (
-                x[who[0]:who[0]+1] if len(who) == 1 else x[mx.array(who)])
+        def run(some):
+            """The outputs of these experts. Their rows of x are taken all at
+            once, one after the other (results/nucleo-26dec/esperti.py)."""
+            who = [r for e, _ in some for r in users[e]]
+            taken, start = x[mx.array(who, dtype=mx.int32)] if len(rows) > 1 else x, 0
+            for e, parts in some:
+                yield one(e, parts, taken[start:start+len(users[e])])
+                start += len(users[e])
+        def one(e, parts, mine):
             gate, up = (qmm(mine, w, kind, 512, 2048) for w, kind in zip(parts[:2], kinds))
             y = qmm(gate*mx.sigmoid(gate)*up, parts[2], kinds[2], 2048, 512)
-            for r in who:
+            for r in users[e]:
                 at[r, e] = len(at)      # its row in the outputs, one after the other
             done.append(y)
             return y
-        mx.async_eval([run(e, parts) for e, parts in ready.items()], *also)
+        mx.async_eval(list(run(ready.items())), *also)
         def finish():
             # Long messages miss many experts: a few at a time to the GPU.
             batch, some = 1 if len(rows) <= 8 else 4, []
             for e, parts in missing:
                 ready[e] = parts
-                some.append(run(e, parts))
+                some.append((e, parts))
                 if len(some) == batch:
-                    mx.async_eval(some)
+                    mx.async_eval(list(run(some)))
                     some = []
             if some:
-                mx.async_eval(some)
+                mx.async_eval(list(run(some)))
             place = mx.array([[at[r, e] for e in ids] for r, ids in enumerate(rows)])
             return mx.sum(mx.concatenate(done)[place]*prob[:, :, None], axis=1)
         return finish, ready
