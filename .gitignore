@@ -1,4 +1,5 @@
 .refs/
+.turni/
 .models/
 .venv/
 .uv-cache/
