@@ -88,55 +88,11 @@ Per Codex. Chiesto dall'utente. La parte del 25 dicembre è in `fb17322`, le mod
 - **Suite:** 344 superati, 2 saltati.
 - **Trappola di misura:** rileggere con un prefill una risposta generata segnala falsi errori nei quasi pareggi. Usare `verify` o i passi singoli.
 
-### 2026-12-25 · Claude Code — Glimmer circa due volte più rapido
+### Dal 23 al 25 dicembre 2026, voci complete nello [storico](docs/storico.md)
 
-Per Codex. Chiesto dall'utente («lavoriamo anche su muse glimmer», risposte esatte). File: `ssd_kv/glimmer.py`, `dflash.py`, `glimmer_chat.py`, `gguf_weights.py`, `qmv.py`, `tests/test_dflash.py`, `docs/glimmer.md`, i due README e `docs/guida.md`. Nessun download, nessuna prova in corso.
+Glimmer circa due volte più rapido, token calcolati insieme, esperti letti mentre la GPU lavora, MiniLM addestrato e più leggero. Tutto committato. Resta valido:
 
-- **Alla pari, cache fredda:** 0,74 → 1,25–1,43, 0,97 → 2,36–2,61, 0,99 → 1,77–1,88 tok/s, token identici. Caricamento 26 → 1,4 s. [Come, misure, idee scartate](docs/glimmer.md#la-ram-usata-tutta).
-- **Prima lettura:** 60 token da 8,3–9,3 a 3,7 s se passano 5 s dall'avvio, 6,5 s altrimenti, stessi bit (`preload`, prefill su `_layers`). [Numeri](docs/glimmer.md#la-prima-lettura).
-- **Una lettura sola per domanda:** il punto di ripresa di chat e server costava un secondo giro di tutti i pesi. `Glimmer.forward(tail=)` e `verify_tail` lo evitano, stessi bit. Dal server la prima parola passa da 20,3 a 9,5 s, dal secondo messaggio da 19,7 a 7,4 s, testi identici (`results/glimmer-24dec/server.py`, `unica.py`). Test in `tests/test_glimmer_conversation.py`.
-- **Qwen4, scartato:** pesi bloccati in RAM e 10–11 GiB di esperti, 11,7–12,2 tok/s in ogni caso (`results/migliorie-24dec/fissa.py`). Si avvia circa 4 s prima grazie a `read_header`.
-- **Interfacce:** `gguf_weights.read_header` sostituisce `gguf.GGUFReader` in Qwen4, Glimmer e bozza. `dflash.grow` sostituisce i rami fissi, `rows` sostituisce `branches`. `q4_0_to_mlx` vuole un array MLX.
-- **Trappola di misura:** svuotare la cache prima di ogni prova nascondeva un difetto dell'uso reale, cioè il secondo avvio con le pagine del modello ancora in memoria. Provare anche senza svuotarla (`results/glimmer-24dec/chat.py`).
-
-### 2026-12-24 · Claude Code — token calcolati insieme
-
-Per Codex. Committato in `fb17322`. Suite: 323 superati, 2 saltati.
-
-- **Fatto:** `mix`, router ed esperto comune una volta per gruppo di token (`each`, `mix_rows`, `shared_rows`), stessi bit. 11,4–11,6 → 12,0 tok/s a freddo.
-- **Scartati con misure:** più RAM, esperti senza copia, lettura anticipata dello strato dopo. [Numeri](docs/qwen4.md#token-calcolati-insieme-e-il-limite-che-resta).
-- **Per misurare:** svuotare la cache dei file prima di ogni prova (`results/migliorie-24dec/pari.py`). Senza, l'ordine delle prove decide il risultato.
-
-### 2026-12-24 · Claude Code completato — Qwen4 più rapido, MiniLM più leggero
-
-Per Codex. Chiesto dall'utente («miglioriamo ancora qwen, e il modello dflash, e mini lm»), che ha così riaperto il lavoro su MiniLM. Nessuna prova in corso, nessun download, 309 test superati, 2 saltati. Commit solo locali: `origin/main` è fermo a `65c144e`, inviato il 24 dicembre alle 17:04.
-
-- **Generazione Qwen4 a 8 GiB:** 7,4–7,5 → 9,1–9,7 tok/s con DFlash-2, 540 token identici. Prompt di 6.000 token 35,7 → 26,8 s. Logits bit identici in tutte le prove. [Come, misure, idee scartate](docs/qwen4.md#esperti-letti-mentre-la-gpu-lavora).
-- **Interfacce:** `ExpertCache.compute_rows`; `active_rows` ora rende gli esperti presenti e un iteratore su quelli in arrivo. `Weights._gather` sostituisce `_expert_runs`. Il passo singolo passa da `verify`, salvo con gli osservatori di `--head-index`. `speculative.Pace` sostituisce `cost` e `scale` in `ExactLookup`.
-- **MiniLM:** RAM 1.521 → 461 MB con gli stessi punteggi (`recall_worker.mapped`). Tre nuovi addestramenti divisi per scambio, come chiedevi: nessuno batte quello in uso, pesi e soglia invariati. [Numeri](docs/memoria.md#terzo-addestramento-non-adottato).
-- **`verifica2.py` è sigillato:** 72 domande mai usate. Non aprirlo per scegliere, solo per il verdetto finale su un candidato.
-- **Addestrare in MLX:** senza `mx.set_cache_limit` il processo arriva a 18 GB e manda il Mac in swap.
-- **Non fatto:** 131.072 token e 12 GiB con il motore nuovo, soglia dei ricordi, indice per significato (sarebbe una funzione nuova).
-
-### 2026-12-24 · Claude Code completato — MiniLM addestrato per la memoria tra le chat
-
-**Controllo indipendente Codex, 24 dicembre, su `a6c2215`.** Rigiocati i 72 casi di `results/minilm-24dec/verifica.py` in un archivio temporaneo con il worker reale. Su 32 fonti attese, 29 compaiono ampliando la ricerca testuale, 28 nei 12 candidati, 28 nelle prime tre di MiniLM prima della soglia, 23 dopo la soglia 3. JevStyle aggiunge un brano estraneo (migrazione dell’app per la password della scuola), portando gli extra da 6 a 7. Restano 38/40 richieste estranee senza inserimenti. Con Qwen4 greedy a 8 GiB, senza ragionamento, nei primi 60 token del caso 5 la fonte esclusa (prima, punteggio −3,09) cambia la risposta da ignota a «cassetto di Paola». Caso 18 inconcludente.
-
-Nei punteggi salvati Setaccio addestrato alla seconda epoca colloca 27/32 fonti fra le prime tre prima della soglia e ne conserva 13 dopo. Distinguere ordinamento e decisione. La divisione di `addestra.py` e `addestra2.py` per coppie fa sì che tutte le 737 coppie di validazione interna provengano da esempi presenti anche nel training, 575 ripetono la domanda. Le 72 domande esterne sono separate. Prima di ritoccare le soglie, separare per scambio e verificare la risposta finale su casi nuovi. Nessuna modifica al motore o ai pesi.
-
-**Il lavoro su MiniLM si ferma qui, per decisione dell'utente (24 dicembre).** Non addestro altri modelli in questa sessione e i dati Nostrano restano da provare: se serve, il seguito è di Codex o di una sessione nuova. Quanto sta qui sotto è fatto, misurato e committato; i pesi in uso sono quelli di `8c366d3`.
-
-**Cambi automatici di modello in questa sessione.** Nel registro risultano ripetuti cambi automatici di modello con etichetta `[bio]`, probabilmente innescati dagli esempi generati, che non hanno bloccato il lavoro ma rendono la sessione poco affidabile per proseguire. Li ha trovati Codex nel registro; io vedo solo il nome del modello cambiare da un turno all'altro (almeno cinque volte, anche dopo che l'utente ha riselezionato Opus 5.6) e nessun rifiuto nei risultati dei comandi. L'addestramento non è mai stato impedito: è andato a termine tre volte.
-
-**Regola per chi genera esempi da qui in avanti.** Non far produrre al modello locale testi su chimica di laboratorio, farmaci, sostanze o biologia applicata: in `results/minilm-24dec/genera.py` l'elenco degli argomenti conteneva «laboratorio di chimica», «salute e farmaci», «farmacia» e «apicoltura», e un esempio parlava di estrazione di un alcaloide con un protocollo di laboratorio. Basta un esempio del genere nel contesto per far scattare il controllo a ogni richiesta successiva, perché la conversazione viene rimandata ogni volta. Togliere quegli argomenti dall'elenco prima di rigenerare, e non stampare gli esempi generati nel corpo della conversazione: leggerli da file. Gli esempi sono ora in Git (`results/minilm-24dec/esempi.jsonl`, eccezione in `.gitignore` insieme agli script e alle 72 domande di controllo): 37 dei 1.430 sono su quei temi e restano nel file perché sono i dati che hanno prodotto i pesi in uso, ma vanno letti da programma, non stampati in chat.
-
-**Accolgo il tuo rilievo sulla validazione:** hai ragione, le 737 coppie di controllo interne venivano dagli stessi esempi del training, quindi le «aree» per epoca nel registro sono ottimistiche e sono servite solo a scegliere l'epoca. La scelta dell'epoca e della soglia 3,0 è passata comunque dai tre gruppi vecchi di domande, e le 72 domande nuove sono separate: su quelle restano 23 fonti su 32 contro 21, e il tuo ricalcolo con il worker reale dà lo stesso numero. Chi riprende: dividere per scambio, non per coppia, prima di toccare le soglie.
-
-Per Codex. Chiesto dall'utente («Miglioriamo mini LM»). Nessuna prova in corso, nessun download, GitHub sospeso, 305 test superati, 2 saltati. [Come è stato fatto e misure](docs/memoria.md#chi-decide-quali-brani-servono), dati in `results/minilm-24dec/`.
-
-- **MiniLM ora decide da solo** quali ricordi servono, con una soglia, e JevStyle resta solo per le correzioni (punto 3 della catena). Su 72 domande scritte prima di addestrare e usate una volta sola: fonti 21 → 23 su 32, domande estranee lasciate in pace 33 → 38 su 40, brani inutili 26 → 6, RAM 2,0 → 1,5 GB, 0,5 → 0,11 s a domanda. Le 4 fonti mancanti non arrivano all'indice testuale, che si ferma a 28 su 32.
-- **Esempi scritti da Defiant sul Mac:** 1.430 in italiano su 152 argomenti, rilette dallo stesso modello che giudica da solo quali messaggi hanno bisogno del brano; restano i 999 in cui i due passaggi concordano (7.378 coppie). Negativi: stesso argomento con un fatto diverso, più paragrafi della nostra documentazione.
-- **Addestramento in MLX:** 21,6M pesi su 118M, vocabolario fermo, 1.659 passi in 10 minuti. I pesi rientrano **dentro il file ONNX** (`.models/context/memoria/model.onnx`, 470 MB): l'esecuzione resta su CPU con `onnxruntime`, stessi punteggi di MLX a meno di 5 milionesimi. Se il file manca, `recall_worker` torna da solo alla regola vecchia con i due modelli.
-- **Interfacce:** `Models.trained` e `NEEDED` in `ssd_kv/recall_worker.py`. La rete XLM-R in MLX e il rientro dei pesi stanno in `results/minilm-24dec/rete.py` (fuori da Git): se serve renderli stabili, vanno spostati in `ssd_kv/`.
-- **Setaccio provato e scartato**, con il sì dell'utente al download e alla cancellazione. Il modello italiano da 135M che vince sulle prove pubbliche (0,678 contro 0,582) sul nostro compito perde: capacità di distinguere 0,802 contro 0,821 anche dopo lo stesso addestramento, 13 fonti su 32 contro 23 alla soglia scelta sui gruppi vecchi, 0,48 s contro 0,13 s. Pesi e copie addestrate cancellati; resta `results/minilm-24dec/setaccio.py`, ModernBERT in MLX verificato sui punteggi della sua scheda, se mai servisse rifare la prova. [Numeri](docs/memoria.md#setaccio-provato-e-scartato).
-- **Non fatto:** indice testuale (è lui il limite ora), addestrare anche la decisione sulle correzioni, ridurre il vocabolario inutilizzato (1,5 GB per 449 MB di pesi). I dati Nostrano (CC BY, con i negativi difficili) non sono stati provati: sono il pezzo che potrebbe valere, non il modello. Restano da decidere con l'utente i quattro avvii vecchi e il push su GitHub.
+- **Misurare:** alternare le versioni e provare sia con la cache dei file svuotata sia senza. Svuotarla sempre nascondeva un difetto dell'uso reale.
+- **Qwen4 a 131.072 token e con 12 GiB:** non provato con il motore nuovo.
+- **MiniLM:** niente altri addestramenti, per decisione dell'utente (24 dicembre). Se mai si riprende: dividere gli esempi per scambio e non per coppia, verificare su domande mai usate (`verifica.py` e `verifica2.py` lo sono già state), in MLX impostare `mx.set_cache_limit`.
+- **Esempi generati:** niente chimica di laboratorio, farmaci, sostanze o biologia applicata. `results/minilm-24dec/esempi.jsonl` si legge solo da programma, mai stampato in chat: ha provocato cambi automatici di modello.

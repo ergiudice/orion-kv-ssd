@@ -101,7 +101,7 @@ Dal 24 dicembre 2026 i pesi stanno in un file a parte (`.models/context/memoria/
 
 #### Terzo addestramento, non adottato
 
-Il controllo interno del secondo divideva le coppie e non gli scambi, quindi ripeteva brani già visti ([rilievo di Codex](../AGENTS.md)). Rifatto dividendo per scambio, 900 per addestrare e 99 di controllo, anche con varianti costruite dagli stessi esempi: fatto nascosto in un'altra richiesta, risposta brevissima, stesso argomento con un fatto diverso. Confronto sulle 142 domande vecchie, 62 con una fonte. La soglia di ciascuno è scelta sulle stesse domande.
+Il controllo interno del secondo divideva le coppie e non gli scambi, quindi ripeteva brani già visti ([rilievo di Codex](storico.md)). Rifatto dividendo per scambio, 900 per addestrare e 99 di controllo, anche con varianti costruite dagli stessi esempi: fatto nascosto in un'altra richiesta, risposta brevissima, stesso argomento con un fatto diverso. Confronto sulle 142 domande vecchie, 62 con una fonte. La soglia di ciascuno è scelta sulle stesse domande.
 
 | Modello | Capacità di distinguere | Fonti | Estranee lasciate in pace, su 80 | Brani inutili |
 |---|---:|---:|---:|---:|
