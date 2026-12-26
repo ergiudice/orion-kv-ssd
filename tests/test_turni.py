@@ -42,3 +42,19 @@ def test_only_one_wins_a_race():
                                    cwd=turni.ROOT, capture_output=True).returncode
     with ThreadPoolExecutor(8) as pool:
         assert sorted(pool.map(run, range(8))) == [0] + [1]*7
+
+
+def test_notes_reach_their_reader_once(capsys):
+    turni.main(["nota", "Stu", "a Cod: riparti dal codice nuovo"])
+    turni.main(["nota", "Stu", "a Pri e Cod: suite finita"])
+    turni.main(["nota", "Pri", "a tutti: GPU libera"])
+    turni.main(["nota", "Pri", "a Stu: grazie"])
+    turni.main(["nota", "Pri", "provo a scrivere: Cod ha finito"])        # to nobody
+    capsys.readouterr()
+    assert turni.main(["prendi", "Cod", "prova", "README.md"])
+    out = capsys.readouterr().out
+    assert "codice nuovo" in out and "suite finita" in out and "GPU libera" in out
+    assert "grazie" not in out and "ha finito" not in out
+    turni.main(["lascia", "Cod"])
+    assert "Note per" not in capsys.readouterr().out
+    assert [line.split(": ", 2)[-1] for line in turni.inbox("Pri")] == ["suite finita"]
