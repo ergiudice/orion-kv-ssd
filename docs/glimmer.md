@@ -24,7 +24,7 @@ Il tokenizzatore è in `.models/glimmer-tokenizer/` (`tokenizer.json`, `tokenize
   - per ogni posizione accettata entrano nella cache scorrevole (2.048 posizioni) i K/V di `fc([h_2, h_14, h_26, h_38, h_50])`, cioè gli ingressi di cinque strati del modello;
   - un solo passaggio sul blocco `[ultimo token, MASK × 15]`, con una convoluzione dinamica a gruppi (kernel 2) intorno ad attenzione e FFN;
   - il selettore assegna i punteggi a 16 candidati per posizione, in coppia con i candidati della posizione precedente;
-  - l'albero cresce sempre dalla continuazione più probabile (`grow`), fino a 16 righe se si legge dall'SSD e 8 con tutto in RAM. Le probabilità del selettore sono troppo sicure: si dividono i punteggi per 1,5.
+  - l'albero cresce sempre dalla continuazione più probabile (`grow`), da 8 righe con tutto in RAM a 48 quando un giro di letture dall'SSD supera 2,2 s (`Glimmer.rows`). Le probabilità del selettore sono troppo sicure: si dividono i punteggi per 1,5.
 
 ## La RAM usata tutta
 
@@ -76,7 +76,7 @@ La velocità dipende dalla RAM libera: in questa prova c'era posto per 16–19 s
 
 **Con un'altra app che prende 4 GiB durante la risposta** (`affollato.py`): Orion scende da 28 a 8 strati in RAM, i passaggi arrivano a 5,5 s, poi risale in circa 25 s. Token identici, 0,03 GiB in swap. L'altra app può avere rallentamenti di un paio di secondi.
 
-**Scartati con misure:** alberi da 32–128 righe (più token per passaggio, 4,7 contro 3,6, ma passaggi più lunghi: meno token al secondo), numero di righe regolato sull'attesa dell'SSD, nessuna cache dei file, cache per più strati di quanti ne entrano (si scacciano a vicenda).
+**Scartati con misure:** alberi da 32–128 righe (scartati il 24 dicembre, ripresi fino a 48 il 26 con i [gruppi da 8](#uno-strato-una-lettura-26-dicembre-2026); più token per passaggio, 4,7 contro 3,6, ma passaggi più lunghi: meno token al secondo), numero di righe regolato sull'attesa dell'SSD, nessuna cache dei file, cache per più strati di quanti ne entrano (si scacciano a vicenda).
 
 **Sessioni lunghe**, 25 dicembre 2026, una prova per riga:
 
@@ -88,6 +88,43 @@ La velocità dipende dalla RAM libera: in questa prova c'era posto per 16–19 s
 I primi 1.703 token della risposta lunga coincidono con il decode senza bozza (`passi.py`). Per rileggere una risposta non basta un prefill: nei quasi pareggi arrotonda in modo diverso e ha segnalato 3 token su 2.416, tutti con un distacco sotto 0,01. I due della risposta lunga sono giusti, quello della seconda non è stato ricontrollato.
 
 **Non provati:** contesti oltre 12.200 token.
+
+## Uno strato, una lettura (26 dicembre 2026)
+
+Un passaggio durava circa 4,4 s, il doppio della stima. Il lettore leggeva ogni strato in otto matrici separate, ognuna nella sua memoria, e dava 2,3 GiB/s su un SSD che ne regge 3,1. Gli array nati da NumPy tenevano inoltre una seconda copia in memoria.
+
+- **Un blocco per strato** (`_entries`, `_span`): le matrici di uno strato sono contigue nel file. Si leggono pagine intere in un blocco già usato, le matrici ne sono viste.
+- **Nessuna doppia copia** (`_memory`): la memoria nasce in MLX. A parità di strati residenti il processo passa da 8,5 a 7,2 GiB. Anche le tabelle della bozza si espandono in MLX, stessi bit, 0,4 GiB in meno.
+- **Più righe per passaggio** (`rows`): da 8 a 48 secondo quanto dura la lettura misurata di un giro. Oltre 16 righe `qmm` lavora a gruppi di 8, bit uguali: 32 righe costano 1,50 s invece di 2,29.
+
+| Confronto alternato, cache dei file svuotata, 15 GiB liberi | Prima | Ora |
+|---|---:|---:|
+| Funzione Python, 36 token | 0,93–0,94 tok/s | 1,16–1,23 tok/s |
+| Racconto in inglese, 36 token | 1,30–1,32 tok/s | 1,52–1,57 tok/s |
+| Spiegazione lunga, 60 token | 1,54–1,55 tok/s | 1,61–1,79 tok/s |
+| Prima parola | 6,6–6,9 s | 5,7–5,8 s |
+
+Due prove per versione e domanda, token identici ai riferimenti in tutte. "Prima" è `6dc8116`.
+
+**Con un'altra app che prende 4 GiB** per 25 secondi: gli strati residenti scendono da 14 a 10, l'allerta dura un solo passaggio, 0,01 GiB scritti in swap, token identici.
+
+**Dal server**, 40 token a richiesta, una sola prova per versione (prima, poi ora): due turni della stessa chat 48,9 → 36,2 s e 36,8 → 26,9 s, domanda nuova 38,6 → 34,7 s, risposte identiche. Suite completa con le modifiche aperte di Cod: 405 superati, 2 saltati.
+
+**Scartati, non rifarli senza motivi nuovi:**
+
+| Prova | Esito |
+|---|---|
+| Lasciare 3,5 GiB alle altre app invece di 8 | 1,28 → 1,43 tok/s, ma allerta di memoria e 0,44 GiB di swap |
+| Margine di 7 GiB, con la lettura nuova | 1,88 contro 1,90 tok/s |
+| Niente cache dei file | 1,28 → 1,08 tok/s |
+| Un blocco di riserva invece di due | 1,86 contro 1,90 tok/s |
+| Solo più lettori, senza blocco unico | 3,02 → 3,13 GiB/s a GPU ferma |
+| Attenzione su più righe insieme | non scritta: attenzione e resto valgono al massimo 0,2 s con 32 righe e 2.000 token di storia |
+| Matrice finale a gruppi di 8 | 0,111 contro 0,099 s |
+| Temperatura dell'albero da 1 a 2,5, anche variabile con la profondità | al massimo +1% di token per passaggio, su un solo testo |
+| Copia ridotta in RAM (3 o 2 bit) e bit mancanti dall'SSD | a 3 bit accordo 89–90% ma 10,3–10,7 GiB, a 2 bit 61–68% |
+
+Script in `results/glimmer-26dec/`.
 
 ## Misure precedenti (M4, 24 GiB, `results/dflash-22dec/`)
 

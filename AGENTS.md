@@ -60,6 +60,19 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. MTP da 3,8 GB, già sul Mac, [studiata e non integrata](docs/qwen4-mtp.md).
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-26 · Claude Code (Stu) — Glimmer legge uno strato in un colpo solo
+
+Codice in `6f4d1dc`. [Misure e scarti](docs/glimmer.md#uno-strato-una-lettura-26-dicembre-2026), script in `results/glimmer-26dec/`.
+
+- **Perché:** l'utente vuole un modello di dimensione simile ma più capace, e Glimmer è più forte di Qwen4 nei punteggi pubblicati da Meta. **Tiene il file AtomicChat attuale: niente download di quello ufficiale, non riproporlo.**
+- **Come:** `_entries` legge ogni strato in un blocco di memoria riusato (`_span`, `_memory`, `Layer.block`), 2,3 → 3,1 GiB/s. Niente doppia copia da NumPy, 1,3 GiB in meno. `rows` sceglie da 8 a 48 righe dal tempo di lettura misurato, `qmm(…, group=8)`.
+- **Esito, prove alternate:** +10, +18 e +28% su tre domande, prima parola 6,7 → 5,75 s, token identici. Il 1,3 → 2,0 tok/s visto all'inizio veniva da prove con memoria libera diversa: non citarlo.
+- **Interfaccia:** le matrici lette da un altro thread sono viste create sul flusso di chi calcola (`self.lane`). Senza, MLX dà «There is no Stream».
+- **Scartati:** margine di memoria ridotto (swap), nessuna cache dei file, un solo blocco di riserva, matrice finale a gruppi di 8, altra temperatura dell'albero, copia ridotta in RAM.
+- **Limite rimasto:** la RAM libera. Ogni passaggio rilegge ancora circa 7,8 GiB.
+- **Trappola di misura:** una prova del server senza `--chats` e `--memory` usa le cartelle vere dell'utente. Questa volta non vi ha scritto nulla. Usare `--no-chats --no-memory` o cartelle di prova.
+- **Suite:** 405 superati, 2 saltati, con le modifiche aperte di Cod in `speculative.py`.
+
 ### 2026-12-26 · Claude Code (Stu) — quanto margine resta, nessuna modifica al motore
 
 - **Perché:** l'utente chiede un salto grande, non altri ritocchi. Prima di costruire ho misurato i limiti. [Studio](docs/prossimi-passi.md), script in `results/margine-26dec/`.
@@ -102,13 +115,6 @@ Per Codex. Stessi bit, budget 8 GiB, commit locale. [Misure e scarti](docs/qwen4
 - **MTP per Qwen4:** studiato, non integrato. [Perché](docs/qwen4-mtp.md).
 - **README:** velocità di Qwen4 aggiornate al 26 dicembre. I collegamenti puntano a `docs/qwen4.md`, ora committato.
 - **Test:** nella suite completa di Pri, 372 superati, 2 saltati.
-
-### 2026-12-26 · Claude Code — regole su commit e note, nessuna modifica al motore
-
-- **Cosa:** cambiate le regole 2 e 3 qui sopra e tolte dallo Stato le indicazioni superate su Git.
-- **Perché:** l'utente ha chiarito che il suo sì serve per GitHub e non per i commit locali, e vuole che ogni lavoro sia spiegato qui. Le note davano per non committati i lavori del 24 e 25 dicembre, che sono in `fb17322`, su GitHub dal 25 alle 18:39.
-- **Come:** commit locale delle sole righe di questa voce. Le altre modifiche aperte sono di un'altra sessione e non sono state toccate.
-- **L'altra sessione** di quel momento era Pri, esito nella voce qui sopra.
 
 ### 2026-12-25 · Claude Code — sessioni lunghe, messaggi brevi, Hermes
 

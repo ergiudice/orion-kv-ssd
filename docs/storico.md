@@ -2,6 +2,13 @@
 
 Voci spostate da `AGENTS.md` dal 22 dicembre 2026, testo invariato (solo i collegamenti a `docs/` sono relativi a questa cartella). Dalla più recente alla più vecchia. Leggere solo se serve un dettaglio passato.
 
+### 2026-12-26 · Claude Code — regole su commit e note, nessuna modifica al motore
+
+- **Cosa:** cambiate le regole 2 e 3 qui sopra e tolte dallo Stato le indicazioni superate su Git.
+- **Perché:** l'utente ha chiarito che il suo sì serve per GitHub e non per i commit locali, e vuole che ogni lavoro sia spiegato qui. Le note davano per non committati i lavori del 24 e 25 dicembre, che sono in `fb17322`, su GitHub dal 25 alle 18:39.
+- **Come:** commit locale delle sole righe di questa voce. Le altre modifiche aperte sono di un'altra sessione e non sono state toccate.
+- **L'altra sessione** di quel momento era Pri, esito nella voce qui sopra.
+
 ### 2026-12-25 · Claude Code — Glimmer circa due volte più rapido
 
 Per Codex. Chiesto dall'utente («lavoriamo anche su muse glimmer», risposte esatte). File: `ssd_kv/glimmer.py`, `dflash.py`, `glimmer_chat.py`, `gguf_weights.py`, `qmv.py`, `tests/test_dflash.py`, `docs/glimmer.md`, i due README e `docs/guida.md`. Nessun download, nessuna prova in corso.
