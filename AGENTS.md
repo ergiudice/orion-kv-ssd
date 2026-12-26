@@ -75,10 +75,10 @@ Per Codex. Stessi bit, budget 8 GiB, commit locale. [Misure e scarti](docs/qwen4
 
 - **Turni fra sessioni:** `scripts/turni.py`, regole al punto 1. Perché: Pri e Stu lavorano insieme nella stessa cartella. Pri ha confermato.
 - **Revisione di Qwen4:** con `--global-experts` e poco spazio un messaggio con molti esperti mancanti chiudeva la sessione (`KeyError` in `ExpertCache._make_room`). Trovato da Stu, corretto da Pri con un test. Il resto letto non ha dato altri errori.
-- **Ricerca dei ricordi:** `Memory.search` riordina i primi 200 brani per somiglianza vera delle parole. Fonte fra i primi 12 con 2.552 scambi: domande 79,9 → 81,9%, compiti 54,3 → 57,3%. [Come, misure, scarti](docs/memoria.md#quando-le-chat-ricordate-diventano-molte). **24 brani a MiniLM invece di 12: provato, scartato.** Stessa decisione finale su 94 domande scritte a mano, tempo doppio. Anche il nuovo ordine lì non cambia l'esito: il guadagno è solo nell'indice. Su 36 domande nuove e 2.598 scambi i due ordini pareggiano, 33 fonti su 36. **Resta:** la decisione di MiniLM su queste, `.models/context/env/bin/python results/indice-26dec/giudica.py results/indice-26dec/coppie-nuove.json`, con il turno `misure`.
+- **Ricerca dei ricordi:** `Memory.search` riordina i primi 200 brani per somiglianza vera delle parole. Fonte fra i primi 12 con 2.552 scambi: domande 79,9 → 81,9%, compiti 54,3 → 57,3%. [Come, misure, scarti](docs/memoria.md#quando-le-chat-ricordate-diventano-molte). **24 brani a MiniLM invece di 12: provato, scartato.** Stessa decisione finale su 94 domande scritte a mano, tempo doppio. Anche il nuovo ordine lì non cambia l'esito: il guadagno è solo nell'indice. Su 36 domande nuove e 2.598 scambi i due ordini pareggiano, 33 fonti su 36. Dopo MiniLM: 26 fonti su 36 con 12, 16 e 24 brani, 20 estranee su 20 in pace, brani inutili da 29 a 40. Quindi 12 confermato, e il limite ora è MiniLM, non l'indice.
 - **MTP per Qwen4:** studiato, non integrato. [Perché](docs/qwen4-mtp.md).
 - **README:** velocità di Qwen4 aggiornate al 26 dicembre. I collegamenti puntano a `docs/qwen4.md`, ora committato.
-- **Test:** eseguiti solo quelli dei file toccati. La suite completa va rifatta quando `misure` è libera.
+- **Test:** nella suite completa di Pri, 372 superati, 2 saltati.
 
 ### 2026-12-26 · Claude Code — regole su commit e note, nessuna modifica al motore
 

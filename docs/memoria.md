@@ -145,7 +145,15 @@ Costa circa 3 ms a domanda. Le domande sono i 999 esempi di `esempi.jsonl` con g
 
 **MiniLM resta a 12 brani, provato.** Nell'indice 24 brani portano le domande all'85,5% e i compiti al 63,3%, ma sulle 94 domande scritte a mano la decisione finale è identica con 12, 16 e 24: 32 fonti su 42, 49 domande estranee su 52 lasciate in pace, 10 brani inutili. Il tempo invece raddoppierebbe, da circa 0,12 a 0,24 s a domanda. Anche il nuovo ordine dà lì lo stesso risultato di prima: il vantaggio è misurato solo nell'indice, con archivi grandi. 
 
-**Domande nuove su un archivio grande.** 36 richieste scritte prima di ogni prova, in un archivio di 2.598 scambi: 33 fonti fra i primi 12 brani, sia con l'ordine vecchio sia con il nuovo. Le altre 3 sono oltre il 24° posto. Quindi il vantaggio del nuovo ordine si vede solo sugli esempi generati, dove gli argomenti si somigliano di più. Resta da passare a MiniLM (`giudica.py coppie-nuove.json`), con altre 20 domande estranee (`domande26.py`).
+**Domande nuove su un archivio grande.** 36 richieste scritte prima di ogni prova, in un archivio di 2.598 scambi: 33 fonti fra i primi 12 brani, sia con l'ordine vecchio sia con il nuovo. Le altre 3 sono oltre il 24° posto. Quindi il vantaggio del nuovo ordine si vede solo sugli esempi generati, dove gli argomenti si somigliano di più. Dopo MiniLM, con altre 20 domande estranee (`domande26.py`, `giudica.py`):
+
+| Brani letti da MiniLM, ordine nuovo | Fonti, su 36 | Estranee lasciate in pace, su 20 | Brani inutili |
+|---|---:|---:|---:|
+| **12** | 26 | 20 | 29 |
+| 16 | 26 | 20 | 37 |
+| 24 | 26 | 20 | 40 |
+
+Con l'ordine vecchio e 12 brani: 26, 20 e 28. Ora il limite è la decisione di MiniLM, che scarta 7 fonti trovate dall'indice. I brani inutili sono più che nelle altre prove, perché l'archivio contiene molti scambi su argomenti simili.
 
 **Limiti.** L'indice cerca parole: «aereo» non trova «volo». I file letti dagli strumenti non vengono ricordati, solo domande e risposte. Titoli e richieste secondarie di un agente sono esclusi: per questo, nei dieci minuti dopo una richiesta con strumenti, anche una chat semplice sullo stesso server non viene ricordata. La chat nel Terminale non usa ancora queste memorie.
 
