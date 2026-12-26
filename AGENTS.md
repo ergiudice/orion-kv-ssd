@@ -61,7 +61,7 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 
 - **Turni fra sessioni:** `scripts/turni.py`, regole al punto 1. Perché: Pri e Stu lavorano insieme nella stessa cartella. Pri ha confermato.
 - **Revisione di Qwen4:** con `--global-experts` e poco spazio un messaggio con molti esperti mancanti chiudeva la sessione (`KeyError` in `ExpertCache._make_room`). Trovato da Stu, corretto da Pri con un test. Il resto letto non ha dato altri errori.
-- **Ricerca dei ricordi:** `Memory.search` riordina i primi 200 brani per somiglianza vera delle parole. Fonte fra i primi 12 con 2.552 scambi: domande 79,9 → 81,9%, compiti 54,3 → 57,3%. [Come, misure, scarti](docs/memoria.md#quando-le-chat-ricordate-diventano-molte). **Resta:** 24 brani a MiniLM invece di 12, prova pronta (`results/indice-26dec/giudica.py`, un minuto con `.models/context/env/bin/python`), serve il turno `misure`.
+- **Ricerca dei ricordi:** `Memory.search` riordina i primi 200 brani per somiglianza vera delle parole. Fonte fra i primi 12 con 2.552 scambi: domande 79,9 → 81,9%, compiti 54,3 → 57,3%. [Come, misure, scarti](docs/memoria.md#quando-le-chat-ricordate-diventano-molte). **24 brani a MiniLM invece di 12: provato, scartato.** Stessa decisione finale su 94 domande scritte a mano, tempo doppio. Anche il nuovo ordine lì non cambia l'esito: il guadagno è solo nell'indice.
 - **MTP per Qwen4:** studiato, non integrato. [Perché](docs/qwen4-mtp.md).
 - **README:** velocità di Qwen4 aggiornate al 26 dicembre. I collegamenti puntano a parti di `docs/qwen4.md` che Pri non ha ancora committato.
 - **Test:** eseguiti solo quelli dei file toccati. La suite completa va rifatta quando `misure` è libera.

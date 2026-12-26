@@ -141,7 +141,9 @@ Addestrarlo non basta: 110 milioni di pesi contro 21 e mezz'ora invece di dieci 
 
 Costa circa 3 ms a domanda. Le domande sono i 999 esempi di `esempi.jsonl` con giudizi concordi, divisi per argomento: una metà per scegliere, l'altra per verificare. La misura riguarda solo l'indice, non la decisione finale di MiniLM, che è stato addestrato su quegli stessi esempi. Script in `results/indice-26dec/`.
 
-**Provato e scartato:** togliere altre parole vuote, un solo brano per scambio, ignorare i verbi di richiesta (meno di un punto); riordinare senza contare la lunghezza, che sugli scambi brevi guadagnava fino a 6 punti ma faceva scendere le domande scritte a mano da 28 a 25. **Da provare:** far leggere a MiniLM 24 brani, che nell'indice portano le domande all'85,5% e i compiti al 63,3%, controllando che non aumentino i brani inutili.
+**Provato e scartato:** togliere altre parole vuote, un solo brano per scambio, ignorare i verbi di richiesta (meno di un punto); riordinare senza contare la lunghezza, che sugli scambi brevi guadagnava fino a 6 punti ma faceva scendere le domande scritte a mano da 28 a 25.
+
+**MiniLM resta a 12 brani, provato.** Nell'indice 24 brani portano le domande all'85,5% e i compiti al 63,3%, ma sulle 94 domande scritte a mano la decisione finale è identica con 12, 16 e 24: 32 fonti su 42, 49 domande estranee su 52 lasciate in pace, 10 brani inutili. Il tempo invece raddoppierebbe, da circa 0,12 a 0,24 s a domanda. Anche il nuovo ordine dà lì lo stesso risultato di prima: il vantaggio è misurato solo nell'indice, con archivi grandi. Per rivedere la scelta servono domande nuove su un archivio di migliaia di scambi, non usate per addestrare (`giudica.py`).
 
 **Limiti.** L'indice cerca parole: «aereo» non trova «volo». I file letti dagli strumenti non vengono ricordati, solo domande e risposte. Titoli e richieste secondarie di un agente sono esclusi: per questo, nei dieci minuti dopo una richiesta con strumenti, anche una chat semplice sullo stesso server non viene ricordata. La chat nel Terminale non usa ancora queste memorie.
 
