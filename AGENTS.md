@@ -33,6 +33,8 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
    - `AGENTS.md` si prende per pochi minuti, si committa e si lascia subito.
    - Per committare solo i tuoi file: `git commit -m "…" -- file…`. Niente `git add -A`, `stash`, `restore` o cambi di ramo in questa cartella: toccano anche il lavoro dell'altro.
    - Modifiche non committate e non prenotate da nessuno: chiedi all'utente prima di toccarle.
+   - **Delega** (voluta dall'utente il 26 dicembre): Pri e Stu possono affidarsi compiti a vicenda con un messaggio che dice cosa fare, quali file, come si capisce che è finito. Chi riceve accetta o rifiuta, prenota i file e risponde con esito e verifiche. Chi affida controlla il risultato prima di darlo per buono. Niente compiti fuori dal piano concordato. Download, GitHub e tutto ciò che richiede il sì dell'utente si chiedono all'utente, non all'altra sessione.
+   - La GPU è una sola: le misure restano in fila. In parallelo vanno revisione, test leggeri, documentazione e file diversi.
 2. **Chiudi ogni sessione con un commit locale** (o lascia scritto qui sotto perché non l'hai fatto), così l'altro agente parte da uno stato pulito. Il commit locale non richiede il sì dell'utente, **l'invio su GitHub sì, ogni volta**. Includi solo le tue modifiche.
 3. **Aggiorna questo file ogni volta che fai qualcosa**, non solo a fine sessione: chi legge deve sapere **cosa** è cambiato, **come** e **perché**, cosa resta e quali misure sono in corso. Vale anche per prove scartate e lavori a metà.
 4. Non riscrivere il lavoro dell'altro agente senza motivo; se cambi un'interfaccia pubblica di `ssd_kv/`, annotalo nello Stato.
