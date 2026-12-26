@@ -20,6 +20,7 @@ import mmap
 import os
 import queue
 import threading
+import time
 
 import mlx.core as mx
 import numpy as np
@@ -32,9 +33,27 @@ from .gguf_weights import Weights, read_header
 POST_EPS = 1e-8
 TILE = 512
 ROWS = 128   # tokens verified by one read of the weights
+PAGE = 16384
+CHUNK = 8 << 20
+
+
+def _memory(size):
+    """Bytes the GPU can read and a file can be read into. From NumPy there
+    would be a second copy, that the process gives back only much later."""
+    out = mx.zeros((size,), mx.uint8)
+    mx.eval(out)
+    return out
+
+
+class Layer(dict):
+    """{part: (bytes, kind, shape)}, views of `block`."""
+    block = None
 
 
 class Glimmer:
+    MARGIN = 8.             # GiB of free memory left to everything else
+    CACHE = True            # leave some streamed layers to macOS's file cache
+
     def __init__(self, path, memory_gib="auto"):
         """memory_gib: packed weights kept in RAM for decode; the remaining
         layers are read from the GGUF at each step, the next layer while the
@@ -58,12 +77,14 @@ class Glimmer:
         self.softcap = float(g("final_logit_softcapping"))
         self.context = int(g("context_length"))
         self.weights = Weights(path)
+        self.size = os.path.getsize(path)
         # Layers come back in a circle, so a file cache that keeps the latest
         # ones drops each just before its turn. Reads do not enter it, except
         # those of the layers in `kept`: always the same, they stay there, in
         # memory macOS can take back at any time without swapping.
         self.kept, self.cached = frozenset(), None
         self.early = None               # preload(): its thread and how to stop it
+        self.reading = 1.               # seconds the reader needs for a pass
         self.lent = 0                   # bytes of streamed layers in the file cache
         if hasattr(fcntl, "F_NOCACHE"):
             self.cached = open(path, "rb", buffering=0)
@@ -89,7 +110,7 @@ class Glimmer:
             vm = psutil.virtual_memory()
             # A third of the memory for the system, the KV, the work buffers
             # and the layers left to the file cache; the output matrix is ours.
-            self.budget = max(0, int(vm.available - max(2.5 * GIB, vm.total / 3)
+            self.budget = max(0, int(vm.available - self.MARGIN * GIB
                                      - self.weights.tensors["output"][3]))
         else:
             self.budget = int(memory_gib * GIB)
@@ -119,18 +140,11 @@ class Glimmer:
         self.weights.close()
 
     # -- weights -----------------------------------------------------------
-    def _packed(self, key, keep=False, into=None):
-        """A matrix as the file holds it, read into the memory of `into` if
-        given. `keep`: through the file cache."""
+    def _packed(self, key):
+        """A matrix as the file holds it."""
         shape, kind, offset, length = self.weights.tensors[key]
-        out = mx.array(np.empty(length, np.uint8)) if into is None else into
-        view = memoryview(np.asarray(out))
-        if keep:    # mostly a copy from memory: one thread would be the limit
-            fd, part = self.cached.fileno(), 4 << 20
-            got = sum(self.weights.readers.map(
-                lambda at: os.preadv(fd, [view[at:at + part]], offset + at), range(0, length, part)))
-        else:
-            got = os.preadv(self.weights.file.fileno(), [view], offset)
+        out = _memory(length)
+        got = os.preadv(self.weights.file.fileno(), [memoryview(np.asarray(out))], offset)
         if got != length:
             raise OSError(f"GGUF troncato in {key}")
         return out, kind.name, shape
@@ -148,19 +162,40 @@ class Glimmer:
             self.vectors[key] = self.weights._matrix(key).astype(mx.float32)
         return self.vectors[key]
 
+    def _span(self, i):
+        """Where layer i is in the file, in whole pages: its matrices follow
+        one another. (first byte, bytes)"""
+        spans = [self.weights.tensors[f"blk.{i}.{part}"][2:] for part in self.PARTS]
+        first = min(offset for offset, _ in spans) // PAGE * PAGE
+        last = max(offset + length for offset, length in spans)
+        return first, min(-(-last // PAGE) * PAGE, self.size) - first
+
     def _entries(self, i, spare=None):
-        """The packed matrices of layer i, in the memory of a layer nobody is
-        using any more when there is one in `spare`."""
+        """The packed matrices of layer i, views of one block of memory: that
+        of a layer nobody is using any more when there is one in `spare`. One
+        read of whole pages into whole pages: matrix by matrix, each in its
+        own memory, the SSD gave a quarter less (results/glimmer-26dec)."""
         try:
-            old = spare.get_nowait() if spare else {}
+            block = spare.get_nowait().block if spare else None
         except queue.Empty:
-            old = {}
-        out = {}
-        for part in self.PARTS:
-            key = f"blk.{i}.{part}"
-            into = old[part][0] if part in old and old[part][0].size == self.weights.tensors[key][3] else None
-            out[part] = self._packed(key, i in self.kept, into)
-            self.read_bytes += out[part][0].nbytes
+            block = None
+        first, size = self._span(i)
+        if block is None:
+            # A block that will be used again must hold the largest layer.
+            block = _memory(max(self._span(n)[1] for n in range(self.layers)) if spare else size)
+        view = memoryview(np.asarray(block))[:size]
+        fd = (self.cached if i in self.kept else self.weights.file).fileno()
+        got = sum(self.weights.readers.map(
+            lambda at: os.preadv(fd, [view[at:at + CHUNK]], first + at), range(0, size, CHUNK)))
+        if got != size:
+            raise OSError(f"GGUF troncato nello strato {i}")
+        out = Layer()
+        out.block = block
+        with mx.stream(self.lane):      # views for the thread that computes, not for this one
+            for part in self.PARTS:
+                shape, kind, offset, length = self.weights.tensors[f"blk.{i}.{part}"]
+                out[part] = block[offset - first:offset - first + length], kind.name, shape
+                self.read_bytes += length
         return out
 
     def _plan(self):
@@ -177,6 +212,7 @@ class Glimmer:
         takes over from the layer being read."""
         self._stop_early()
         self._resident = self._plan()
+        self.lane = mx.default_stream(mx.default_device())
         stop = threading.Event()
 
         def run():
@@ -221,12 +257,14 @@ class Glimmer:
         """One thread reads the streamed layers in pass order, cyclically, up to
         `depth` layers ahead: it keeps the SSD busy across passes and drafts.
         The first time round it also brings the resident layers not loaded yet."""
+        self.lane = mx.default_stream(mx.default_device())
         wanted = [i for i in range(self.layers) if i in order or f"blk.{i}.attn_q" not in self.packed]
         stop, q, spare = threading.Event(), queue.Queue(depth), queue.Queue()
 
         def run():
             turn = wanted
             while turn and not stop.is_set():
+                spent = 0.
                 try:
                     self.kept = self._keep(order)
                 except Exception as error:
@@ -234,7 +272,9 @@ class Glimmer:
                     return
                 for i in turn:
                     try:
+                        at = time.perf_counter()
                         entries = self._entries(i, spare)
+                        spent += time.perf_counter() - at
                     except Exception as error:   # else the pass would wait for ever
                         i, entries = error, None
                     while not stop.is_set():
@@ -245,6 +285,8 @@ class Glimmer:
                             pass
                     if stop.is_set() or entries is None:
                         return
+                if turn is order:
+                    self.reading = spent
                 turn = order
         thread = threading.Thread(target=run, name="glimmer-read", daemon=True)
         self.stream = dict(stop=stop, queue=q, spare=spare, busy=[], thread=thread, order=tuple(order))
@@ -317,7 +359,7 @@ class Glimmer:
         pass: those macOS has managed to hold, and one more. Asking for more
         than fits would make them push each other out. The first time, before
         the resident layers are loaded, what the free memory promises."""
-        if not self.cached:
+        if not self.cached or not self.CACHE:
             return frozenset()
         size = sum(self.weights.tensors[f"blk.0.{p}"][3] for p in self.PARTS)
         missing = sum(f"blk.{i}.attn_q" not in self.packed for i in list(self._resident))
@@ -346,6 +388,16 @@ class Glimmer:
     @property
     def streaming(self):
         return len(getattr(self, "_resident", ())) < self.layers
+
+    @property
+    def rows(self):
+        """How many rows a pass should verify: more while the SSD takes longer
+        than the GPU, which has nothing else to do; few when the weights are in
+        memory (results/glimmer-26dec/righe.py)."""
+        if not self.streaming:
+            return 8
+        # Seconds the last pass spent reading; unknown at first.
+        return next((n for most, n in ((.3, 8), (.8, 12), (1.2, 16), (2.2, 32)) if self.reading < most), 48)
 
     def _shrink(self):
         """Under kernel memory pressure give back resident layers, a quarter at
@@ -381,7 +433,7 @@ class Glimmer:
         size = sum(self.weights.tensors[f"blk.0.{p}"][3] for p in self.PARTS)
         # The layers in the file cache are ours to move: a resident one costs
         # no copy. The margin is wider because part of them is counted twice.
-        room = int(vm.available + self.lent - max(4 * GIB, vm.total * .4)) // size
+        room = int(vm.available + self.lent - (self.MARGIN + 1.5) * GIB) // size
         for _ in range(min(step, room, self.ceiling - len(self._resident))):
             edges = [-1, *sorted(self._resident), self.layers]
             a, b = max(zip(edges, edges[1:]), key=lambda gap: gap[1] - gap[0])
@@ -479,7 +531,9 @@ class Glimmer:
 
         def mm(part, x):
             packed, kind, (height, width) = entries[part]
-            return qmm(x, packed, kind, height, width)
+            # Matrices this large: 32 rows take a third less in groups of 8
+            # than of 16 (results/glimmer-26dec/gruppi.py).
+            return qmm(x, packed, kind, height, width, group=8)
         T = h.shape[0]
         b = f"blk.{i}."
         x = mx.fast.rms_norm(h, self._vector(b + "attn_norm"), self.eps).astype(mx.float16)

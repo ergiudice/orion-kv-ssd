@@ -187,3 +187,72 @@ def test_the_reader_brings_resident_layers_once_and_streamed_ones_at_every_pass(
     m._stop_stream()
     assert set(m.packed) == {f"blk.{i}.attn_q" for i in (0, 2, 3)}
     assert all(read.count(i) == 1 for i in (0, 2, 3)) and all(read.count(i) >= 2 for i in (1, 4, 5))
+
+
+def _file_of_layers(tmp_path, layers=3):
+    """A Glimmer that only reads: `layers` layers of two matrices, not on a page boundary."""
+    from types import SimpleNamespace
+    from concurrent.futures import ThreadPoolExecutor
+    from ssd_kv import glimmer
+    m = glimmer.Glimmer.__new__(glimmer.Glimmer)
+    m.PARTS, m.layers, m.kept, m.read_bytes = ("attn_q", "ffn_up"), layers, frozenset(), 0
+    data = np.random.default_rng(1).integers(0, 256, 32 + layers * 50000, dtype=np.uint8)
+    path = tmp_path / "pesi"
+    path.write_bytes(data.tobytes())
+    m.size, m.lane = len(data), mx.default_stream(mx.default_device())
+    kind, tensors = SimpleNamespace(name="Q4_K"), {}
+    for i in range(layers):
+        at = 32 + i * 50000
+        tensors[f"blk.{i}.attn_q"] = (1, 256), kind, at, 20000
+        tensors[f"blk.{i}.ffn_up"] = (1, 256), kind, at + 20000, 30000
+    m.weights = SimpleNamespace(tensors=tensors, file=open(path, "rb", buffering=0), readers=ThreadPoolExecutor(2))
+    return m, data
+
+
+def test_a_layer_is_read_into_one_block_that_is_used_again(tmp_path):
+    from queue import Queue
+    m, data = _file_of_layers(tmp_path)
+    try:
+        spare, block = Queue(), None
+        for i in (0, 1, 2, 0):
+            layer = m._entries(i, spare)
+            for part, (raw, _, _) in layer.items():
+                _, _, at, n = m.weights.tensors[f"blk.{i}.{part}"]
+                assert np.array_equal(np.asarray(raw), data[at:at + n])
+            assert block is None or layer.block is block
+            block = layer.block
+            spare.put(layer)
+        alone = m._entries(1)                       # resident: its own memory, no larger than needed
+        assert alone.block is not block and alone.block.size == m._span(1)[1]
+        m.size += 1                                 # the file ends too early
+        with pytest.raises(OSError, match="troncato"):
+            m._entries(2, spare)
+    finally:
+        m.weights.file.close()
+        m.weights.readers.shutdown()
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="Metal")
+def test_layers_read_by_another_thread_are_ready_for_this_one(tmp_path):
+    from threading import Thread
+    m, data = _file_of_layers(tmp_path)
+    try:
+        got = []
+        reader = Thread(target=lambda: got.append(m._entries(1)))
+        reader.start(), reader.join()
+        total = mx.sum(got[0]["ffn_up"][0].astype(mx.int32))
+        mx.async_eval(total)
+        assert total.item() == int(data[70032:100032].sum())
+    finally:
+        m.weights.file.close()
+        m.weights.readers.shutdown()
+
+
+def test_rows_follow_what_the_ssd_takes(monkeypatch):
+    m, _ = _glimmer(monkeypatch)
+    rows = []
+    for m.reading in (.1, .6, 1., 2., 4.):
+        rows.append(m.rows)
+    assert rows == sorted(rows) and rows[0] == 8 and rows[2] == 16 and rows[-1] == 48
+    m._resident, m.reading = set(range(m.layers)), 9.
+    assert m.rows == 8                              # all in memory

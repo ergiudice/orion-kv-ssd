@@ -27,7 +27,7 @@ import mlx.core as mx
 import numpy as np
 
 from .gguf_weights import Weights, read_header
-from .glimmer import ROWS
+from .glimmer import ROWS, _memory
 
 
 def q4_0_to_mlx(raw, rows, cols):
@@ -81,13 +81,20 @@ class Draft:
             for name, (shape, kind, offset, length) in w.tensors.items():
                 while len(shape) > 1 and shape[0] == 1:
                     shape = shape[1:]
-                raw = mx.array(np.empty(length, np.uint8))
+                raw = _memory(length)
                 if os.preadv(w.file.fileno(), [memoryview(np.asarray(raw))], offset) != length:
                     raise OSError(f"GGUF troncato in {name}")
                 if kind == gguf.GGMLQuantizationType.F32:
                     self.vec[name] = raw.view(mx.float32).reshape(shape)
                 elif name.startswith("selector_p") or name.startswith("selector_s"):
                     # rows are gathered by token id: plain FP16 tables (2 x 103 MB)
+                    if kind == gguf.GGMLQuantizationType.Q4_0:
+                        # in MLX: NumPy would keep 0.4 GiB of the process
+                        q, s, b = q4_0_to_mlx(raw, *shape)
+                        self.vec[name] = mx.dequantize(q, s.astype(mx.float32), b.astype(mx.float32),
+                                                       group_size=32, bits=4).astype(mx.float16)
+                        mx.eval(self.vec[name])
+                        continue
                     rows = np.frombuffer(raw, np.uint8).reshape(shape[0], -1)
                     self.vec[name] = mx.array(gguf.dequantize(rows, kind).astype(np.float16))
                 elif kind == gguf.GGMLQuantizationType.Q4_0:
@@ -228,15 +235,12 @@ class Draft:
     def propose(self, anchor, start, n=None, rows=None):
         """The `rows` most probable continuations of `anchor` (at `start`) as
         one tree: tokens and parents for Glimmer.verify, row 0 the anchor. By
-        default as many as one kernel call takes at its best speed: 16 while
-        weights come from the SSD, 8, which cost as much as one, when they are
-        all in RAM. More rows add time faster than tokens
-        (results/glimmer-24dec/regola.py)."""
+        default as many as the GPU checks while the SSD reads (Glimmer.rows)."""
         n = self.block - 1 if n is None else min(n, self.block - 1)
         if n < 1:
             return [anchor], [-1]
         cand, scores = self._lattice(anchor, start, n)
-        return grow(anchor, cand, scores, rows or (16 if self.target.streaming else 8))
+        return grow(anchor, cand, scores, rows or self.target.rows)
 
 
 def grow(anchor, cand, scores, rows, temperature=1.5):
