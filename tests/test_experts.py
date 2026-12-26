@@ -239,6 +239,8 @@ def test_rows_computed_together_keep_the_bits_of_single_steps(monkeypatch, kinds
         for x, i, p, y in zip(xs, ids, prob, together[:, None]):
             alone = bank.compute(0, x, (i, p))
             assert mx.all(mx.isfinite(alone)).item() and mx.array_equal(alone, y).item()
+            # Writing token by token calls it with a single row.
+            assert mx.array_equal(alone, bank.compute_rows(0, x, i, p)).item()
     finally:
         bank.close()
 

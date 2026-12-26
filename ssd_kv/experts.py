@@ -333,8 +333,11 @@ class ExpertCache:
         def run(some):
             """The outputs of these experts. Their rows of x are taken all at
             once, one after the other (results/nucleo-26dec/esperti.py)."""
+            if len(rows) == 1:
+                yield from (one(e, parts, x) for e, parts in some)
+                return
             who = [r for e, _ in some for r in users[e]]
-            taken, start = x[mx.array(who, dtype=mx.int32)] if len(rows) > 1 else x, 0
+            taken, start = x[mx.array(who, dtype=mx.int32)], 0
             for e, parts in some:
                 yield one(e, parts, taken[start:start+len(users[e])])
                 start += len(users[e])
