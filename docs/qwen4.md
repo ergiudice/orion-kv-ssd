@@ -304,4 +304,23 @@ A 16 GiB la prima parola arriva più tardi.
 
 Gli esperti fuori dal budget vengono riletti dal file. Con RAM libera una parte di quelle letture arriva dalla cache dei file di macOS: in una domanda breve a 8 GiB il motore ha chiesto 17,1 GiB e il disco ne ha letti 9,0 (contatore di tutto il Mac), quanto a 12 GiB (10,6). Quella cache si restringe da sola quando un'altra app chiede memoria. La memoria del processo invece può finire compressa o nello swap. Provato e scartato un budget che segue la RAM libera: 7,7–8,6 tok/s da solo, 5,6–5,8 accanto all'altro programma, mai meglio di 8 GiB fissi. Con `--memory-gib 12` il motore non reagisce all'allerta di memoria del kernel.
 
+### 131.072 token e 12 GiB con il motore del 26 dicembre
+
+Stessi token e stessi logits in ogni confronto: a 12 GiB contro il codice del 25 dicembre, a 131.072 token contro le risposte salvate il 21 dicembre (344 posizioni su 344 per ogni budget).
+
+| Chat di tre domande, file da circa 900 e 4.700 token | 8 GiB, due prove | 12 GiB, due prove | 12 GiB, codice del 25, una prova |
+|---|---:|---:|---:|
+| Lettura dei tre messaggi | 39,0 e 39,7 s | 40,1 e 40,8 s | 65,5 s |
+| Scrittura | 8,7 e 9,8 tok/s | 10,3 e 10,4 tok/s | 9,0 tok/s |
+| Picco del processo | 7,6 e 7,7 GiB | 11,7 GiB | 12,9 GiB |
+
+| 131.072 token, una prova per budget | 8 GiB | 12 GiB |
+|---|---:|---:|
+| Lettura completa (507–509 s il 25 dicembre) | 493 s | 483 s |
+| Prima parola delle due domande (21 dicembre: 48 e 39 s, 47 e 36 s) | 17,6 e 14,4 s | 19,4 e 15,2 s |
+| Scrittura (21 dicembre, senza bozza: 2,9 e 3,0–3,1) | 5,3 e 5,6 tok/s | 5,3 e 5,2 tok/s |
+| Picco leggendo / scrivendo | 8,96 / 8,8 GiB | 12,8 / 12,7 GiB |
+
+**Il valore predefinito resta 8 GiB.** Con la RAM libera e una chat breve 12 GiB scrivono più in fretta, ma lo swap del Mac è cresciuto fino a 2,6 GiB durante una prova. A 131.072 token il vantaggio sparisce. Lì il picco supera il budget di circa 1 GiB: causa non cercata. Durante le chat l'altra sessione ha eseguito brevi test sulla CPU, quindi le differenze piccole non contano. Script e dati in `results/lungo-26dec/`.
+
 Chi usa il motore da uno script deve chiamare `mx.set_cache_limit(128 << 20)`, come fanno chat e server: senza, la riserva di MLX porta il processo a 18 GiB e lascia zero spazio agli esperti.

@@ -69,13 +69,14 @@ Per Codex. Stessi bit, budget 8 GiB, commit locale. [Misure e scarti](docs/qwen4
 - **Esito:** riscrivere un file 13,7 → 16,3 tok/s, messaggi di 12, 50 e 150 token −24, −10 e −17%, testo nuovo +4% circa, vicino al rumore. Token e logits identici alla versione precedente, anche con `--global-experts`.
 - **Corretto:** `KeyError` in `_make_room` con `--global-experts` e molti arrivi, trovato da Stu.
 - **Scartato:** previsione degli esperti da token o strato precedente (giusti 11–31%), margine di memoria ridotto, un nucleo unico per gate e up (bit diversi), più lettori.
-- **Suite:** 372 superati, 2 saltati. **Non provato:** Hermes rigiocato con questa versione, Qwen4 a 131.072 token e con 12 GiB.
+- **Suite:** 372 superati, 2 saltati. **Non provato:** Hermes rigiocato con questa versione.
 
 ### 2026-12-26 · Claude Code (Stu) — turni, ricerca dei ricordi, studio MTP
 
 - **Turni fra sessioni:** `scripts/turni.py`, regole al punto 1. Perché: Pri e Stu lavorano insieme nella stessa cartella. Pri ha confermato.
 - **Revisione di Qwen4:** con `--global-experts` e poco spazio un messaggio con molti esperti mancanti chiudeva la sessione (`KeyError` in `ExpertCache._make_room`). Trovato da Stu, corretto da Pri con un test. Il resto letto non ha dato altri errori.
 - **Ricerca dei ricordi:** `Memory.search` riordina i primi 200 brani per somiglianza vera delle parole. Fonte fra i primi 12 con 2.552 scambi: domande 79,9 → 81,9%, compiti 54,3 → 57,3%. [Come, misure, scarti](docs/memoria.md#quando-le-chat-ricordate-diventano-molte). **24 brani a MiniLM invece di 12: provato, scartato.** Stessa decisione finale su 94 domande scritte a mano, tempo doppio. Anche il nuovo ordine lì non cambia l'esito: il guadagno è solo nell'indice. Su 36 domande nuove e 2.598 scambi i due ordini pareggiano, 33 fonti su 36. Dopo MiniLM: 26 fonti su 36 con 12, 16 e 24 brani, 20 estranee su 20 in pace, brani inutili da 29 a 40. Quindi 12 confermato, e il limite ora è MiniLM, non l'indice.
+- **Qwen4 a 131.072 token e con 12 GiB, provato con il motore del 26 dicembre:** token e logits identici ai riferimenti. Perché: era l'ultima verifica mancante. A 131.072 token lettura 507–509 → 493 s, scrittura 5,3–5,6 tok/s. 12 GiB aiutano solo nelle chat brevi, quindi resta 8. [Misure](docs/qwen4.md#131072-token-e-12-gib-con-il-motore-del-26-dicembre). **Resta:** a 131.072 token il picco supera il budget di circa 1 GiB, da capire.
 - **MTP per Qwen4:** studiato, non integrato. [Perché](docs/qwen4-mtp.md).
 - **README:** velocità di Qwen4 aggiornate al 26 dicembre. I collegamenti puntano a `docs/qwen4.md`, ora committato.
 - **Test:** nella suite completa di Pri, 372 superati, 2 saltati.
@@ -114,6 +115,5 @@ Per Codex. Chiesto dall'utente. La parte del 25 dicembre è in `fb17322`, quella
 Glimmer circa due volte più rapido, token calcolati insieme, esperti letti mentre la GPU lavora, MiniLM addestrato e più leggero. Tutto committato. Resta valido:
 
 - **Misurare:** alternare le versioni e provare sia con la cache dei file svuotata sia senza. Svuotarla sempre nascondeva un difetto dell'uso reale.
-- **Qwen4 a 131.072 token e con 12 GiB:** non provato con il motore nuovo.
 - **MiniLM:** niente altri addestramenti, per decisione dell'utente (24 dicembre). Se mai si riprende: dividere gli esempi per scambio e non per coppia, verificare su domande mai usate (`verifica.py` e `verifica2.py` lo sono già state), in MLX impostare `mx.set_cache_limit`.
 - **Esempi generati:** niente chimica di laboratorio, farmaci, sostanze o biologia applicata. `results/minilm-24dec/esempi.jsonl` si legge solo da programma, mai stampato in chat: ha provocato cambi automatici di modello.
