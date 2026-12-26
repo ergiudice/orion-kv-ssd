@@ -5,19 +5,24 @@ import mlx.core as mx
 
 # A SIMD group reduces one output row. Each lane unpacks 8 values in
 # registers. Round weights like the FP16 prefill, accumulate in float32.
-_Q4 = """
-    float d = float(as_type<half>(ushort(p[0] | p[1]<<8)));
-    float m = float(as_type<half>(ushort(p[2] | p[3]<<8)));
+# Scales and minimums load two at a time: 5 to 20% faster than byte by byte,
+# same values (results/nucleo-26dec/decodifica.py).
+_Q4_WEIGHTS = """
     uint j=lane/8, g=2*j, off=4*(lane%8);
+    bool2 low = bool2(j<2);
     auto h = p+4+(g&3);
-    int s0 = j<2 ? (h[0]&63) : ((h[8]&15)|((h[0]>>6)<<4));
-    int s1 = j<2 ? (h[1]&63) : ((h[9]&15)|((h[1]>>6)<<4));
-    int z0 = j<2 ? (h[4]&63) : ((h[8]>>4)|((h[4]>>6)<<4));
-    int z1 = j<2 ? (h[5]&63) : ((h[9]>>4)|((h[5]>>6)<<4));
+    float2 dm = float2(*reinterpret_cast<device const half2*>(p));
+    uchar2 a = *reinterpret_cast<device const uchar2*>(h);
+    uchar2 z = *reinterpret_cast<device const uchar2*>(h+4);
+    uchar2 c = *reinterpret_cast<device const uchar2*>(h+8);
+    int2 s = int2(select((c&15)|((a>>6)<<4), a&uchar2(63), low));
+    int2 least = int2(select((c>>4)|((z>>6)<<4), z&uchar2(63), low));
     uchar4 bits = reinterpret_cast<device const uchar4*>(p+16)[lane];
+    half4 lo = half4(float4(bits & uchar4(15))*(dm.x*s.x) - dm.y*least.x);
+    half4 hi = half4(float4(bits >> 4)*(dm.x*s.y) - dm.y*least.y);
+"""
+_Q4 = _Q4_WEIGHTS + """
     auto vec=reinterpret_cast<device const half4*>(v+g*32+off);
-    half4 lo = half4(float4(bits & uchar4(15))*(d*s0) - m*z0);
-    half4 hi = half4(float4(bits >> 4)*(d*s1) - m*z1);
     sum += dot(float4(lo),float4(vec[0])) + dot(float4(hi),float4(vec[8]));
 """
 _Q6 = """
@@ -78,18 +83,7 @@ def qmv(x, packed, kind, height, width):
 # reused for every vector. Per vector the arithmetic is the same sequence as
 # in _Q4/_Q6 above (same products, same per-lane accumulation, same simd_sum),
 # so row n equals qmv(x[n]) bit for bit.
-_Q4_MANY = """
-    float d = float(as_type<half>(ushort(p[0] | p[1]<<8)));
-    float m = float(as_type<half>(ushort(p[2] | p[3]<<8)));
-    uint j=lane/8, g=2*j, off=4*(lane%8);
-    auto h = p+4+(g&3);
-    int s0 = j<2 ? (h[0]&63) : ((h[8]&15)|((h[0]>>6)<<4));
-    int s1 = j<2 ? (h[1]&63) : ((h[9]&15)|((h[1]>>6)<<4));
-    int z0 = j<2 ? (h[4]&63) : ((h[8]>>4)|((h[4]>>6)<<4));
-    int z1 = j<2 ? (h[5]&63) : ((h[9]>>4)|((h[5]>>6)<<4));
-    uchar4 bits = reinterpret_cast<device const uchar4*>(p+16)[lane];
-    half4 lo = half4(float4(bits & uchar4(15))*(d*s0) - m*z0);
-    half4 hi = half4(float4(bits >> 4)*(d*s1) - m*z1);
+_Q4_MANY = _Q4_WEIGHTS + """
     for(uint n=0; n<COUNT; ++n) {
         auto vec=reinterpret_cast<device const half4*>(x+n*WIDTH+block*256+g*32+off);
         sum[n] += dot(float4(lo),float4(vec[0])) + dot(float4(hi),float4(vec[8]));

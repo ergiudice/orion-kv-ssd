@@ -321,12 +321,16 @@ class SparseLayer:
             # The first token of a page sends the oldest page in the hot ring to
             # the file, rounded: only the others see the same history.
             pos, some = self.cache.positions[self.layer], parts[:1]
-            if pos % self.cache.page and mirror is not None and 0 < self.cache.cold_count(pos) <= mirror.n:
+            copied = mirror is not None and 0 < self.cache.cold_count(pos) <= mirror.n
+            if pos % self.cache.page and copied:
                 some = parts[:self.cache.page - pos % self.cache.page]
             del parts[:len(some)]
             if len(some) == 1:
                 q, gate, k, v, ids = some[0]
                 h = self._attend_one(q, k, v, ids, pos)
+                if not copied:
+                    # The pages it reads, up to 64 MiB, live until it is computed.
+                    mx.async_eval(h)
             # The rows after read these from the hot ring.
             for _, _, k, v, _ in some:
                 self.cache.append(self.layer, np.asarray(k).swapaxes(0, 1), np.asarray(v).swapaxes(0, 1))
