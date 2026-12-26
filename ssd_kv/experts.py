@@ -67,11 +67,21 @@ class ExpertCache:
         self.trials = self.successes = 0
         self.resize(prefill=True)
 
-    def resize(self, prefill=False):
-        # The prefill reserve includes the future dense tensors, activations,
-        # packed KV shadow and the peak scratch space of a single layer.
-        used = footprint()
-        reserve = max(6750*MiB, used-self.held+672*MiB) if prefill else used-self.held+480*MiB
+    def resize(self, prefill=False, waiting=0, message=0):
+        """`waiting`: most bytes of expert outputs a prompt would keep until the
+        last expert of a layer. Gives back how many of them the budget allows.
+        `message`: tokens about to be read together, whose experts are lent
+        memory of their own (see lend())."""
+        # The prefill reserve includes activations, packed KV shadow and the
+        # peak scratch space of a single layer. The dense matrices not read
+        # yet will take their room too (results/picco-26dec).
+        others = footprint()-self.held+self.weights.to_come()
+        reserve = others+480*MiB+min(8*message, 256)*2*MiB
+        if prefill:
+            waiting = max(min(waiting, 256*MiB), min(waiting, self.target-others-416*MiB))
+            reserve = max(6750*MiB, others+416*MiB+max(waiting, 256*MiB))
+            if reserve > self.target:       # no room for idle buffers either
+                mx.set_cache_limit(min(128*MiB, mx.set_cache_limit(0)))
         space = max(0, self.target-reserve)
         free = psutil.virtual_memory().available
         # Reclaimable file data may fluctuate. Keep headroom for the OS.
@@ -88,6 +98,7 @@ class ExpertCache:
         self.limit = sum(c*s for c, s in zip(self.capacity, self.sizes))
         if self.order is not None:
             self._make_room(0)
+        return waiting
 
     def _make_room(self, size):
         while self.held + size > self.limit:

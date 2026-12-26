@@ -123,8 +123,8 @@ def route(x, w, wait=True):
 
 
 # Tokens that share one pass over a layer's experts: their outputs, 32 KiB a
-# token, wait in memory for the last expert.
-EXPERT_BATCH = 32768
+# token, wait in memory for the last expert. Fewer when the budget is tight.
+EXPERT_BATCH, EXPERT_OUTPUT = 32768, 8*2048*2
 # A continuation shorter than this decodes token by token: the prefill path
 # expands nearly every expert of every layer, about 40 s at any length
 # (results/qwen4-chunk-21dec/sizes.log), against about 0.2 s per decode step.
@@ -447,7 +447,7 @@ class Qwen4:
             trials = [dict(start=n, tokens=list(tokens), ple=None, states={}, index={}, taps={},
                            rows=pages is None)  # without rejections only the last state counts
                       for _ in cuts]
-            self.bank.resize()
+            self.bank.resize(message=len(tokens) if pages else 0)
             if len(cuts) == 1:
                 for i in range(40):
                     rows = self.verify_layer(i, rows, tables, trials[0])[0]()
@@ -570,17 +570,17 @@ class Qwen4:
         self.weights.cool(i)
         self.shared["routes"][i] = np.bincount(choices_all.ravel(), minlength=256)
         ids = np.unique(choices_all)
-        retain = None
+        size, batch, retain = len(choices_all), EXPERT_BATCH, None
         if self.bank:
-            self.bank.resize(prefill=True)
+            batch = self.bank.resize(prefill=True, waiting=EXPERT_OUTPUT*min(size, EXPERT_BATCH)) // EXPERT_OUTPUT
             selected = self.bank.observe(i,choices_all)
             retain = {e:[] for e in selected if e not in self.bank.rows[i]}
         self.expert_counts.append(len(ids))
-        # Batches of tiles up to EXPERT_BATCH tokens share one pass over the experts.
+        # Batches of tiles up to `batch` tokens share one pass over the experts.
         start = 0
         while start < len(routed):
             end, size = start, 0
-            while end < len(routed) and (end == start or size + len(routed[end][0]) <= EXPERT_BATCH):
+            while end < len(routed) and (end == start or size + len(routed[end][0]) <= batch):
                 size += len(routed[end][0])
                 end += 1
             group = routed[start:end]

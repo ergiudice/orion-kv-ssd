@@ -56,7 +56,8 @@ def _bank(monkeypatch, predictive, global_lru=False):
             dims = (2048, 512) if part == 'down' else (512, 2048)
             tensors[f'blk.{i}.ffn_{part}_exps'] = (
                 (256, *dims), gguf.GGMLQuantizationType.Q4_K, 0, 256*4096*144)
-    weights = SimpleNamespace(tensors=tensors, bytes=Counter(), calls=Counter())
+    weights = SimpleNamespace(tensors=tensors, bytes=Counter(), calls=Counter(),
+                              to_come=lambda: 0)
     monkeypatch.setattr(experts, 'footprint', lambda: 3 << 30)
     monkeypatch.setattr(experts.psutil, 'virtual_memory', lambda: SimpleNamespace(available=9<<30))
     bank = experts.ExpertCache(weights, 8, predictive=predictive, global_lru=global_lru)
@@ -220,7 +221,8 @@ def test_rows_computed_together_keep_the_bits_of_single_steps(monkeypatch, kinds
     tensors = {f'blk.{i}.ffn_{part}_exps': ((256, *((2048, 512) if part == 'down' else (512, 2048))),
                                             gguf.GGMLQuantizationType[kind], 0, 256*4096*size[kind])
                for i in range(40) for part, kind in zip(('gate', 'up', 'down'), kinds)}
-    bank = experts.ExpertCache(SimpleNamespace(tensors=tensors, bytes=Counter(), calls=Counter()), 8)
+    bank = experts.ExpertCache(SimpleNamespace(tensors=tensors, bytes=Counter(), calls=Counter(),
+                                               to_come=lambda: 0), 8)
     rng = np.random.default_rng(5)
     def read_into(spec, e, view):
         # Small scales keep the random superblocks finite.
@@ -397,7 +399,7 @@ def test_two_groups_of_tokens_leave_what_one_would(monkeypatch, kept):
         m.sparse = {7: SimpleNamespace(bank=None, tail=None)}
         m.draft = SimpleNamespace(targets=[4], note=lambda at, taps: seen.update(taps=taps[0].tolist()))
         m.cache = SimpleNamespace(positions=[3]*2, check_step=lambda *a, **k: None)
-        m.bank = SimpleNamespace(resize=lambda: None, advance=lambda n: None)
+        m.bank = SimpleNamespace(resize=lambda **_: None, advance=lambda n: None)
         m.weights = SimpleNamespace(dense=None, embedding=lambda key, ids: mx.array(ids, mx.float32)[:, None],
                                     matvecs=lambda key, rows: [r[None, :, 0] for r in rows])
         m._claim = lambda: None
@@ -434,3 +436,62 @@ def test_two_groups_of_tokens_leave_what_one_would(monkeypatch, kept):
     assert len(at) == 80 and {n for _, _, n, _ in split[0]} == {4, 3}
     assert all(at[i, 0] < at[i, 1] and at[i+1, 0] < at[i, 1] for i in range(39))
     assert all(near == ([i] if group else []) for i, group, _, near in split[0])
+
+
+def test_the_budget_leaves_room_for_matrices_not_read_yet(monkeypatch):
+    """A restored conversation has read no dense matrix: they arrive during
+    the first pass, after the experts have taken their share."""
+    from ssd_kv import experts
+    bank = _bank(monkeypatch, False)
+    try:
+        monkeypatch.setattr(experts, 'footprint', lambda: 2 << 30)
+        bank.resize()
+        alone = bank.limit
+        bank.weights.to_come = lambda: 2 << 30
+        bank.resize()
+        assert abs(alone - bank.limit - (2 << 30)) <= sum(bank.sizes)
+    finally:
+        bank.close()
+
+
+def test_a_message_leaves_room_for_the_experts_it_is_lent(monkeypatch):
+    bank = _bank(monkeypatch, False)
+    try:
+        bank.resize()
+        alone = bank.limit
+        for tokens, room in ((12, 192 << 20), (32, 512 << 20), (190, 512 << 20)):
+            bank.resize(message=tokens)
+            assert abs(alone - bank.limit - room) <= sum(bank.sizes)
+    finally:
+        bank.close()
+
+
+def test_a_prompt_keeps_fewer_expert_outputs_when_the_budget_is_tight(monkeypatch):
+    from ssd_kv import experts
+    bank, whole = _bank(monkeypatch, False), 1 << 30
+    try:
+        for used, allowed in ((3 << 30, whole), (7 << 30, 608 << 20), (9 << 30, 256 << 20)):
+            monkeypatch.setattr(experts, 'footprint', lambda: used)
+            assert bank.resize(prefill=True, waiting=whole) == allowed
+            assert used + bank.limit + max(allowed, 256 << 20) + (416 << 20) <= max(bank.target, used + (672 << 20))
+        assert bank.resize(prefill=True, waiting=1000) == 1000      # a short message
+    finally:
+        bank.close()
+
+
+def test_matrices_to_come_are_counted_as_they_will_stay():
+    from types import SimpleNamespace
+    from ssd_kv.gguf_weights import Weights
+    q4, f32, bf16 = (gguf.GGMLQuantizationType[k] for k in ('Q4_K', 'F32', 'BF16'))
+    w = Weights.__new__(Weights)
+    w.pack_dense, w.dense_total, w.resident_bytes = True, None, 0
+    w.tensors = {'output': ((8, 256), q4, 0, 8*144), 'blk.0.attn_q': ((4, 256), q4, 0, 4*144),
+                 'blk.0.ffn_gate_shexp': ((2, 256), q4, 0, 2*144), 'blk.0.attn_k': ((2, 10), bf16, 0, 40),
+                 'blk.0.attn_norm': ((10,), f32, 0, 40), 'token_embd': ((9, 256), q4, 0, 9*144),
+                 'blk.0.ffn_up_exps': ((256, 1, 256), q4, 0, 256*144)}
+    whole = 12*144 + 2*256*2 + 40 + 40
+    assert w.to_come() == whole
+    w.resident_bytes = whole - 40
+    assert w.to_come() == 40
+    w.resident_bytes = whole + 1
+    assert w.to_come() == 0

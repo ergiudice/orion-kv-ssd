@@ -113,6 +113,7 @@ class Weights:
         self.compressed = {}
         self.resident = {}
         self.resident_bytes = 0
+        self.dense_total = None
         self.staging = None
 
     def close(self):
@@ -226,24 +227,41 @@ class Weights:
             raise ValueError(f"Layout non valido per {key}")
         return shape, kind, offset, length // shape[0]
 
+    def _stays_packed(self, key):
+        shape, kind, _, _ = self.tensors[key]
+        return (self.pack_dense and len(shape) == 2 and kind.name in ("Q4_K", "Q6_K") and
+                (key.endswith((".attn_qkv_gate", ".ssm_out", ".attn_q", ".attn_output")) or key == "output"))
+
+    def to_come(self):
+        """Bytes of the matrices that stay in memory and are not there yet:
+        a restored conversation has read none of them."""
+        if self.dense_total is None:
+            self.dense_total = sum(
+                length if kind == gguf.GGMLQuantizationType.F32 or self._stays_packed(key) else 2*int(np.prod(shape))
+                for key, (shape, kind, _, length) in self.tensors.items()
+                if not key.endswith("_exps") and key not in ("token_embd", "per_layer_token_embd"))
+        return max(0, self.dense_total - self.resident_bytes)
+
     def _matrix(self, key, *, decode_only=False):
         shape, kind, offset, stride = self._layout(key)
         if kind == gguf.GGMLQuantizationType.F32:
             raw = self._read(key, offset, shape[0]*stride, "dense")
             return mx.array(np.frombuffer(raw, np.float32).reshape(shape))
-        raw = self._gather(key, [(0, shape[0])], offset, stride, "dense")()
+        whole = [(0, shape[0])]
         if kind.name in ("Q4_K", "Q6_K") and mx.metal.is_available():
             from .gguf_metal import expand
-            packed = mx.array(raw)
-            if (self.pack_dense and len(shape) == 2 and
-                    (key.endswith((".attn_qkv_gate", ".ssm_out", ".attn_q", ".attn_output")) or key == "output")):
+            # Read in place: the output matrix alone is 397 MiB, never held twice.
+            packed = mx.zeros((shape[0]*stride,), mx.uint8)
+            mx.eval(packed)
+            self._gather(key, whole, offset, stride, "dense", out=np.asarray(packed))()
+            if self._stays_packed(key):
                 self.pending[key] = packed
                 if key == 'output' or decode_only:
                     self.compressed[key] = self.pending.pop(key)
                     self.resident_bytes += packed.nbytes
                     return None
             return expand(packed, kind.name, shape)
-        return self._dequantize(raw, kind, shape, stride)
+        return self._dequantize(self._gather(key, whole, offset, stride, "dense")(), kind, shape, stride)
 
     @staticmethod
     def _dequantize(raw, kind, shape, stride):

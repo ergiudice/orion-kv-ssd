@@ -356,6 +356,29 @@ Stessi token e stessi logits in ogni confronto: a 12 GiB contro il codice del 25
 | Scrittura (21 dicembre, senza bozza: 2,9 e 3,0–3,1) | 5,3 e 5,6 tok/s | 5,3 e 5,2 tok/s |
 | Picco leggendo / scrivendo | 8,96 / 8,8 GiB | 12,8 / 12,7 GiB |
 
-**Il valore predefinito resta 8 GiB.** Con la RAM libera e una chat breve 12 GiB scrivono più in fretta, ma lo swap del Mac è cresciuto fino a 2,6 GiB durante una prova. A 131.072 token il vantaggio sparisce. Lì il picco supera il budget di circa 1 GiB: causa non cercata. Durante le chat l'altra sessione ha eseguito brevi test sulla CPU, quindi le differenze piccole non contano. Script e dati in `results/lungo-26dec/`.
+**Il valore predefinito resta 8 GiB.** Con la RAM libera e una chat breve 12 GiB scrivono più in fretta, ma lo swap del Mac è cresciuto fino a 2,6 GiB durante una prova. A 131.072 token il vantaggio sparisce. Il picco oltre il budget è stato corretto lo stesso giorno, sezione seguente. Durante le chat l'altra sessione ha eseguito brevi test sulla CPU, quindi le differenze piccole non contano. Script e dati in `results/lungo-26dec/`.
+
+### Budget rispettato a 131.072 token (26 dicembre 2026)
+
+Picco del processo con budget 8 GiB, token e logits identici ai riferimenti:
+
+| 131.072 token | Prima | Dopo |
+|---|---:|---:|
+| Lettura completa | 8,96 GiB | 7,80 GiB |
+| Domanda dopo una ripresa dal disco | 10,7–10,8 GiB | 7,87–7,96 GiB |
+| Scrittura delle due risposte dopo la lettura completa | fino a 8,8 GiB | 7,88 e 7,85 GiB |
+| Seconda risposta, versioni alternate | 5,77 e 6,19 tok/s | 6,25 e 6,39 tok/s |
+
+In una chat breve il messaggio da 150 token scende da 8,24 a 7,79 GiB, alla stessa velocità. Con 12 GiB, dopo una ripresa, il picco è 11,9. Una prova sola per la lettura completa e per i 12 GiB.
+
+Cause e correzioni:
+
+- **Pesi densi non ancora letti.** Dopo una ripresa dal disco gli esperti occupavano lo spazio di 2,2 GiB di matrici che arrivano durante la prima passata. Ora `Weights.to_come` li conta e `ExpertCache.resize` lascia il posto.
+- **Uscite degli esperti in attesa.** In un prompt lungo aspettano fino a 1 GiB, 32 KiB a token. `resize(prefill=True, waiting=…)` dice quante ne permette il budget: il gruppo si riduce solo quando la memoria è poca. In quel caso scende anche la riserva di buffer di MLX, da 512 a 128 MiB.
+- **Esperti prestati a un messaggio** (`lend`). `resize(message=…)` lascia il loro spazio, fino a 512 MiB.
+- **Pagine KV lette dall'SSD.** Restavano vive fino alla fine del gruppo di token. Ora ogni riga parte subito (`SparseLayer.verify`).
+- **Matrice finale, 397 MiB.** Veniva letta e poi copiata. Ora si legge direttamente al suo posto.
+
+Il limite inferiore resta: se pesi densi, attivazioni e bozza da soli superano il budget, il motore non può rispettarlo. Script e dati in `results/picco-26dec/`.
 
 Chi usa il motore da uno script deve chiamare `mx.set_cache_limit(128 << 20)`, come fanno chat e server: senza, la riserva di MLX porta il processo a 18 GiB e lascia zero spazio agli esperti.
