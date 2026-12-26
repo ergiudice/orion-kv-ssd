@@ -12,7 +12,7 @@ from .cache import PagedKV
 from .gguf_weights import Weights
 from .experts import ExpertCache
 from .pipeline import DecodePipeline
-from .qsa import SparseLayer, norm, write_held
+from .qsa import SparseLayer, each, norm, write_held
 
 MiB = 1 << 20
 
@@ -27,18 +27,6 @@ def ngrams(tokens, meta):
     pairs = (ids*a) ^ (prev*b)
     hashes = np.repeat(np.stack([pairs, pairs ^ (older*c)], axis=1), 8, axis=1)
     return hashes % meta['ple.head_vocab_sizes'] + meta['ple.head_offsets']
-
-
-def each(x, m):
-    """x[n:n+1] @ m for every row, bit for bit, in one GPU dispatch. MLX turns
-    a plain batch of rows into a matrix product, which rounds differently; with
-    a gap between the rows it runs its one-row kernel on each of them
-    (results/migliorie-24dec/mix2.py, tests/test_experts.py)."""
-    if len(x) == 1:
-        return x @ m
-    x = mx.contiguous(x)[:, None]
-    apart = mx.concatenate([x, x], axis=1)[:, :1]
-    return (apart @ mx.broadcast_to(m[None], (len(x), *m.shape)))[:, 0]
 
 
 # mx.compile fuses only the element-wise chains; every op keeps its dtype, and

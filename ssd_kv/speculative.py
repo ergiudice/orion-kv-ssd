@@ -261,8 +261,13 @@ class Repeats:
         for i in range(self.indexed, len(text) - n):
             self.seen[tuple(text[i:i+n])] = i + n
         self.indexed = max(self.indexed, len(text) - n)
-        tail = text[-32:] + [token]
-        at = self.seen.get(tuple(tail[-n:]))
+        return self.follow([token])
+
+    def follow(self, more):
+        """find() after the text it knows and `more`, tokens not yet in it."""
+        n, text = self.ngram, self.text
+        tail = text[-32:] + more
+        at = self.seen.get(tuple(tail[-n:])) if len(tail) >= n else None
         if at is None:
             return None, 0
         size = n
@@ -359,7 +364,9 @@ class ExactLookup:
         self.repeats = Repeats(text, ngram)
         self.fed = []
         # Tokens copied right and copies cut short, for short and long matches.
-        self.right, self.wrong = [2.0, 8.0], [2.0, 2.0]
+        # The third is for those that go on where the draft model stops.
+        self.right, self.wrong = [2.0, 8.0, 4.0], [2.0, 2.0, 1.0]
+        self.own = 0                   # how many of the last proposal were the model's
         self.pace = Pace()
         self.draft = getattr(session, "draft", None)
         # single steps saved per proposal asked, how many asked, tokens to wait
@@ -386,9 +393,11 @@ class ExactLookup:
         self.right[kind] = self.right[kind]*keep + accepted
         self.wrong[kind] = self.wrong[kind]*keep + (accepted < asked)
 
+    def _rate(self, kind):
+        return min(0.99, self.right[kind] / (self.right[kind] + self.wrong[kind]))
+
     def _width(self, room, kind):
-        rate = self.right[kind] / (self.right[kind] + self.wrong[kind])
-        a, best, value = min(rate, 0.99), 0, 1 / self.pace(1)
+        a, best, value = self._rate(kind), 0, 1 / self.pace(1)
         for w in range(1, room + 1):
             speed = (1 - a ** (w + 1)) / (1 - a) / self.pace(w + 1)
             if speed > value:
@@ -402,10 +411,10 @@ class ExactLookup:
         if self.pause:
             self.pause -= 1
             return []
-        def cut(sure):
+        def cut(sure, copied=0):
             best, value, chance, expected = 0, 1 / self.pace(1), 1.0, 1.0
-            for w, p in enumerate(sure, 1):
-                chance *= p ** 1.5
+            for w, p in enumerate([p ** 1.5 for p in sure] + [self._rate(2)]*copied, 1):
+                chance *= p
                 expected += chance
                 speed = expected / self.pace(w + 1)
                 if speed > value:
@@ -416,7 +425,14 @@ class ExactLookup:
         # the fifth token on. Stopping early never changes the answer.
         drafts, sure = self.draft.chain(token, len(self.s.tokens), room,
                                         lambda sure: cut(sure) == len(sure))
-        return drafts[:cut(sure)]
+        # Where its last tokens are in the text already, what followed them
+        # there goes on from the draft: at the cost of a few rows more, a call
+        # of a tool or an edit gets further (results/proposte-26dec/).
+        self.own = cut(sure)
+        drafts, sure = drafts[:self.own], sure[:self.own]
+        at, size = self.repeats.follow([token, *drafts]) if drafts else (None, 0)
+        copied = self.repeats.text[at:at+min(8, room-self.own)] if size > self.repeats.ngram else []
+        return (drafts + copied)[:cut(sure, len(copied))]
 
     def iter_tokens(self, logits, limit, stops=()):
         s, st = self.s, self.stats
@@ -468,6 +484,8 @@ class ExactLookup:
             if model:
                 st["model_drafted"] += len(drafts)
                 st["model_accepted"] += accepted
+                if accepted >= self.own < len(drafts):
+                    self._learn(2, accepted - self.own, len(drafts) - self.own)
             else:
                 self._learn(kind, accepted, len(drafts))
             st["cycles"] += 1

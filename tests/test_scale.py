@@ -412,13 +412,14 @@ def test_qsa_continuation_matches_single_prefill(first, total):
 @pytest.mark.skipif(not mx.metal.is_available(), reason="Metal")
 @pytest.mark.parametrize("mirrored", [False, True])
 @pytest.mark.parametrize("first", [30, 2046, 2100])
-def test_qsa_verify_equals_single_decode_steps_and_forgets_rejected_rows(first, mirrored):
+@pytest.mark.parametrize("most", [7, 32])
+def test_qsa_verify_equals_single_decode_steps_and_forgets_rejected_rows(first, mirrored, most):
     """Several tokens at once give each row the bits of its own decode step,
     dense and selected, across a page spill; rejected rows leave no trace."""
     from ssd_kv.qsa import SparseLayer
     from ssd_kv.qsa_mirror import MixedMirror
     rng = np.random.default_rng(11)
-    d, total = 64, first + 44
+    d, total = 64, first + (44 if most == 7 else 100)
     shapes = {"indexer.k_proj": (128, d), "indexer.q_proj": (512, d), "attn_k": (512, d),
               "attn_v": (512, d), "attn_q": (8192, d), "attn_output": (d, 4096)}
     weights = {k: mx.array((rng.standard_normal(s) / np.sqrt(s[1])).astype('f2'))
@@ -444,7 +445,7 @@ def test_qsa_verify_equals_single_decode_steps_and_forgets_rejected_rows(first, 
             s.commit()
         v, i, turn = layer(b), first, 0
         while i < total:
-            room = min(32 - i % 32, total - i, 7)
+            room = min(32 - i % 32, total - i, most)
             good = max(1, room - turn % 3)     # the last ones are wrong guesses
             rows = [x[j:j+1] for j in range(i, i+good)] + [x[j:j+1] * -1 for j in range(good, room)]
             out, after = v.verify(rows, many)
@@ -526,3 +527,46 @@ def test_long_copies_are_judged_by_their_tokens_and_their_real_cost():
     for _ in range(200):
         spec.wrong[1] = max(spec.right[1] / 4, spec.wrong[1] * 0.95)
     assert spec._width(31, 1) > 0
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="Metal")
+def test_scores_of_several_tokens_are_those_of_each_one():
+    """The index grows under the rows: each sees only its own past."""
+    from ssd_kv.qsa import each, top_tokens
+    rng = np.random.default_rng(3)
+    keys = mx.array(rng.standard_normal((700, 128)).astype('f2'))
+    for n, pos in ((2, 2049), (5, 2790), (31, 2050)):
+        query = mx.array(rng.standard_normal((n, 4, 128)).astype('f2'))
+        m = keys.astype(mx.float32).T
+        apart = each(query.astype(mx.float32), m)
+        single = mx.concatenate([query[r:r+1].astype(mx.float32) @ m for r in range(n)])
+        np.testing.assert_array_equal(np.asarray(apart), np.asarray(single))
+        together = top_tokens(query, keys[:(pos+n)//4], pos, apart=True)
+        for r in range(n):
+            alone = top_tokens(query[r:r+1], keys[:(pos+r+1)//4], pos+r)
+            np.testing.assert_array_equal(np.asarray(together[r:r+1]), np.asarray(alone))
+
+
+def test_the_draft_goes_on_with_what_the_text_already_says():
+    from types import SimpleNamespace
+    from ssd_kv.speculative import ExactLookup
+    text = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 90, 91]
+    said = dict(tokens=[], sure=[])
+    session = SimpleNamespace(tokens=[], draft=SimpleNamespace(
+        chain=lambda anchor, start, n, worth: (said["tokens"][:n], said["sure"][:n])))
+    spec = ExactLookup(session, text)
+    spec.repeats.find([], 3)            # the anchor: 90, 91, 3
+    def propose(tokens, sure, room=20):
+        said.update(tokens=tokens, sure=sure)
+        return spec._model(3, room)
+    got = propose([4, 5, 6], [1.0, 1.0, 1.0])
+    assert got[:3] == [4, 5, 6] and got == list(range(4, 4+len(got))) and len(got) > 3
+    assert spec.own == 3
+    assert len(propose([4, 5, 6], [1.0]*3, room=4)) == 4
+    # Three tokens in common say little; a doubtful token is not a base.
+    assert propose([5, 6], [1.0, 1.0]) == [5, 6]
+    assert propose([4, 5, 6], [1.0, 1.0, 0.01])[:2] == [4, 5] and spec.own == 2
+    # Copies that keep failing are proposed no more.
+    for _ in range(40):
+        spec._learn(2, 0, 4)
+    assert propose([4, 5, 6], [1.0, 1.0, 1.0]) == [4, 5, 6]

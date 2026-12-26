@@ -35,12 +35,29 @@ def _top_groups(scores, take):
     return out[:, :take]
 
 
-def top_tokens(query, bank, offset, budget=2048):
-    """Expand selected four-token groups and append only the visible partial tail."""
+def each(x, m):
+    """x[n:n+1] @ m for every row, bit for bit, in one GPU dispatch. MLX turns
+    a plain batch of rows into a matrix product, which rounds differently; with
+    a gap between the rows it runs its one-row kernel on each of them
+    (results/migliorie-24dec/mix2.py, tests/test_experts.py). x may also be a
+    batch of small matrices, (n, rows, columns)."""
+    if len(x) == 1:
+        return x @ m
+    flat, x = x.ndim == 2, mx.contiguous(x)
+    x = x[:, None, None] if flat else x[:, None]
+    apart = mx.concatenate([x, x], axis=1)[:, :1]
+    y = apart @ mx.broadcast_to(m[None, None], (len(x), 1, *m.shape))
+    return y[:, 0, 0] if flat else y[:, 0]
+
+
+def top_tokens(query, bank, offset, budget=2048, apart=False):
+    """Expand selected four-token groups and append only the visible partial
+    tail. `apart`: the scores of each row as if it were alone."""
     n = query.shape[0]
     count = mx.arange(offset+1, offset+n+1)[:, None]
     complete = count // 4
-    scores = mx.maximum(query.astype(mx.float32) @ bank.astype(mx.float32).T, 0).sum(axis=1)
+    query, keys = query.astype(mx.float32), bank.astype(mx.float32).T
+    scores = mx.maximum(each(query, keys) if apart else query @ keys, 0).sum(axis=1)
     scores = mx.where(mx.arange(bank.shape[0])[None] < complete, scores, -mx.inf)
     take = min(bank.shape[0], budget // 4)
     groups = _top_groups(scores, take)
@@ -221,17 +238,20 @@ class SparseLayer:
         self.key_observer = None
         self.query_observer = None
 
+    def _pool(self, raw, offset):
+        """Index entries of whole groups of four tokens; the first has token `offset`."""
+        pooled = raw.reshape(-1, 4, 128).astype(mx.float32).mean(1).astype(raw.dtype)
+        pooled = norm(pooled, self.w("indexer.k_norm"))
+        return mx.fast.rope(pooled[None], 64, traditional=False, base=1e7,
+                            scale=4., offset=offset//4)[0]
+
     def index(self, x, offset):
         raw = x @ self.w("indexer.k_proj").T
         if self.tail is not None:
             raw = mx.concatenate([self.tail, raw])
         groups = len(raw)//4
         if groups:
-            pooled = raw[:groups*4].reshape(-1, 4, 128).astype(mx.float32).mean(1).astype(x.dtype)
-            pooled = norm(pooled, self.w("indexer.k_norm"))
-            start = offset - offset%4
-            pooled = mx.fast.rope(pooled[None], 64, traditional=False, base=1e7,
-                                  scale=4., offset=start//4)[0]
+            pooled = self._pool(raw[:groups*4], offset)
             self.bank = pooled if self.bank is None else mx.concatenate([self.bank, pooled])
             if self.cache is None or self.cache.store.mirror is None:
                 mx.eval(self.bank)
@@ -249,13 +269,13 @@ class SparseLayer:
             self.pending = None
             self.cache.append(self.layer, np.asarray(k.swapaxes(0,1)),np.asarray(v.swapaxes(0,1)))
 
-    def _kv(self, x, offset):
-        k = (x @ self.w("attn_k").T).reshape(-1, 2, 256)
+    def _kv(self, x, offset, times=mx.matmul):
+        k = times(x, self.w("attn_k").T).reshape(-1, 2, 256)
         k = norm(k, self.w("attn_k_norm"))
         if self.key_observer is not None:
             self.key_observer(k, offset)
         k = rope(k, offset)
-        v = (x @ self.w("attn_v").T).reshape(-1, 2, 256)
+        v = times(x, self.w("attn_v").T).reshape(-1, 2, 256)
         return k, v
 
     def _query(self, projected, pos):
@@ -283,23 +303,77 @@ class SparseLayer:
         no row needs from another's attention (K, V and the selection) is
         evaluated together. Returns the outputs and the index after each row."""
         pos = self.cache.positions[self.layer]
-        parts, after = [], []
-        for r, (x, z) in enumerate(zip(rows, project("attn_q", rows))):
-            query = self.index(x, pos+r)
-            after.append((self.bank, self.tail))
-            q, gate = self._query(z, pos+r)
-            k, v = self._kv(x, pos+r)
-            ids = (top_tokens(query, self.bank, pos+r) if query is not None else
-                   mx.arange(pos+r+1)[None])
-            parts.append((q, gate, k, v, ids))
+        if len(rows) > 1 and pos >= 2048:
+            parts, after = self._prepare(mx.concatenate(rows), mx.concatenate(project("attn_q", rows)), pos)
+        else:
+            parts, after = [], []
+            for r, (x, z) in enumerate(zip(rows, project("attn_q", rows))):
+                query = self.index(x, pos+r)
+                after.append((self.bank, self.tail))
+                q, gate = self._query(z, pos+r)
+                k, v = self._kv(x, pos+r)
+                ids = (top_tokens(query, self.bank, pos+r) if query is not None else
+                       mx.arange(pos+r+1)[None])
+                parts.append((q, gate, k, v, ids))
         mx.eval([p[2:] for p in parts])
-        out = []
-        for r, (q, gate, k, v, ids) in enumerate(parts):
-            h = self._attend_one(q, k, v, ids, pos+r)
-            out.append((h * mx.sigmoid(gate)).reshape(-1, 4096))
-            # The next row reads this one from the hot ring.
-            self.cache.append(self.layer, np.asarray(k).swapaxes(0, 1), np.asarray(v).swapaxes(0, 1))
+        out, mirror = [], self.cache.store.mirror
+        while parts:
+            # The first token of a page sends the oldest page in the hot ring to
+            # the file, rounded: only the others see the same history.
+            pos, some = self.cache.positions[self.layer], parts[:1]
+            if pos % self.cache.page and mirror is not None and 0 < self.cache.cold_count(pos) <= mirror.n:
+                some = parts[:self.cache.page - pos % self.cache.page]
+            del parts[:len(some)]
+            if len(some) == 1:
+                q, gate, k, v, ids = some[0]
+                h = self._attend_one(q, k, v, ids, pos)
+            # The rows after read these from the hot ring.
+            for _, _, k, v, _ in some:
+                self.cache.append(self.layer, np.asarray(k).swapaxes(0, 1), np.asarray(v).swapaxes(0, 1))
+            if len(some) > 1:
+                h = self._attend_rows(some)
+                gate = mx.concatenate([p[1] for p in some])
+            h = (h * mx.sigmoid(gate)).reshape(-1, 4096)
+            out += [h[r:r+1] for r in range(len(some))]
         return project("attn_output", out), after
+
+    def _prepare(self, x, z, pos):
+        """What verify() needs for each row of x, computed for all of them
+        together with the bits of one at a time (results/righe-26dec/)."""
+        n, tail = len(x), pos % 4
+        raw = each(x, self.w("indexer.k_proj").T)
+        if self.tail is not None:
+            raw = mx.concatenate([self.tail, raw])
+        groups = len(raw)//4
+        if groups:
+            self.bank = mx.concatenate([self.bank, self._pool(raw[:groups*4], pos)])
+        after = []
+        for end in range(tail+1, tail+n+1):
+            rest = mx.contiguous(raw[end//4*4:end]) if end % 4 else None
+            after.append((self.bank[:(pos-tail+end)//4], rest))
+        self.bank, self.tail = after[-1]
+        query = each(x, self.w("indexer.q_proj").T).reshape(-1, 4, 128)
+        query = rope(norm(query, self.w("indexer.q_norm")), pos)
+        ids = top_tokens(query, self.bank, pos, apart=True)
+        q, gate = self._query(z, pos)
+        k, v = self._kv(x, pos, each)
+        return [tuple(y[r:r+1] for y in (q, gate, k, v, ids)) for r in range(n)], after
+
+    def _attend_rows(self, rows):
+        """_attend_one for the last tokens of the cache, all in the same page,
+        bit for bit: every key they read is unpacked once, and one dispatch
+        serves them all (results/righe-26dec/)."""
+        ids = [np.asarray(p[4])[0] for p in rows]
+        table = np.full((len(rows), max(map(len, ids))), -1, np.int32)
+        for row, some in zip(table, ids):
+            row[:len(some)] = some
+        used = np.zeros(self.cache.positions[self.layer], bool)
+        used[table[table >= 0]] = True
+        place = np.cumsum(used, dtype=np.int32) - 1
+        keys, values = self.cache.store.mirror.gather(
+            self.layer, *rows[-1][2:4], mx.array(np.flatnonzero(used).astype(np.int32))[None])
+        return attend(mx.concatenate([p[0] for p in rows]), keys, values,
+                      mx.array(np.where(table < 0, -1, place[table])))
 
     def __call__(self, tiles, decode, project=None, keep=False):
         def linear(key,x):
