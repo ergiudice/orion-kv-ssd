@@ -28,8 +28,8 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 - Richiesta utente: prima di iniziare rileggere Stato, commit e test disponibili. Prima di aggiungere funzionalità cercare riferimenti utili su GitHub o nelle pubblicazioni, annotare le scelte e aggiornare Stato durante il lavoro e alla fine.
 
 1. **Un agente alla volta sugli stessi file.** Prima di iniziare controlla `git status` e `git log -5`: se ci sono modifiche non committate che non hai fatto tu, chiedi all'utente prima di toccarle.
-2. **Chiudi ogni sessione con un commit** (o lascia scritto qui sotto perché non l'hai fatto), così l'altro agente parte da uno stato pulito.
-3. **Aggiorna la sezione "Stato"** qui sotto alla fine del lavoro: cosa hai fatto, cosa resta, eventuali misure in corso.
+2. **Chiudi ogni sessione con un commit locale** (o lascia scritto qui sotto perché non l'hai fatto), così l'altro agente parte da uno stato pulito. Il commit locale non richiede il sì dell'utente, **l'invio su GitHub sì, ogni volta**. Includi solo le tue modifiche.
+3. **Aggiorna questo file ogni volta che fai qualcosa**, non solo a fine sessione: chi legge deve sapere **cosa** è cambiato, **come** e **perché**, cosa resta e quali misure sono in corso. Vale anche per prove scartate e lavori a metà.
 4. Non riscrivere il lavoro dell'altro agente senza motivo; se cambi un'interfaccia pubblica di `ssd_kv/`, annotalo nello Stato.
 5. Benchmark lunghi: scrivi in `results/<nome>/` (ignorato da git salvo fixture pubblicate) e citane il percorso nello Stato.
 6. Documentazione utente in italiano (`README.it.md`, `docs/`) e inglese (`README.md`): tienile allineate.
@@ -52,9 +52,16 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-26 · Claude Code — regole su commit e note, nessuna modifica al motore
+
+- **Cosa:** cambiate le regole 2 e 3 qui sopra e tolte dallo Stato le indicazioni superate su Git.
+- **Perché:** l'utente ha chiarito che il suo sì serve per GitHub e non per i commit locali, e vuole che ogni lavoro sia spiegato qui. Le note davano per non committati i lavori del 24 e 25 dicembre, che sono in `fb17322`, su GitHub dal 25 alle 18:39.
+- **Come:** commit locale delle sole righe di questa voce. Le altre modifiche aperte sono di un'altra sessione e non sono state toccate.
+- **In corso in un'altra sessione (visto alle 15:38):** verifica di Qwen4 in due gruppi sfalsati (`_staggered` e `CUTS` in `ssd_kv/qwen4.py`, `begin_rows` in `experts.py`), prove in `results/scrivi-26dec/`. Esito da scrivere a cura di chi la conduce. La suite da 359 superati è precedente.
+
 ### 2026-12-25 · Claude Code — sessioni lunghe, messaggi brevi, Hermes, **modifiche non committate**
 
-Per Codex. Chiesto dall'utente. Git resta fermo.
+Per Codex. Chiesto dall'utente. La parte del 25 dicembre è in `fb17322`, le modifiche successive non sono ancora committate.
 
 - **Messaggi brevi di Qwen4:** 189 token da 7,5–9,9 a 4,9–7,5 s, stessi bit. `Qwen4.read` sostituisce il ciclo a pagine in `_forward`, `_rows` è in comune con `verify`, `PageStore.expect/settled` accetta le pagine strato per strato. [Misure](docs/qwen4.md#messaggi-brevi-in-una-chat-aperta).
 - **Agenti a vuoto:** `mark_loops` riconosce anche la stessa verifica che fallisce identica e il giro di azioni già fatte. [Regole](docs/server.md#quando-un-agente-gira-a-vuoto).
@@ -65,9 +72,9 @@ Per Codex. Chiesto dall'utente. Git resta fermo.
 - **Suite:** 344 superati, 2 saltati.
 - **Trappola di misura:** rileggere con un prefill una risposta generata segnala falsi errori nei quasi pareggi. Usare `verify` o i passi singoli.
 
-### 2026-12-25 · Claude Code — Glimmer circa due volte più rapido, **modifiche non committate**
+### 2026-12-25 · Claude Code — Glimmer circa due volte più rapido
 
-Per Codex. Chiesto dall'utente («lavoriamo anche su muse glimmer», risposte esatte, Git fermo). File: `ssd_kv/glimmer.py`, `dflash.py`, `glimmer_chat.py`, `gguf_weights.py`, `qmv.py`, `tests/test_dflash.py`, `docs/glimmer.md`, i due README e `docs/guida.md`. Nessun download, nessuna prova in corso.
+Per Codex. Chiesto dall'utente («lavoriamo anche su muse glimmer», risposte esatte). File: `ssd_kv/glimmer.py`, `dflash.py`, `glimmer_chat.py`, `gguf_weights.py`, `qmv.py`, `tests/test_dflash.py`, `docs/glimmer.md`, i due README e `docs/guida.md`. Nessun download, nessuna prova in corso.
 
 - **Alla pari, cache fredda:** 0,74 → 1,25–1,43, 0,97 → 2,36–2,61, 0,99 → 1,77–1,88 tok/s, token identici. Caricamento 26 → 1,4 s. [Come, misure, idee scartate](docs/glimmer.md#la-ram-usata-tutta).
 - **Prima lettura:** 60 token da 8,3–9,3 a 3,7 s se passano 5 s dall'avvio, 6,5 s altrimenti, stessi bit (`preload`, prefill su `_layers`). [Numeri](docs/glimmer.md#la-prima-lettura).
@@ -76,9 +83,9 @@ Per Codex. Chiesto dall'utente («lavoriamo anche su muse glimmer», risposte es
 - **Interfacce:** `gguf_weights.read_header` sostituisce `gguf.GGUFReader` in Qwen4, Glimmer e bozza. `dflash.grow` sostituisce i rami fissi, `rows` sostituisce `branches`. `q4_0_to_mlx` vuole un array MLX.
 - **Trappola di misura:** svuotare la cache prima di ogni prova nascondeva un difetto dell'uso reale, cioè il secondo avvio con le pagine del modello ancora in memoria. Provare anche senza svuotarla (`results/glimmer-24dec/chat.py`).
 
-### 2026-12-24 · Claude Code — token calcolati insieme, **modifiche non committate**
+### 2026-12-24 · Claude Code — token calcolati insieme
 
-Per Codex. L'utente ha chiesto di non toccare Git: niente commit né invio finché non lo dice. Restano nella cartella `ssd_kv/qwen4.py`, `tests/test_experts.py`, `docs/qwen4.md`, questo file, più quelli di Glimmer qui sopra. Suite: 323 superati, 2 saltati.
+Per Codex. Committato in `fb17322`. Suite: 323 superati, 2 saltati.
 
 - **Fatto:** `mix`, router ed esperto comune una volta per gruppo di token (`each`, `mix_rows`, `shared_rows`), stessi bit. 11,4–11,6 → 12,0 tok/s a freddo.
 - **Scartati con misure:** più RAM, esperti senza copia, lettura anticipata dello strato dopo. [Numeri](docs/qwen4.md#token-calcolati-insieme-e-il-limite-che-resta).
