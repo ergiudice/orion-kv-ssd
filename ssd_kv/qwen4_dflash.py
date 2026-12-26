@@ -100,8 +100,22 @@ class Draft(Block):
         return self.weights.embedding("token_embd", tokens)
 
     def _logits(self, hidden):
-        rows = [hidden[r:r+1].astype(mx.float16) for r in range(hidden.shape[0])]
-        return mx.concatenate(self.weights.matvecs("output", rows)).astype(mx.float32)
+        # Keep the rows together from the network to the packed output head.
+        return self.weights.matrows("output", hidden.astype(mx.float16)).astype(mx.float32)
+
+    def _candidates(self, logits):
+        # A token in the top k belongs to one of the k blocks with highest
+        # maxima. Keep vocabulary order for tied scores on Metal.
+        n, vocab = logits.shape
+        k, width = self.top_k, 128
+        if vocab % width or vocab <= k * width:
+            return super()._candidates(logits)
+        blocks = logits.reshape(n, -1, width)
+        groups = mx.sort(super()._candidates(mx.max(blocks, axis=2)), axis=1)
+        subset = mx.take_along_axis(blocks, groups[:, :, None], axis=1)
+        local = super()._candidates(subset.reshape(n, -1))
+        base = mx.take_along_axis(groups, local // width, axis=1)
+        return base * width + local % width
 
     # -- context -------------------------------------------------------------
     def last(self, tiles):

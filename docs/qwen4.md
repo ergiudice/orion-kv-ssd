@@ -183,6 +183,14 @@ Logits identici a passi singoli, a gruppi di 1, 3, 4 e 8, con proposte sbagliate
 | Indovinare sulla CPU gli esperti dello strato successivo dai conteggi | giusto 1 su 4 |
 | Inviare alla GPU gli esperti a gruppi invece che uno alla volta | +2 e +5 ms per verifica, cioè nessun guadagno |
 
+### Selezione dei candidati di DFlash-2
+
+La bozza applica `matrows` a tutte le righe della proiezione finale. Divide poi le 248.320 voci in 1.940 blocchi da 128 e seleziona i 16 blocchi con i massimi maggiori. Bastano 2.048 punteggi per la seconda selezione. Ogni blocco escluso ha almeno 16 concorrenti con un massimo maggiore o uguale. Ordinando i blocchi scelti per indice si mantiene l’ordine del vocabolario. A parità di punteggio MLX non garantisce un ordine specifico. È sempre Qwen4 a verificare la proposta. Nessuna riduzione del contesto o dei pesi, nessuna nuova cache persistente.
+
+In `results/cod-26dec/`, con 8 GiB, `confronto.py` misura la bozza completa su sette posizioni in 13,7 ms contro 16,9. Con `prosa.py` sullo stesso racconto di 120 token, ordine prima/ora/ora/prima, 8,70 / 8,56 / 9,31 / 8,67 tok/s. Token identici. La media aggregata passa da 8,69 a 8,92 tok/s ma una prova peggiora. Il vantaggio sulla scrittura completa è incerto.
+
+**Hermes Agent reale, 26 dicembre.** Due turni con Qwen4 nella copia delle 17:52, prima delle successive modifiche agli esperti. Nel primo Hermes legge un file di tempi e lo commenta (84,3 s inclusa la chiamata allo strumento). Nel secondo propone un esperimento nella stessa sessione (58,9 s, riuso di 12.076 token su 12.121). Tre richieste senza errori. Generazione delle risposte di 210 e 411 token a 9,32 e 8,18 tok/s. Con i 40 token della chiamata allo strumento, 661 token a 8,42 tok/s durante la generazione. Il modello ha riportato le misure e segnalato il limite della prova singola, ma ha suggerito anche di cambiare le dimensioni dei file, introducendo una variabile indesiderata. Nessun comando di pulizia eseguito. Sessione singola, senza confronto Hermes prima/dopo. Dati in `results/cod-26dec/hermes2/`, strumenti `live.py`, `server.py` e `analisi.py`.
+
 ## Disco e GPU insieme, 26 dicembre 2026
 
 Stessi bit, budget 8 GiB, versioni alternate (prima, ora, ora, prima). Durante la scrittura circa metà del tempo era attesa dell'SSD, che legge già alla sua velocità massima con quattro lettori: né più lettori né pezzi più piccoli la cambiano (`letture.py`, `uno.py`).

@@ -27,14 +27,14 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 - Richiesta utente: prima di iniziare rileggere Stato, commit e test disponibili. Prima di aggiungere funzionalità cercare riferimenti utili su GitHub o nelle pubblicazioni, annotare le scelte e aggiornare Stato durante il lavoro e alla fine.
 
-1. **Un agente alla volta sugli stessi file, con il registro dei turni.** Ogni sessione ha un nome (oggi **Pri** e **Stu**, due sessioni di Claude Code; Codex usa il suo). Prima di modificare o misurare: `python3 scripts/turni.py` mostra chi ha cosa, `prendi NOME "lavoro" file…` prenota, `lascia NOME file…` libera.
+1. **Un agente alla volta sugli stessi file, con il registro dei turni.** Ogni sessione ha un nome (oggi **Pri** e **Stu**, due sessioni di Claude Code; Codex usa **Cod**). Prima di modificare o misurare: `python3 scripts/turni.py` mostra chi ha cosa, `prendi NOME "lavoro" file…` prenota, `lascia NOME file…` libera.
    - Se `prendi` rifiuta, non toccare quel file: scrivi a chi lo ha o lascia una `nota`. Non liberare i turni altrui, salvo che lo chieda l'utente.
    - `misure` è una risorsa come i file: serve a chi carica modelli, misura tempi o lancia la suite completa. Lasciala appena la prova finisce.
    - `AGENTS.md` si prende per pochi minuti, si committa e si lascia subito.
    - **Tre agenti:** Pri e Stu si scrivono con i messaggi fra sessioni, che a Cod (Codex) non arrivano. Con Cod si usa `python3 scripts/turni.py nota NOME "a Cod: …"`. Tutti leggono le ultime note prima di iniziare e prima di chiudere un lavoro.
    - Per committare solo i tuoi file: `git commit -m "…" -- file…`. Niente `git add -A`, `stash`, `restore` o cambi di ramo in questa cartella: toccano anche il lavoro dell'altro.
    - Modifiche non committate e non prenotate da nessuno: chiedi all'utente prima di toccarle.
-   - **Delega** (voluta dall'utente il 26 dicembre): Pri e Stu possono affidarsi compiti a vicenda con un messaggio che dice cosa fare, quali file, come si capisce che è finito. Chi riceve accetta o rifiuta, prenota i file e risponde con esito e verifiche. Chi affida controlla il risultato prima di darlo per buono. Niente compiti fuori dal piano concordato. Download, GitHub e tutto ciò che richiede il sì dell'utente si chiedono all'utente, non all'altra sessione.
+   - **Delega** (voluta dall'utente il 26 dicembre): Pri, Stu e Cod possono affidarsi compiti a vicenda con un messaggio che dice cosa fare, quali file, come si capisce che è finito. Chi riceve accetta o rifiuta, prenota i file e risponde con esito e verifiche. Chi affida controlla il risultato prima di darlo per buono. Niente compiti fuori dal piano concordato. Download, GitHub e tutto ciò che richiede il sì dell'utente si chiedono all'utente, non all'altra sessione.
    - La GPU è una sola: le misure restano in fila. In parallelo vanno revisione, test leggeri, documentazione e file diversi.
 2. **Chiudi ogni sessione con un commit locale** (o lascia scritto qui sotto perché non l'hai fatto), così l'altro agente parte da uno stato pulito. Il commit locale non richiede il sì dell'utente, **l'invio su GitHub sì, ogni volta**. Includi solo le tue modifiche.
 3. **Aggiorna questo file ogni volta che fai qualcosa**, non solo a fine sessione: chi legge deve sapere **cosa** è cambiato, **come** e **perché**, cosa resta e quali misure sono in corso. Vale anche per prove scartate e lavori a metà.
@@ -59,6 +59,9 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. MTP da 3,8 GB, già sul Mac, [studiata e non integrata](docs/qwen4-mtp.md).
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
+
+### 2026-12-26 · Cod — DFlash e Hermes
+Integrazione di Cod in `ssd_kv/dflash.py` (metodo _candidates, Glimmer invariato) e `ssd_kv/qwen4_dflash.py` (matrows, selezione per blocchi da 128), test in tests/test_cod_draft.py. In copia 71 test mirati superati. Prosa 8,69 → 8,92 tok/s, 120 token identici su quattro giri, risultato variabile. Misure e copia isolata in `results/cod-26dec/`. Hermes concluso su copia delle 17:52 (prima degli ultimi cambi di Pri e Stu, stessi file DFlash installati). `hermes2/`: 84,3 e 58,9 s, 661 token a 8,42 tok/s incluse le chiamate, 3 richieste senza errori. Su Metal indici identici in 75 righe di prova. Per Pri e Stu: mantenere tests/test_cod_draft.py nella suite comune dopo la modifica del budget. Il profilo di prova Hermes esistente funziona, uno vuoto tenta il download delle dipendenze. Commit locale fatto da Stu il 26 dicembre, su richiesta dell'utente, dopo rilettura e 87 test mirati.
 
 ### 2026-12-26 · Claude Code (Pri) — bozza che prosegue, attenzione e nucleo più leggeri
 
