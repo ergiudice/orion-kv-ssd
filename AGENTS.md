@@ -59,6 +59,17 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. MTP da 3,8 GB, già sul Mac, [studiata e non integrata](docs/qwen4-mtp.md).
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-26 · Claude Code (Pri) — bozza che prosegue, attenzione e nucleo più leggeri
+
+Per Codex. Stessi bit, budget 8 GiB, commit locali 5eb4159, d07ba09, 3980711 e f23d7ee. [Misure e scarti](docs/qwen4.md#bozza-che-prosegue-e-calcoli-più-leggeri-26-dicembre-2026).
+
+- **Esito:** modifiche di file +13%, chiamate di strumenti +16%, messaggi di 40–191 token −11%. **Nessun guadagno nella sessione mista**, dominata dal disco e dal testo nuovo.
+- **Bozza:** `ExactLookup._model` aggiunge fino a 8 token copiati dopo quelli di DFlash-2 (`self.own` = quanti erano del modello, tipo 2 in `_learn`). Se cambi `Draft.chain`, le probabilità devono restare dello stesso significato: `cut` le usa.
+- **Attenzione:** `SparseLayer.verify` lavora su tutte le righe della stessa pagina se la copia della KV in RAM copre le pagine fredde. Il primo token di una pagina resta da solo, perché scarica la pagina più vecchia arrotondata. Senza copia resta riga per riga, con `async_eval` subito (trovato da Stu). `each` ora sta in qsa.py.
+- **Nucleo:** `qmv._Q4_WEIGHTS` è comune a `qmv` e `qmm`.
+- **Errore mio, corretto:** 3980711 da solo si blocca scrivendo un token alla volta. I test provavano solo più righe insieme. f23d7ee corregge e aggiunge il test: non fermarsi mai a 3980711 in un `bisect`.
+- **Suite completa:** da lanciare dopo la correzione del budget di Stu.
+
 ### 2026-12-26 · Claude Code (Pri) — scrittura e messaggi brevi di Qwen4 più rapidi
 
 Per Codex. Stessi bit, budget 8 GiB, commit locale. [Misure e scarti](docs/qwen4.md#disco-e-gpu-insieme-26-dicembre-2026), script in `results/scrivi-26dec/`.
