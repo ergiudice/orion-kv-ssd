@@ -226,3 +226,20 @@ def test_forgetting_also_removes_side_answers(memory):
     memory.aside("zanzibar " * 60)
     memory.forget([1])
     assert b"zanzibar" not in memory.path.read_bytes()
+
+
+def test_the_word_itself_comes_before_one_that_only_begins_like_it(tmp_path):
+    memory = Memory(tmp_path / "m", judge=lambda *a, **k: [])
+    for n in range(30):
+        memory.add([dict(role="user", content=f"Il contorno di verdure numero {n} per la cena.")], "Va bene.")
+    memory.add([dict(role="user", content="Il conto della banca si chiude a marzo, me lo ha detto l'impiegato allo "
+                     "sportello mentre aspettavo il mio turno con altre persone.")], "Segnato.")
+    assert "banca" in memory.search("quando chiudo il conto?", limit=1)[0][4]
+    assert len(memory.search("contorno verdure cena")) == 12
+
+
+def test_a_number_is_not_the_beginning_of_another(tmp_path):
+    memory = Memory(tmp_path / "m", judge=lambda *a, **k: [])
+    memory.add([user("Ordine 421 421b spedito, ordine urgente.")], "Va bene.")
+    memory.add([user("Dell'ordine 42 si occupa Sara, chiamala prima di spedire qualsiasi altra cosa al cliente.")], "Va bene.")
+    assert "Sara" in memory.search("ordine 42", limit=1)[0][4]

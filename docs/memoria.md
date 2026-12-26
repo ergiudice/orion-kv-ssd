@@ -129,6 +129,20 @@ Addestrarlo non basta: 110 milioni di pesi contro 21 e mezz'ora invece di dieci 
 
 [MemReranker](https://arxiv.org/abs/2605.06132) è addestrato per la memoria degli agenti, ma dichiara solo inglese e cinese. I pesi pubblici trovati sono quelli da 4B: 8,8 GB, 3,0 GB a 4 bit. La versione da 0,6B è offerta come servizio online, che riceverebbe i testi. Non provato. Dati in `results/memoria-24dec/`.
 
+### Quando le chat ricordate diventano molte
+
+26 dicembre 2026. L'indice trova i brani in pochi millisecondi, ma MiniLM ne legge solo 12. Con un archivio di 2.552 scambi la fonte giusta spesso c'è, solo più in basso. SQLite scambia inoltre per la parola cercata ogni parola con lo stesso inizio: «conto» trova «contorno». Ora `Memory.search` riordina i primi 200 brani: conta di più la parola identica o quasi (`likeness`), meno i testi lunghi, che contengono di tutto per caso.
+
+| Fonte fra i primi 12, argomenti tenuti da parte | Prima | Ora |
+|---|---:|---:|
+| Domande dirette | 79,9% | 81,9% |
+| Compiti («scrivi…», «prepara…») | 54,3% | 57,3% |
+| Domande scritte a mano, 32 fonti | 28 | 28 |
+
+Costa circa 3 ms a domanda. Le domande sono i 999 esempi di `esempi.jsonl` con giudizi concordi, divisi per argomento: una metà per scegliere, l'altra per verificare. La misura riguarda solo l'indice, non la decisione finale di MiniLM, che è stato addestrato su quegli stessi esempi. Script in `results/indice-26dec/`.
+
+**Provato e scartato:** togliere altre parole vuote, un solo brano per scambio, ignorare i verbi di richiesta (meno di un punto); riordinare senza contare la lunghezza, che sugli scambi brevi guadagnava fino a 6 punti ma faceva scendere le domande scritte a mano da 28 a 25. **Da provare:** far leggere a MiniLM 24 brani, che nell'indice portano le domande all'85,5% e i compiti al 63,3%, controllando che non aumentino i brani inutili.
+
 **Limiti.** L'indice cerca parole: «aereo» non trova «volo». I file letti dagli strumenti non vengono ricordati, solo domande e risposte. Titoli e richieste secondarie di un agente sono esclusi: per questo, nei dieci minuti dopo una richiesta con strumenti, anche una chat semplice sullo stesso server non viene ricordata. La chat nel Terminale non usa ancora queste memorie.
 
 ## Privacy e comandi

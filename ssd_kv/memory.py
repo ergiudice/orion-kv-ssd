@@ -30,6 +30,7 @@ same words, as tokens. They are only read again. Close Orion first.
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -48,6 +49,8 @@ CHATS = Path.home() / "Library/Caches/Orion/chats"
 
 PASSAGE = 900       # characters of a passage, cut between lines or sentences
 CANDIDATES = 12     # passages the models read for one question
+SCANNED = 200       # passages of the index put in order to choose them
+LENGTH = 1.2, 0.75   # BM25's k1 and b
 KEPT = 3            # passages added at most
 PREFERENCES = 6     # lasting preferences a new chat starts with
 SUMMARY = 400       # characters: a shorter answer found in a message proves nothing
@@ -76,11 +79,21 @@ def preferences(text):
             if 12 <= len(s) <= 200 and not s.rstrip().endswith("?") and _LASTING.search(s)]
 
 
+def stem(word):
+    """'scadenze' finds 'scadenza'. Words with digits identify something and stay whole."""
+    return word if any(c.isdigit() for c in word) or len(word) < 5 else word[:max(4, len(word) - 2)]
+
+
 def stems(text):
-    """Words without their inflection: 'scadenze' finds 'scadenza'. Words with
-    digits identify something and stay whole."""
-    return list(dict.fromkeys(w if any(c.isdigit() for c in w) or len(w) < 5
-                              else w[:max(4, len(w) - 2)] for w in terms(text)))
+    """Words without their inflection."""
+    return list(dict.fromkeys(map(stem, terms(text))))
+
+
+def likeness(word, others):
+    """How much the closest of `others`, words with the same beginning, is
+    `word`: 'conto' is 'conti' more than 'contorno'."""
+    return max((1.0 if o == word else 0.8 if abs(len(o) - len(word)) <= 2 else 0.35 for o in others),
+               default=0.0)
 
 
 def passages(text, size=PASSAGE):
@@ -343,18 +356,38 @@ class Memory:
 
     # -- reading --------------------------------------------------------------
     def search(self, question, skip=(), limit=CANDIDATES):
-        """[(passage, turn, date, project, text)], best first, from the index only."""
-        words = stems(instruction(question))[:32]
+        """[(passage, turn, date, project, text)], best first, from the index only.
+        SQLite finds them, rare words first, but takes a beginning in common
+        for the word itself: with many chats that hides the right passage, so
+        the first ones are put in order again (results/indice-26dec)."""
+        words = {}
+        for w in terms(instruction(question)):
+            words.setdefault(stem(w), w)
+        words = dict(list(words.items())[:32])
         if len(words) < 2:      # "continua", "grazie", "ciao"
             return []
-        match = " OR ".join(f'"{w}"' + ("" if any(c.isdigit() for c in w) else "*") for w in words)
+        asked = {s: f'"{s}"' + ("" if any(c.isdigit() for c in s) else "*") for s in words}
         with self._db() as db:
             rows = db.execute(
                 "SELECT p.id,t.id,t.at,t.project,p.text FROM search "
                 "JOIN passages p ON p.id=search.rowid JOIN turns t ON t.id=p.turn "
                 "WHERE search MATCH ? AND t.chain NOT IN (SELECT value FROM json_each(?)) "
-                "ORDER BY rank LIMIT ?", (match, json.dumps(sorted(skip)), limit)).fetchall()
-        return rows
+                "ORDER BY rank LIMIT ?", (" OR ".join(asked.values()), json.dumps(sorted(skip)),
+                                          max(limit, SCANNED))).fetchall()
+            total, = db.execute("SELECT count(*) FROM passages").fetchone()
+            rare = {s: math.log((total + 1) / (0.5 + db.execute(
+                "SELECT count(*) FROM search WHERE search MATCH ?", (m,)).fetchone()[0]))
+                for s, m in asked.items()} if len(rows) > 1 else {}
+        said = [terms(row[4]) for row in rows]
+        usual = sum(map(len, said)) / max(1, len(said))
+        def value(words_said):
+            # BM25 with likeness for the count: a long text has every word by chance.
+            long = LENGTH[0] * (1 - LENGTH[1] + LENGTH[1] * len(words_said) / usual)
+            near = {s: likeness(words[s], [o for o in words_said if (o.startswith(s) if asked[s][-1] == "*" else o == s)])
+                    for s in rare}
+            return sum(rare[s] * n / (n + long) for s, n in near.items())
+        order = sorted(range(len(rows)), key=lambda i: -value(said[i])) if rare else range(len(rows))
+        return [rows[i] for i in order[:limit]]
 
     def lasting(self, folder, skip=()):
         """[(turn, date, text)]: the latest preferences that hold here, oldest first."""

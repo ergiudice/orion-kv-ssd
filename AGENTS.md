@@ -54,8 +54,17 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 
 ### Studi da non perdere
 
-- **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. Alternativa già sul Mac: MTP da 3,8 GB, usata da Unsloth, non studiata.
+- **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. MTP da 3,8 GB, già sul Mac, [studiata e non integrata](docs/qwen4-mtp.md).
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
+
+### 2026-12-26 · Claude Code (Stu) — turni, ricerca dei ricordi, studio MTP
+
+- **Turni fra sessioni:** `scripts/turni.py`, regole al punto 1. Perché: Pri e Stu lavorano insieme nella stessa cartella. Pri ha confermato.
+- **Revisione di Qwen4:** con `--global-experts` e poco spazio un messaggio con molti esperti mancanti chiudeva la sessione (`KeyError` in `ExpertCache._make_room`). Trovato da Stu, corretto da Pri con un test. Il resto letto non ha dato altri errori.
+- **Ricerca dei ricordi:** `Memory.search` riordina i primi 200 brani per somiglianza vera delle parole. Fonte fra i primi 12 con 2.552 scambi: domande 79,9 → 81,9%, compiti 54,3 → 57,3%. [Come, misure, scarti](docs/memoria.md#quando-le-chat-ricordate-diventano-molte). **Resta:** 24 brani a MiniLM invece di 12, prova pronta (`results/indice-26dec/giudica.py`, un minuto con `.models/context/env/bin/python`), serve il turno `misure`.
+- **MTP per Qwen4:** studiato, non integrato. [Perché](docs/qwen4-mtp.md).
+- **README:** velocità di Qwen4 aggiornate al 26 dicembre. I collegamenti puntano a parti di `docs/qwen4.md` che Pri non ha ancora committato.
+- **Test:** eseguiti solo quelli dei file toccati. La suite completa va rifatta quando `misure` è libera.
 
 ### 2026-12-26 · Claude Code — regole su commit e note, nessuna modifica al motore
 
