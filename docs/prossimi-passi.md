@@ -58,7 +58,7 @@ Domanda dell'utente: usare tutta la RAM per caricare il modello, poi tenere solo
 
 Letture simulate. Al contrario, tenere tutti gli esperti e rileggere il resto costerebbe 2 GiB a passaggio, 0,65 s: il resto serve a ogni token. **Glimmer non ha esperti**: ogni token usa tutti i pesi, quindi lì l'idea non si applica.
 
-**Perché più RAM non basta.** Da 8 a 12 GiB gli esperti da leggere scendono da 113 a 49 e da 56 a 32 a passaggio, ma la velocità resta 9 tok/s (una prova per budget, 90 token a domanda). Il disco è circa un quarto del tempo.
+**Perché più RAM non basta.** Da 8 a 12 GiB gli esperti da leggere scendono da 113 a 49 e da 56 a 32 a passaggio, ma la velocità non sale. Rifatto con sei prove alternate: 10,2 tok/s a 8 GiB, 8,7 a 12, perché macOS mette da parte la memoria della GPU non agganciata. Il disco è circa un quarto del tempo. **Superato lo stesso giorno** dalla [GPU senza fermate](qwen4.md#gpu-senza-fermate-27-dicembre-2026).
 
 | Tempo per token, 8 GiB | ms |
 |---|---:|
@@ -88,3 +88,17 @@ Con tutti gli esperti già in RAM un passaggio da un token dura 57 ms. Senza asp
 | [inkling2-mini-mac](https://github.com/nedcut/inkling2-mini-mac) | operazioni di ogni strato fuse in pochi nuclei, circa +40% con gli stessi token | **sì, l'unica pista aperta per Qwen4**: agisce sui 18 ms di "resto" e sul lavoro della CPU. Guadagno da noi non misurato, da provare su uno strato |
 
 **Un modello che entra tutto in RAM.** Inkling 2 Mini è già sul Mac (16,4 GiB, 15,9 senza la tabella dei token) e ripete tre volte i 12 strati centrali. [Epoch](https://vandatateam.com/blog/muse-glimmer-1-5-vs-qwen4-35b-a3b-vs-inkling-2-mini) lo mette alla pari con Qwen4 (151,6 contro 151,2), Artificial Analysis sotto (19,0 contro 23,9), Meta sotto nei lavori da agente (DeepSWE 48,2 contro 63,0). Su un M4 Pro da 24 GB, a memoria libera, altri ottengono 46,5 tok/s. Dalla banda di memoria del nostro M4 stimo circa 20, **non provato**. Occuperebbe quasi tutta la RAM.
+
+## Altri progetti per Qwen4 letti il 27 dicembre 2026
+
+Numeri dei loro autori, su Mac diversi dal nostro M4 (SSD a circa 3 GiB/s, 120 GB/s di memoria).
+
+| Progetto | Cosa fa | Per noi |
+|---|---|---|
+| [dotori](https://github.com/sciencemj/dotori) | GPU senza fermate, ipotesi sullo strato dopo. 25–30 tok/s in 7,2 GB su M5, 40–60 in "turbo" | **presi** i primi due. Il turbo usa 5 esperti su 8 e preferisce quelli in RAM: cambia le risposte |
+| [qwen4-35b-16gb-mac](https://github.com/jason-huanghao/qwen4-35b-16gb-mac) | circa 50 tok/s con 11–12 GiB su M6, SSD a 7 GB/s | parte del guadagno viene da un router che preferisce gli esperti in RAM. Gli 8 lettori da noi non rendono |
+| [Strata](https://github.com/niko1221/strata) | copia degli esperti con le tre matrici vicine, +17% su M4 da 32 GB | non provato: 18 GiB di disco. Un altro progetto misura solo +4% |
+| [macflash](https://github.com/Miracleofwinds/macflash) | 24,6 tok/s su M4 Pro da 24 GB, memoria restituita in 0,1 s | restituzione a blocchi già nostra |
+| [mlx-node](https://github.com/mlx-node/mlx-node/pull/616), [mlx-serve](https://github.com/ddalcu/mlx-serve/pull/1506) | nuclei Metal fusi, modello tutto in RAM | aperta: somma pesata degli esperti nello stesso nucleo di `down` |
+
+**Bozze compatibili trovate, non scaricate:** [incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2) (0,74 GiB) è la nostra bozza riaddestrata su testi lunghi, stesso formato; l'autore non pubblica un confronto. [RedHatAI](https://huggingface.co/RedHatAI/Qwen4-35B-A3B-speculator.dflash2) e [DMTP](https://huggingface.co/Piggy12/Qwen4-35B-A3B-dmtp) richiederebbero altro codice, e su MT-Bench RedHatAI accetta quanto la nostra (2,98 contro 3,01). Scaricare solo con il sì dell'utente.

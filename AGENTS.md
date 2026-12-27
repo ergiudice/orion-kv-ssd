@@ -60,12 +60,26 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. MTP da 3,8 GB, già sul Mac, [studiata e non integrata](docs/qwen4-mtp.md).
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-27 · Claude Code (Stu) — Qwen4: la GPU non si ferma più a ogni strato
+
+Per tutti. Codice in `b9303ac`, turni in `db58534`. [Come, misure, scarti, trappole](docs/qwen4.md#gpu-senza-fermate-27-dicembre-2026), script in `results/margine-26dec/`.
+
+- **Perché:** l'utente ha chiesto altre 10 ottimizzazioni e di cercare progetti utili. Metà di ogni passaggio era attesa fra GPU e CPU. Idea presa da dotori (MIT, licenza in `docs/licenze/`).
+- **Come:** `ssd_kv/flow.py` (nuovo). La GPU riceve tutti gli strati e chiede gli esperti in memoria condivisa. Esperti in blocchi (`Banks`), memoria agganciata solo mentre si scrive (`ExpertCache.hold`), ipotesi sullo strato dopo (`expect`), operazioni fuse.
+- **Esito a 8 GiB, token identici:** chat 10,3 → 14,2, tre domande brevi 8,4 → 12,7 tok/s. **Invariati:** riscrittura di file (oltre 3 token insieme si usa ancora `_staggered`) e 131.072 token (picco 7,87 GiB, logits identici).
+- **Regola nuova per chi tocca Qwen4:** fra `Flow.ask` e la risposta mai un `mx.eval` né la prima lettura di un peso senza prima `flow.serve()`. GPU e CPU si aspetterebbero a vicenda fino alla rinuncia (0,8 s).
+- **Interfacce:** `ExpertCache(banks=True)` solo per Qwen4 senza `--global-experts`. `_slot(i, expert, …)` ha un argomento in più. Chi simula `Qwen4` nei test deve avere `m.shared`.
+- **12 GiB:** con il motore vecchio 8,7 contro 10,2 tok/s a 8 (sei prove alternate). Col nuovo 13,8 contro 12,7, una prova, con 2 GiB di swap in più. Resta 8.
+- **Turni:** `misure` ora rifiuta anche lo stesso nome, perché due mie prove si erano sovrapposte.
+- **Aperto:** più di 3 token senza fermate, attenzione senza fermate nei contesti lunghi, bozza `incoai/Qwen4-35B-A3B-DFlash2` (0,74 GiB, da scaricare **solo** con il sì dell'utente).
+- **Suite:** 413 superati, 2 saltati. **Server vero**, prove alternate: stesse risposte, due turni da 15,0–16,9 a 12,1–13,5 s, resta vivo se il client chiude a metà. Chat ripresa dopo un riavvio e `--global-experts`: token identici. Hermes non rigiocato con questa versione.
+
 ### 2026-12-27 · Claude Code (Stu) — solo gli esperti giusti in RAM, nessuna modifica al motore
 
 - **Perché:** l'utente chiede se convenga tenere in RAM solo gli esperti che servono, e vuole un sistema usabile. [Studio, misure e progetti letti](docs/prossimi-passi.md#tenere-in-ram-solo-gli-esperti-giusti-27-dicembre-2026).
 - **Risposta:** Orion lo fa già, circa 4 GiB coprono l'80% delle richieste. Da 8 a 12 GiB le letture calano di molto e la velocità no: il disco è un quarto del tempo, il resto è GPU e attese fra gli strati.
 - **Scartati:** GPU tenuta sveglia, letture raggruppate per esperto, strati calcolati in anticipo. Non rifarli.
-- **Pista aperta per Qwen4:** fondere le operazioni di ogni strato in meno nuclei, stessi bit. Guadagno non misurato.
+- **Superato in giornata** dalla voce qui sopra: tolte le attese, la velocità sale davvero.
 - **Trappola di misura:** ripetere `verify` senza `commit` cambia gli stati ricorrenti. Vanno salvati e ripristinati (`soffitto.py`).
 
 ### 2026-12-26 · Cod — accettazione su testo nuovo
@@ -127,32 +141,11 @@ Per Codex. Stessi bit, budget 8 GiB, commit locale. [Misure e scarti](docs/qwen4
 - **README:** velocità di Qwen4 aggiornate al 26 dicembre. I collegamenti puntano a `docs/qwen4.md`, ora committato.
 - **Test:** nella suite completa di Pri, 372 superati, 2 saltati.
 
-### 2026-12-25 · Claude Code — sessioni lunghe, messaggi brevi, Hermes
-
-Per Codex. Chiesto dall'utente. La parte del 25 dicembre è in `fb17322`, quella del 26 nel commit locale di Pri della stessa data.
-
-- **Messaggi brevi di Qwen4:** 189 token da 7,5–11,2 a 4,2–5,9 s, generazione con bozza circa +6%, stessi bit. `Qwen4.read` sostituisce il ciclo a pagine in `_forward`, `_rows` è in comune con `verify`, `PageStore.expect/settled` accetta le pagine strato per strato, `verify_layer` e `compute_rows` lavorano su matrici intere, `ExpertCache.lend` riusa le aree temporanee. [Misure](docs/qwen4.md#messaggi-brevi-in-una-chat-aperta).
-- **Agenti a vuoto:** `mark_loops` riconosce anche la stessa verifica che fallisce identica e il giro di azioni già fatte. [Regole](docs/server.md#quando-un-agente-gira-a-vuoto).
-- **Memoria tra le chat:** la conversazione prosegue oltre i riassunti degli agenti (`quotes`, `kin`, `asides`, `marks` in `memory.py`), le preferenze sono provate con Qwen4. [Come](docs/memoria.md).
-- **Glimmer:** riprende le chat dopo un riavvio (`glimmer_archive.py`), provato con 2.000 token di risposta e 12.162 di prompt.
-- **Avvio:** tolti i quattro vecchi `.command`. `Avvia Orion.command` apre anche Hermes Agent, dal Terminale o come app. [Come](docs/server.md#hermes-agent).
-- **Hermes con Qwen4:** al terzo tentativo risolve il bug che prima non trovava. Il servizio di Hermes va avviato dal Terminale: da launchd si ferma sui permessi di Scrivania e Documenti.
-- **Chat nuove di Hermes:** le parti comuni si riconoscono anche nel suo prompt (`Engine.PROJECT`, `TODAY`), da 53 a 12,5 s cambiando progetto. [Misure](docs/server.md#cartelle-nuove).
-- **Trappola di misura:** `python -m ssd_kv.server` lanciato da questa cartella carica questo codice anche con un altro `PYTHONPATH`. Per provare una versione vecchia serve `PYTHONSAFEPATH=1`.
-- **Scrittura Qwen4 con la bozza:** circa +5%, stessi bit. `Draft.chain(…, worth)` calcola 3 proposte e continua solo se conviene, `commit` ripete la ricorrenza dopo un rifiuto, il prefill copia gli esperti già in RAM. Budget fino a 12 GiB senza cache dei file: provato, non rende. [Misure e scarti](docs/qwen4.md#scrittura-con-la-bozza-26-dicembre-2026).
-- **Hermes, sessione vera rigiocata:** dal 25 dicembre −5% sui primi 17 passi, −7% sul finale, risposte identiche. [Misure](docs/server.md).
-- **Lettura dei file con Qwen4 (26 dicembre):** 400 token da 9,1 a 4,7 s, 1.400 da 11,5 a 7,1, 4.000 da 20,7 a 15,7, i passi di Hermes che leggono file −20%, stessi bit. `Weights.experts` è diventato `through_experts`, a gruppi di 16. Prodotto sui GGUF compressi in `gguf_metal.gather_product`, che al primo uso si confronta con MLX. Poi i prompt lunghi: 12.000 token da 44,7 a 40,0 s, 20.000 da 73,6 a 64,4, con una sola passata sugli esperti e `gguf_metal.weigh`. La GPU è ormai vicina al massimo. [Misure e scarti](docs/qwen4.md#file-letti-in-una-chat-aperta).
-- **Confronti di velocità solo alternati** (prima, ora, ora, prima): fra una prova e l'altra lo stesso codice oscilla fino al 20%.
-- **`CHUNK_MIN` resta 192:** alzarla rende circa l'1% delle sessioni e cambia 4 risposte su 4. Sotto `WARM_MIN` = 512 niente lettura anticipata di tutti gli esperti, stessi bit (docs/qwen4.md).
-- **Due sessioni sugli stessi file:** il 26 dicembre la stessa chat girava in due processi, con modifiche sovrapposte e tempi falsati. Prima di misurare controllare `pgrep -fl 'results/|ssd_kv'`.
-- **Trappola di misura:** gli script in `results/` usano come testo file di questo progetto. Se cambiano, il riferimento va rifatto.
-- **Suite:** 359 superati, 2 saltati. Un test di `ExactLookup` dipendeva dall'orologio, corretto.
-- **Trappola di misura:** rileggere con un prefill una risposta generata segnala falsi errori nei quasi pareggi. Usare `verify` o i passi singoli.
-
 ### Dal 23 al 25 dicembre 2026, voci complete nello [storico](docs/storico.md)
 
 Glimmer circa due volte più rapido, token calcolati insieme, esperti letti mentre la GPU lavora, MiniLM addestrato e più leggero. Tutto committato. Resta valido:
 
+- **Trappole di misura:** `python -m ssd_kv.server` lanciato da qui carica questo codice anche con un altro `PYTHONPATH`, salvo `PYTHONSAFEPATH=1`. Fra una prova e l'altra lo stesso codice oscilla fino al 20%. Rileggere con un prefill una risposta generata segnala falsi errori: usare `verify` o i passi singoli.
 - **Misurare:** alternare le versioni e provare sia con la cache dei file svuotata sia senza. Svuotarla sempre nascondeva un difetto dell'uso reale.
 - **MiniLM:** niente altri addestramenti, per decisione dell'utente (24 dicembre). Se mai si riprende: dividere gli esempi per scambio e non per coppia, verificare su domande mai usate (`verifica.py` e `verifica2.py` lo sono già state), in MLX impostare `mx.set_cache_limit`.
 - **Esempi generati:** niente chimica di laboratorio, farmaci, sostanze o biologia applicata. `results/minilm-24dec/esempi.jsonl` si legge solo da programma, mai stampato in chat: ha provocato cambi automatici di modello.

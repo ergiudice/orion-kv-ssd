@@ -9,6 +9,28 @@ Voci spostate da `AGENTS.md` dal 22 dicembre 2026, testo invariato (solo i colle
 - **Come:** commit locale delle sole righe di questa voce. Le altre modifiche aperte sono di un'altra sessione e non sono state toccate.
 - **L'altra sessione** di quel momento era Pri, esito nella voce qui sopra.
 
+### 2026-12-25 · Claude Code — sessioni lunghe, messaggi brevi, Hermes
+
+Per Codex. Chiesto dall'utente. La parte del 25 dicembre è in `fb17322`, quella del 26 nel commit locale di Pri della stessa data.
+
+- **Messaggi brevi di Qwen4:** 189 token da 7,5–11,2 a 4,2–5,9 s, generazione con bozza circa +6%, stessi bit. `Qwen4.read` sostituisce il ciclo a pagine in `_forward`, `_rows` è in comune con `verify`, `PageStore.expect/settled` accetta le pagine strato per strato, `verify_layer` e `compute_rows` lavorano su matrici intere, `ExpertCache.lend` riusa le aree temporanee. [Misure](qwen4.md#messaggi-brevi-in-una-chat-aperta).
+- **Agenti a vuoto:** `mark_loops` riconosce anche la stessa verifica che fallisce identica e il giro di azioni già fatte. [Regole](server.md#quando-un-agente-gira-a-vuoto).
+- **Memoria tra le chat:** la conversazione prosegue oltre i riassunti degli agenti (`quotes`, `kin`, `asides`, `marks` in `memory.py`), le preferenze sono provate con Qwen4. [Come](memoria.md).
+- **Glimmer:** riprende le chat dopo un riavvio (`glimmer_archive.py`), provato con 2.000 token di risposta e 12.162 di prompt.
+- **Avvio:** tolti i quattro vecchi `.command`. `Avvia Orion.command` apre anche Hermes Agent, dal Terminale o come app. [Come](server.md#hermes-agent).
+- **Hermes con Qwen4:** al terzo tentativo risolve il bug che prima non trovava. Il servizio di Hermes va avviato dal Terminale: da launchd si ferma sui permessi di Scrivania e Documenti.
+- **Chat nuove di Hermes:** le parti comuni si riconoscono anche nel suo prompt (`Engine.PROJECT`, `TODAY`), da 53 a 12,5 s cambiando progetto. [Misure](server.md#cartelle-nuove).
+- **Trappola di misura:** `python -m ssd_kv.server` lanciato da questa cartella carica questo codice anche con un altro `PYTHONPATH`. Per provare una versione vecchia serve `PYTHONSAFEPATH=1`.
+- **Scrittura Qwen4 con la bozza:** circa +5%, stessi bit. `Draft.chain(…, worth)` calcola 3 proposte e continua solo se conviene, `commit` ripete la ricorrenza dopo un rifiuto, il prefill copia gli esperti già in RAM. Budget fino a 12 GiB senza cache dei file: provato, non rende. [Misure e scarti](qwen4.md#scrittura-con-la-bozza-26-dicembre-2026).
+- **Hermes, sessione vera rigiocata:** dal 25 dicembre −5% sui primi 17 passi, −7% sul finale, risposte identiche. [Misure](server.md).
+- **Lettura dei file con Qwen4 (26 dicembre):** 400 token da 9,1 a 4,7 s, 1.400 da 11,5 a 7,1, 4.000 da 20,7 a 15,7, i passi di Hermes che leggono file −20%, stessi bit. `Weights.experts` è diventato `through_experts`, a gruppi di 16. Prodotto sui GGUF compressi in `gguf_metal.gather_product`, che al primo uso si confronta con MLX. Poi i prompt lunghi: 12.000 token da 44,7 a 40,0 s, 20.000 da 73,6 a 64,4, con una sola passata sugli esperti e `gguf_metal.weigh`. La GPU è ormai vicina al massimo. [Misure e scarti](qwen4.md#file-letti-in-una-chat-aperta).
+- **Confronti di velocità solo alternati** (prima, ora, ora, prima): fra una prova e l'altra lo stesso codice oscilla fino al 20%.
+- **`CHUNK_MIN` resta 192:** alzarla rende circa l'1% delle sessioni e cambia 4 risposte su 4. Sotto `WARM_MIN` = 512 niente lettura anticipata di tutti gli esperti, stessi bit (docs/qwen4.md).
+- **Due sessioni sugli stessi file:** il 26 dicembre la stessa chat girava in due processi, con modifiche sovrapposte e tempi falsati. Prima di misurare controllare `pgrep -fl 'results/|ssd_kv'`.
+- **Trappola di misura:** gli script in `results/` usano come testo file di questo progetto. Se cambiano, il riferimento va rifatto.
+- **Suite:** 359 superati, 2 saltati. Un test di `ExactLookup` dipendeva dall'orologio, corretto.
+- **Trappola di misura:** rileggere con un prefill una risposta generata segnala falsi errori nei quasi pareggi. Usare `verify` o i passi singoli.
+
 ### 2026-12-25 · Claude Code — Glimmer circa due volte più rapido
 
 Per Codex. Chiesto dall'utente («lavoriamo anche su muse glimmer», risposte esatte). File: `ssd_kv/glimmer.py`, `dflash.py`, `glimmer_chat.py`, `gguf_weights.py`, `qmv.py`, `tests/test_dflash.py`, `docs/glimmer.md`, i due README e `docs/guida.md`. Nessun download, nessuna prova in corso.

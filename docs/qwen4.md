@@ -272,6 +272,49 @@ Token identici in tutte le prove, logits identici dopo messaggi da 5, 40, 120, 1
 
 **Misurando il nucleo:** se la GPU resta ferma fra una prova e l'altra, lo stesso esperto costa 55 µs invece di 31. I controlli dei bit vanno fuori dal ciclo delle misure.
 
+## GPU senza fermate, 27 dicembre 2026
+
+Prima la GPU si fermava a ognuno dei 40 strati per dire quali esperti le servivano e aspettare la consegna successiva. Ora riceve tutti gli strati insieme: scrive la domanda in una memoria che condivide con la CPU e aspetta lì la risposta. Una domanda con risposta costa circa 15 microsecondi. L'idea è di [dotori](https://github.com/sciencemj/dotori) (MIT, [licenza](licenze/dotori.txt)), nuclei, cache e controlli sono nostri. Codice in `ssd_kv/flow.py`.
+
+| 8 GiB, prove alternate | Prima | Ora |
+|---|---:|---:|
+| Tre domande brevi, 70 token l'una | 8,4 tok/s | **12,7** |
+| Chat con file veri, fino a 4.900 token nuovi, 200 token l'una (una prova per versione) | 8,8 tok/s | **12,7** |
+| Chat su un file da 1.300 token, 160 token l'una (`scrivi.py`) | 10,3 e 10,4 tok/s | **14,2 e 14,2** |
+| Riscrivere un file già nel testo (`copia.py`) | 20,3–23,4 tok/s | 20,4–21,6, invariato |
+| Picco di memoria | 7,6 GiB | 7,5 GiB |
+
+**La riscrittura non cambia** perché verifica molti token insieme, e oltre 3 si passa ancora dal metodo a due gruppi.
+
+**Con 131.072 token il guadagno in scrittura non si vede** (una prova): 5,8 e 6,2 tok/s, contro 5,9 e 4,6 del 26 dicembre. Token identici, 178/178 e 166/166 logits, picco 7,87 GiB, lettura 481 s, prima parola dopo 12,3 e 10,0 s. L'attenzione, uno strato su quattro, si ferma ancora a leggere la KV dal file.
+
+Token e logits identici ai riferimenti salvati. A 12 GiB 13,8 tok/s, ma con 2 GiB di swap in più sul Mac da 24: resta consigliato 8.
+
+Dal server vero, due turni da 150 token: 15,0–16,9 → 12,1–13,5 s, stesse risposte. Token identici anche in una chat ripresa dal disco dopo un riavvio e con `--global-experts`, che continua a fermarsi a ogni strato.
+
+**Cosa ha reso, in ordine:**
+
+1. *GPU senza fermate*: 9,0 → 13,4 tok/s nel prototipo, a memoria già agganciata.
+2. *Memoria agganciata alla GPU* mentre si scrive una risposta (`ExpertCache.hold`): +14% da sola, +7% insieme al punto 1. Agganciarla e lasciarla costa 1 ms, quindi Orion la lascia a fine risposta e quando macOS segnala poca memoria.
+3. *Esperti dello strato dopo letti in anticipo*: la GPU applica il router successivo a ciò che si sa già e segnala le scelte che staccano la nona di almeno 0,1. Copre il 50% degli esperti mancanti, il 71% di queste letture serve. Circa +5%.
+4. *Operazioni di ogni strato fuse* con `mx.compile`: inutili da sole, +3% ora che la GPU non aspetta.
+5. *Due strati consegnati in anticipo*, e risposte anche mentre la CPU prepara gli strati: circa +2%.
+
+**Come resta corretto:**
+
+- Ogni parola scambiata porta il numero del passaggio: una risposta vecchia non può sembrare nuova.
+- Un posto si riempie di nuovo solo con esperti usati per l'ultima volta in un passaggio precedente.
+- Se la risposta tarda più di circa 0,8 secondi la GPU rinuncia, e il passaggio si rifà fermandosi a ogni strato. Dopo tre volte si resta al metodo di prima. Provato interrompendo apposta 133 passaggi: testo identico.
+- Fermate come prima per il primo token di una pagina KV (il file riceverebbe la pagina due volte), per più di 3 token insieme e per il primo passaggio di una chat ripresa dal disco.
+- Gli esperti stanno in blocchi di almeno 4 (`Banks`), restituiti uno alla volta quando lo spazio cala. Con un'altra app che prende 4 GiB la velocità resta 13,6 tok/s.
+
+**Trappole, per chi ci mette mano:**
+
+- Fra `Flow.ask` e la risposta la CPU non deve aspettare la GPU (`mx.eval`, prima lettura di un peso): si bloccherebbero a vicenda fino alla rinuncia. Chiamare prima `serve()`.
+- MLX si ferma oltre dieci lavori in sospeso, e spezza un lavoro quando gli ingressi superano circa 40 MB. Per questo c'è una consegna per strato e ai nuclei si passano solo i primi byte di ogni blocco.
+
+**Provati e scartati:** 8 lettori invece di 4, priorità più alta ai lettori, lavori più grandi per la GPU (`MLX_MAX_MB_PER_BUFFER`), GPU tenuta sveglia da un altro lavoro, soglia 0,3 per le ipotesi, bozza che sceglie fra 65.536 parole invece di 248.320 (al massimo 3%, e copre solo l'82–84% dei nostri testi).
+
 ## Messaggi brevi in una chat aperta
 
 Dal 25 dicembre 2026, stessi bit. Un agente manda a ogni passo il risultato di uno strumento, spesso meno di 200 token. Sotto i 192 token (`CHUNK_MIN`) Qwen4 li leggeva a gruppi di 32, uno per pagina della KV, e ogni gruppo ripercorreva tutti gli strati: gli stessi esperti uscivano dalla cache e si rileggevano. Per 189 token arrivavano dall'SSD circa 18 GiB, quanto tutti gli esperti del modello.
