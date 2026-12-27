@@ -46,6 +46,10 @@ Con Hermes il ciclo era un altro: quattro modifiche diverse allo stesso file, e 
 
 Nella ripetizione Qwen4 rileggeva a turno gli stessi tre pezzi di un file, poi uno solo per 81 volte. Orion interviene anche quando, dalla terza volta, le ultime azioni sono tutte già fatte con gli stessi esiti. Le note che Hermes aggiunge da solo, con un contatore che cambia, non contano nel confronto.
 
+Dal 27 dicembre 2026 interviene anche alla seconda volta che la **stessa identica modifica** di un file viene chiesta senza messaggi dell'utente in mezzo. Hermes aveva aggiunto tre volte lo stesso metodo. Ripreso da quel punto, ora Qwen4 dice che lo strumento sta creando copie e rilegge il file.
+
+Con il ragionamento sempre acceso il ciclo è opposto. Qwen4 aveva già trovato la causa giusta, poi ha ricopiato lo stesso ragionamento di 1.446 token prima di ciascuno di altri undici file, quasi due minuti ogni volta. Una nota da sola non lo ferma: lo riscrive uguale. Senza ragionamento sceglie la stessa azione con 61 token. Quando un ragionamento di almeno 60 parole ne ripete l'80% del precedente, Orion lo spegne fino al prossimo messaggio dell'utente. Lo riaccende se poi si ripetono le azioni. Nelle sette sessioni registrate scatta solo in quella col difetto, gli altri ragionamenti arrivano al 59%.
+
 Tutto dipende solo dalla cronologia, quindi la conversazione salvata resta riutilizzabile. Le altre richieste non cambiano.
 
 ## Testo già presente
@@ -196,6 +200,19 @@ Il guadagno è molto più piccolo che nelle chat: circa il 10% in scrittura nei 
 Dal vivo, stessi due compiti: 150 e 1.353 s, 34 richieste senza errori fino a 60.109 token, 13.797 token scritti a 14,5 al secondo. L'errore è trovato e corretto, i 14 test dei due compiti passano. Due difetti nel lavoro di Qwen4: ha lasciato nel file tre copie inutili di un metodo, e non ha detto che nella suite completa 3 test fallivano (almeno due perché la copia di prova non ha i modelli). Non dipendono dalla versione del motore: rifacendo le prime 23 richieste dall'inizio con quello del 26 dicembre, ogni risposta ha lo stesso numero di token di quella dal vivo, e i passi con le copie, rigiocati con entrambi, danno lo stesso testo.
 
 Con macOS 27 e il Mac sotto carico, `hermes` da solo può fermarsi con «Gateway starting: deadline»: launchd rimanda l'avvio del suo processo di servizio. L'avvio di Orion lo fa partire direttamente, anche per l'app desktop. Dal Terminale basta aprire prima `hermes gateway run --quiet --idle-exit --sessions-only` in un'altra finestra.
+
+### Ragionamento spento o acceso, 27 dicembre 2026
+
+Stessi due compiti dal vivo, limite di 25 minuti per compito. Hermes può prendere strade diverse a ogni prova, e qui c'è una prova per riga.
+
+| Prova | Script con test | Correggere un errore |
+|---|---:|---|
+| Mattina, senza ragionamento | 150 s | 1.353 s, corretto, tre copie inutili di un metodo |
+| Senza ragionamento, regola sulle modifiche ripetute | 150 s | non finito: ha letto quasi tutto il progetto, la regola non è scattata |
+| Ragionamento acceso | 448 s | non finito: ragionamento ricopiato undici volte |
+| Ragionamento acceso, tutte le modifiche del giorno | 544 s | 1.482 s, corretto: una parola cambiata, nessuna copia inutile |
+
+L'ultima è la correzione più pulita, ma la regola sul ragionamento ricopiato lì non è scattata: **non si può dire che il merito sia suo**. Con il ragionamento il compito facile dura circa tre volte tanto. Consiglio: `-nothink` per i compiti semplici, ragionamento per gli errori difficili.
 
 ## Unsloth Studio
 

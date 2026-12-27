@@ -558,6 +558,27 @@ def test_an_agent_that_repeats_itself_is_told_and_reasons(server):
     # Reading again after each change is no loop.
     again = ask + [m for i in range(4) for m in step(f"e{i}", f"edit {'abcd'[i] * 9}", "done") + step(f"r{i}", "cat a", "text")]
     assert request(again)[0] == normalize(again)
+    # The very same change of a file, asked again: from the second time.
+    def change(i, new="def step(self): ..."):
+        return [dict(role="assistant", content="", tool_calls=[dict(id=f"p{i}", type="function", function=dict(
+                    name="patch", arguments=json.dumps(dict(path="a.py", new_string=new))))]),
+                dict(role="tool", tool_call_id=f"p{i}", content=f"@@ -{i}16,6 @@ ok")]
+    twice = ask + change(0) + step("t0", "pytest", "1 failed") + change(1)
+    three, _, on = request(twice)
+    assert three[:-1] == normalize(twice[:-1]) and "requested 2 times" in three[-1]["content"] and on == {}
+    for other in (ask + change(0) + change(1, "x = 1"), ask + change(0) + ask + change(1)):
+        assert request(other)[0] == normalize(other)
+    # A whole reasoning copied out again: from then on it acts, until the user speaks.
+    think = lambda text, i, call: [dict(m, reasoning_content=text) if m["role"] == "assistant" else m
+                                   for m in step(i, call, f"text {call}")]
+    long = " ".join(f"word{k}" for k in range(80))
+    once = ask + think(long, 0, "cat a") + think(long.replace("word", "other"), 1, "cat b")
+    same = lambda messages: engine._request(dict(model=engine.name, messages=messages))
+    assert same(once) == (normalize(once), None, {})
+    copied = once + think(long.replace("word", "other") + " more", 2, "cat c")
+    assert same(copied) == (normalize(copied), None, dict(enable_thinking=False))
+    assert same(copied + step(3, "cat d", "text d"))[2] == dict(enable_thinking=False)
+    assert same(copied + ask)[2] == {} == same(ask + think("yes", 0, "a") + think("yes", 1, "b"))[2]
     # Another outcome, the next part of a file, or a new request is no loop.
     for other in (ask + [m for i in range(4) for m in step(i, "pytest", f"{i} failed")],
                   ask + [m for i in range(4) for m in step(i, f"sed -n {i}00p a.csv", " ".join(

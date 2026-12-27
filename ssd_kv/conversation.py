@@ -38,6 +38,7 @@ class Conversation:
         self.tokens = list(start.ids)
         self.logits = start.logits
         self.reused = self.computed = 0
+        self.sources = ()       # more text the next answer may copy (speculative.ExactLookup)
 
     def _point(self, ids, logits):
         point = SharedPrefix.__new__(SharedPrefix)
@@ -126,7 +127,8 @@ class Conversation:
                     self.step(token)
             return
         from .speculative import ExactLookup, LookupSpeculator
-        spec = (ExactLookup if self.qwen else LookupSpeculator)(self.session, self.tokens)
+        spec = (ExactLookup(self.session, self.tokens, sources=self.sources) if self.qwen
+                else LookupSpeculator(self.session, self.tokens))
         before, bank = len(self.tokens), getattr(self.session, 'bank', None)
         try:
             if bank is not None:

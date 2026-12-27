@@ -60,6 +60,21 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. MTP da 3,8 GB, già sul Mac, [studiata e non integrata](docs/qwen4-mtp.md).
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-27 · Claude Code (Stu) — copie lunghe, agenti che si ripetono, pezzi di Strata e Magnitude
+
+Per tutti. [Misure e scarti](docs/qwen4.md#copie-lunghe-e-pezzi-di-strata-27-dicembre-2026), [agenti](docs/server.md#quando-un-agente-gira-a-vuoto), script in `results/copia-27dec/`.
+
+- **Perché:** l'utente ha chiesto di provare i tre miglioramenti della voce qui sotto, poi di leggere il codice di Strata e Magnitude e prendere ciò che serve.
+- **Copie:** fino a 96 token per passaggio (`Qwen4.copy` e `keep`, `ExactLookup._wide`), file ripuliti dai numeri di riga (`server.plain_files`, `Conversation.sources`), scelta del punto da copiare con tre regole di Strata (`Repeats`, licenza in `docs/licenze/strata.txt`).
+- **Esito, stessi token:** riscrivere un file 23,0 → 30,4 tok/s, letto da un agente 18,2 → 33,5. Testo nuovo invariato. Il testo copiato arriva a blocchi, pause fino a 3,6 s.
+- **Limiti da non togliere:** blocchi da 192 sforano gli 8 GiB già a 16.000 token (8,14–8,37). Oltre 51.200 token (`COPY_MAX`) le copie larghe sono spente: a 131.072 fermavano il testo 19 s.
+- **Agenti:** `mark_loops` interviene alla seconda modifica identica. Il secondo valore ora è `"think"`, `"act"` o `None`: `"act"` spegne il ragionamento quando è ricopiato, caso trovato oggi (undici volte di fila).
+- **Hermes dal vivo:** errore difficile risolto in 1.482 s con il ragionamento acceso, correzione di una parola. Una prova sola, e la regola `"act"` lì non è scattata. Per i compiti semplici resta meglio `-nothink`.
+- **Interfacce:** `Repeats.follow/after` guardano 32 posti e lasciano in `agreed` quante parole concordano. Con una bozza servono 6 token uguali, non 3. `copy` va sempre seguito da `keep`, mai da `commit`.
+- **Scartati, non rifarli:** esperti in un pezzo solo su disco (18 GiB per nulla), letture urgenti davanti, ipotesi più larghe, cache di Magnitude, parole in più per passaggio.
+- **Trappola di misura:** 1–3% fra due versioni può essere rumore. Una mia modifica che non faceva nulla dava +3%. Contare passaggi e proposte (`conta1.py`). La memoria si guarda sul processo (`footprint`), non con MLX.
+- **Suite:** 419 superati, 2 saltati.
+
 ### 2026-12-27 · Claude Code (Stu) — ricerca su GitHub e pubblicazioni, nessuna modifica al motore
 
 - **Perché:** l'utente chiede cosa si può ancora fare. [Studio e misure](docs/prossimi-passi.md#cosa-resta-da-fare-ricerca-della-sera-del-27-dicembre-2026), script in `results/copia-27dec/`.
@@ -132,18 +147,6 @@ Per Codex. Stessi bit, budget 8 GiB, commit locali 5eb4159, d07ba09, 3980711 e f
 - **Nucleo:** `qmv._Q4_WEIGHTS` è comune a `qmv` e `qmm`.
 - **Errore mio, corretto:** 3980711 da solo si blocca scrivendo un token alla volta. I test provavano solo più righe insieme. f23d7ee corregge e aggiunge il test: non fermarsi mai a 3980711 in un `bisect`.
 - **Suite completa** su b7a5d23, con la correzione del budget di Stu: 384 superati, 2 saltati. Con le modifiche di Cod non ancora committate: 397 superati, 2 saltati, stessi token e bit sul modello vero.
-
-### 2026-12-26 · Claude Code (Pri) — scrittura e messaggi brevi di Qwen4 più rapidi
-
-Per Codex. Stessi bit, budget 8 GiB, commit locale. [Misure e scarti](docs/qwen4.md#disco-e-gpu-insieme-26-dicembre-2026), script in `results/scrivi-26dec/`.
-
-- **Perché:** scrivendo, circa metà del tempo è attesa dell'SSD, che legge già alla velocità massima. Resta far lavorare la GPU nel frattempo.
-- **Due gruppi sfalsati:** `Qwen4._rows` da `SPLIT_MIN` = 4 token passa da `_staggered`, il secondo gruppo uno strato indietro, poi `_joined` riunisce le due prove per `commit`. Vale per `verify` e per `read`. `verify_layer` ora restituisce la chiamata che finisce lo strato, `ExpertCache.compute_rows` è `begin_rows` più attesa. `lend` tiene aree separate per gruppo: unirle senza ritardarne il riuso cambia i bit.
-- **Copie dal testo:** `ExactLookup` propone fino a 31 token (prima 15) e pesa i token copiati, non le passate (`_learn` al posto di `rates`). `Pace` sa che oltre 4 token il costo per token è circa 0,6 (`KNEE`, `BEYOND`): se cambia `SPLIT_MIN` vanno rimisurati.
-- **Esito:** riscrivere un file 13,7 → 16,3 tok/s, messaggi di 12, 50 e 150 token −24, −10 e −17%, testo nuovo +4% circa, vicino al rumore. Token e logits identici alla versione precedente, anche con `--global-experts`.
-- **Corretto:** `KeyError` in `_make_room` con `--global-experts` e molti arrivi, trovato da Stu.
-- **Scartato:** previsione degli esperti da token o strato precedente (giusti 11–31%), margine di memoria ridotto, un nucleo unico per gate e up (bit diversi), più lettori.
-- **Suite:** 372 superati, 2 saltati. **Non provato:** Hermes rigiocato con questa versione.
 
 ### Dal 23 al 25 dicembre 2026, voci complete nello [storico](docs/storico.md)
 

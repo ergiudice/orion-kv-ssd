@@ -2,6 +2,18 @@
 
 Voci spostate da `AGENTS.md` dal 22 dicembre 2026, testo invariato (solo i collegamenti a `docs/` sono relativi a questa cartella). Dalla più recente alla più vecchia. Leggere solo se serve un dettaglio passato.
 
+### 2026-12-26 · Claude Code (Pri) — scrittura e messaggi brevi di Qwen4 più rapidi
+
+Per Codex. Stessi bit, budget 8 GiB, commit locale. [Misure e scarti](qwen4.md#disco-e-gpu-insieme-26-dicembre-2026), script in `results/scrivi-26dec/`.
+
+- **Perché:** scrivendo, circa metà del tempo è attesa dell'SSD, che legge già alla velocità massima. Resta far lavorare la GPU nel frattempo.
+- **Due gruppi sfalsati:** `Qwen4._rows` da `SPLIT_MIN` = 4 token passa da `_staggered`, il secondo gruppo uno strato indietro, poi `_joined` riunisce le due prove per `commit`. Vale per `verify` e per `read`. `verify_layer` ora restituisce la chiamata che finisce lo strato, `ExpertCache.compute_rows` è `begin_rows` più attesa. `lend` tiene aree separate per gruppo: unirle senza ritardarne il riuso cambia i bit.
+- **Copie dal testo:** `ExactLookup` propone fino a 31 token (prima 15) e pesa i token copiati, non le passate (`_learn` al posto di `rates`). `Pace` sa che oltre 4 token il costo per token è circa 0,6 (`KNEE`, `BEYOND`): se cambia `SPLIT_MIN` vanno rimisurati.
+- **Esito:** riscrivere un file 13,7 → 16,3 tok/s, messaggi di 12, 50 e 150 token −24, −10 e −17%, testo nuovo +4% circa, vicino al rumore. Token e logits identici alla versione precedente, anche con `--global-experts`.
+- **Corretto:** `KeyError` in `_make_room` con `--global-experts` e molti arrivi, trovato da Stu.
+- **Scartato:** previsione degli esperti da token o strato precedente (giusti 11–31%), margine di memoria ridotto, un nucleo unico per gate e up (bit diversi), più lettori.
+- **Suite:** 372 superati, 2 saltati. **Non provato:** Hermes rigiocato con questa versione.
+
 ### 2026-12-26 · Claude Code (Stu) — turni, ricerca dei ricordi, studio MTP
 
 - **Turni fra sessioni:** `scripts/turni.py`, regole al punto 1. Perché: Pri e Stu lavorano insieme nella stessa cartella. Pri ha confermato.

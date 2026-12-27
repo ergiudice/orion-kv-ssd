@@ -343,6 +343,55 @@ Il vantaggio viene soprattutto da poche richieste di un agente oltre i 44.000 to
 
 **Addestrarne una nostra non conviene.** Stima sulle stesse tracce, con tempi dei passaggi approssimati: eliminando il 20% degli errori +2,8% sui testi nuovi e +0,7% con Hermes, con una bozza perfetta +14% e +3% (`tetto.py`).
 
+## Copie lunghe e pezzi di Strata, 27 dicembre 2026
+
+Chiesto dall'utente: provare i miglioramenti trovati in mattinata, poi leggere il codice di [Strata](https://github.com/Niko1221/Strata) (MIT) e [Magnitude](https://github.com/magnitudedev/magnitude) (Apache-2.0) e prendere ciò che serve. Script e risultati in `results/copia-27dec/`.
+
+**Che cosa cambia quando Qwen4 riscrive un testo che ha già davanti**
+
+- **Copie larghe.** Dopo 128 token copiati giusti di fila, `ExactLookup._wide` ne propone fino a 96 in un passaggio invece di 32. `Qwen4.copy` li calcola uno strato alla volta attraversando le pagine della KV, come per i messaggi brevi. Se uno è sbagliato, `Qwen4.keep` torna al punto di prima e rilegge solo quelli giusti. Ogni errore raddoppia l'attesa prima della copia larga successiva.
+- **File ripuliti.** Gli agenti ricevono i file con i numeri di riga o dentro un JSON, e li riscrivono senza. `server.plain_files` prepara il testo pulito come seconda fonte da cui copiare. Il modello non lo legge mai. Si usa solo con almeno 8 token uguali, e se coincide più a lungo della chat.
+- **Dove copiare** (`Repeats`, regole di Strata, [licenza](licenze/strata.txt)). Fra gli ultimi 32 posti simili vince quello che coincide più a lungo. Dopo una riga cambiata la copia riprende da dove era. Se le corrispondenze brevi non concordano, si propone solo la parte comune. Con la bozza DFlash-2 servono 6 token uguali invece di 3. Costa circa 4 byte per token.
+
+| Riscrittura di 700 token, 8 GiB, due prove alternate | Prima | Ora |
+|---|---:|---:|
+| File cambiando un nome | 23,6 tok/s | 31,9 |
+| File identico | 23,0 | 30,4 |
+| File letto da un agente, con i numeri di riga | 18,2 | 33,5 |
+| File con aggiunte sparse | 16,5 | 16,9 |
+
+Token identici in tutte, picco del processo al massimo 7,86 GiB (`riscrivi3.py`, `verifica.txt`). Copia tutta giusta e sei errori messi apposta: stesse scelte, stessi logits per i tre token dopo, stesso stato (`indietro.py`). Le sole regole di Strata, provate con blocchi da 192: file identico 28,6 → 35,8, file dell'agente 36,9 → 42,8. **Difetto:** il testo copiato arriva a blocchi, con pause fino a 3,6 s contro 1,3.
+
+**Perché 96 e non 192.** I blocchi da 192 sforano il budget già a 16.000 token. Il picco contato da MLX non lo mostrava, va guardato quello del processo (`medio.txt`, 600 token):
+
+| Contesto | Normali | Blocchi da 96 | Blocchi da 192 |
+|---:|---:|---:|---:|
+| 16.384 | 24,4 tok/s, 7,60 GiB | 30,8, 7,81 GiB | 33,2, 8,14 GiB |
+| 32.768 | 23,9, 7,62 | 30,1, 7,86 | 34,5, 8,17 |
+| 49.152 | 22,0, 7,59 | 28,3, 7,90 | 31,1, 8,32 |
+| 131.072 | 8,0, 7,73, pausa 3 s | non misurato | 9,3–11,2, 8,37, pausa 19 s |
+
+Oltre 51.200 token (`COPY_MAX`) le copie larghe si spengono: a 131.072 il picco resta 7,65 GiB in scrittura e 7,93 in lettura.
+
+Sulle tracce registrate le regole di Strata tolgono il 4–5% del tempo di scrittura (stima), quasi tutto in pochi passi in cui l'agente riscrive codice. Sul testo nuovo non cambia nulla.
+
+**Provati e scartati**
+
+| Idea | Da | Esito |
+|---|---|---|
+| Le tre matrici di un esperto vicine su disco, 18 GiB in più | Strata, +17% sul loro M4 | fra −2 e +3% di tempo di lettura sul nostro SSD (`vicini.py`) |
+| Letture necessarie davanti a quelle anticipate | Strata | +2%, vicino al rumore, 60 righe in più |
+| Le stesse, annullando le ipotesi sbagliate | Strata | nessuna differenza |
+| Anticipare tutti i primi 8 esperti dello strato dopo | Strata | copre il 65% dei mancanti invece del 49%, legge il 20% in più, stessa velocità |
+| Sequenze di numeri | Strata | nessun effetto sui nostri testi |
+| Esperti da tenere scelti con i punteggi del router | Magnitude | 90,8 MiB letti per token contro 89,7 di oggi (`cache_mag.py`) |
+| Altre 25 regole per la cache | nostre e varianti | la migliore 88,4, −1,5% |
+| Una parola della bozza in più per passaggio, simile alle «righe in avanti» | Magnitude | −2,5 e −2,8%; con due parole −7%. Solo l'8% di quelle aggiunte è giusto (`piu.txt`) |
+
+Una cache che conoscesse il futuro leggerebbe 49,6 MiB per token. Il «91 contro 102» citato altrove confronta invece esperti **fissi**: non dice che la nostra regola è vicina all'ideale.
+
+**Trappola di misura:** la prima prova della parola in più dava +3% ma la modifica veniva annullata due righe dopo. Le letture identiche fra le versioni lo mostravano. Contare sempre passaggi e proposte, non solo la velocità: in queste prove 1–3% può essere rumore.
+
 ## Messaggi brevi in una chat aperta
 
 Dal 25 dicembre 2026, stessi bit. Un agente manda a ogni passo il risultato di uno strumento, spesso meno di 200 token. Sotto i 192 token (`CHUNK_MIN`) Qwen4 li leggeva a gruppi di 32, uno per pagina della KV, e ogni gruppo ripercorreva tutti gli strati: gli stessi esperti uscivano dalla cache e si rileggevano. Per 189 token arrivavano dall'SSD circa 18 GiB, quanto tutti gli esperti del modello.

@@ -4,6 +4,7 @@ Drafts never evict a page. Only the verified prefix enters subsequent steps.
 Multi-token MLX kernels can round differently from single-token decoding.
 """
 import time
+from array import array
 
 import mlx.core as mx
 
@@ -244,35 +245,73 @@ class Speculator:
 class Repeats:
     """Where the last few tokens appeared before, and what followed them.
     References: prompt lookup decoding (github.com/apoorvumang/
-    prompt-lookup-decoding) and llama.cpp's ngram-simple."""
+    prompt-lookup-decoding) and llama.cpp's ngram-simple.
+
+    Of the last LOOK places the longest match wins, and one a little further
+    than the copy before is worth NEAR tokens more: after a changed line a
+    file goes on where it was. Where short matches disagree on what follows,
+    only what they agree on. The three rules are Strata's (github.com/
+    Niko1221/Strata, MIT); a chain of places stands for its two tables."""
+    LOOK, NEAR, AHEAD = 32, 16, 512
 
     def __init__(self, text, ngram=3):
         self.text, self.ngram = list(text), ngram
         self.prompt = len(self.text)
-        self.seen, self.indexed = {}, 0
+        self.seen, self.indexed = {}, 0     # the last place of each n-gram
+        self.before = array("i", bytes(4*ngram))    # the one before, by place
+        self.last = None        # where the last long match went on, and when
+        self.agreed = None      # how many tokens the places looked at agree on
 
     def find(self, fed, token):
         """fed: every token generated after the prompt and before `token`.
         Returns (start of the continuation or None, length of the match)."""
-        n, text = self.ngram, self.text
+        text = self.text
         text += fed[len(text) - self.prompt:]
-        if len(text) < n:
-            return None, 0
-        for i in range(self.indexed, len(text) - n):
-            self.seen[tuple(text[i:i+n])] = i + n
-        self.indexed = max(self.indexed, len(text) - n)
+        self.index()
         return self.follow([token])
+
+    def index(self):
+        n, text = self.ngram, self.text
+        for i in range(self.indexed, len(text) - n):
+            key = tuple(text[i:i+n])
+            self.before.append(self.seen.get(key, 0))
+            self.seen[key] = i + n
+        self.indexed = max(self.indexed, len(text) - n)
 
     def follow(self, more):
         """find() after the text it knows and `more`, tokens not yet in it."""
+        return self.after(self.text[-32:] + more, now=len(self.text) + len(more))
+
+    def after(self, tail, reach=32, now=None):
+        """Where the end of `tail` appears, and how much of it, up to `reach`.
+        `now`: how long the conversation is, to follow a copy as it goes on."""
         n, text = self.ngram, self.text
-        tail = text[-32:] + more
-        at = self.seen.get(tuple(tail[-n:])) if len(tail) >= n else None
-        if at is None:
+        self.agreed = None
+        at = self.seen.get(tuple(tail[-n:]), 0) if len(tail) >= n else 0
+        found, start = [], None
+        if now is not None and self.last and 0 < now - self.last[1] <= self.AHEAD:
+            start = self.last[0]
+        for _ in range(self.LOOK):
+            if not at:
+                break
+            size = n
+            while size < reach and size < at and size < len(tail) and text[at-size-1] == tail[-size-1]:
+                size += 1
+            near = start is not None and start <= at <= start + self.AHEAD
+            found.append((size + self.NEAR*near, at, size))
+            at = self.before[at]
+        if not found:
             return None, 0
-        size = n
-        while size < 16 and size < at and size < len(tail) and text[at-size-1] == tail[-size-1]:
-            size += 1
+        _, at, size = max(found)
+        if now is not None and size >= 6:
+            self.last = at, now
+        if size < 16:
+            others = [a for _, a, s in found if s >= 6] or [a for _, a, _ in found]
+            if len(others) > 1:
+                k = 0
+                while k < 32 and all(a+k < len(text) and text[a+k] == text[at+k] for a in others):
+                    k += 1
+                self.agreed = k
         return at, size
 
 
@@ -357,11 +396,25 @@ class ExactLookup:
     `pace` learns what a pass over n tokens costs.
 
     With a DFlash-2 draft on the session (qwen4_dflash.py) new text is proposed
-    too, wherever a long repeat is not found."""
+    too, wherever a long repeat is not found.
 
-    def __init__(self, session, text, width=31, ngram=3):
+    `sources`: more text to copy from, never read by the model: the files an
+    agent was shown, as it writes them back (server.plain_files)."""
+
+    # A copy that has gone right for a while goes on WIDE tokens at a time,
+    # across the pages of the KV: 30 tokens a second instead of 24. 192 at a
+    # time give 34, but take the process over its 8 GiB. A wrong token costs a
+    # second pass, so not for less than NARROW, and only after `trust` right
+    # ones in a row (results/copia-27dec/medio.txt).
+    WIDE, NARROW = 96, 64
+
+    def __init__(self, session, text, width=31, ngram=3, sources=()):
         self.s, self.width = session, width
         self.repeats = Repeats(text, ngram)
+        self.sources = Repeats(sources, ngram) if len(sources) > ngram else None
+        if self.sources:
+            self.sources.index()
+        self.run, self.trust = 0, 128
         self.fed = []
         # Tokens copied right and copies cut short, for short and long matches.
         # The third is for those that go on where the draft model stops.
@@ -370,10 +423,33 @@ class ExactLookup:
         self.own = 0                   # how many of the last proposal were the model's
         self.pace = Pace()
         self.draft = getattr(session, "draft", None)
+        self.least = 6 if self.draft else ngram     # the model does better than a short match
         # single steps saved per proposal asked, how many asked, tokens to wait
         self.gain, self.asked, self.pause = 0.0, 0, 0
         self.stats = dict(cycles=0, drafted=0, accepted=0, plain=0, verify_s=0.0,
-                          draft_s=0.0, model_drafted=0, model_accepted=0)
+                          draft_s=0.0, model_drafted=0, model_accepted=0, wide=0)
+
+    def _look(self, found, more):
+        """The text to copy from, where and how much of it matches: the
+        conversation (`found`), or the sources where they match for longer."""
+        text = self.repeats.text
+        if found[0] is not None and self.repeats.agreed is not None:
+            text = text[:found[0]+self.repeats.agreed]
+        if found[1] < self.least:
+            found = None, 0
+        if self.sources:
+            at, size = self.sources.after((self.repeats.text[-32:] + more)[-32:])
+            if size >= 8 and size > found[1]:
+                return self.sources.text, at, size
+        return text, *found
+
+    def _wide(self, at, text, limit, stops):
+        """The copy to try in one large pass, or nothing."""
+        if self.run < self.trust or not hasattr(self.s, "copy_room"):
+            return []
+        drafts = text[at:at+min(self.WIDE, limit, self.s.copy_room())-1]
+        drafts = drafts[:next((i for i, t in enumerate(drafts) if t in stops), len(drafts))]
+        return drafts if len(drafts) >= self.NARROW-1 else []
 
     def _weigh(self, saved):
         """`saved`: single steps saved by one request to the draft. Leave it
@@ -451,8 +527,9 @@ class ExactLookup:
         sure = self._agreement(token, drafts, sure)
         self.own = cut(sure)
         drafts, sure = drafts[:self.own], sure[:self.own]
-        at, size = self.repeats.follow([token, *drafts]) if drafts else (None, 0)
-        copied = self.repeats.text[at:at+min(8, room-self.own)] if size > self.repeats.ngram else []
+        more = [token, *drafts]
+        text, at, size = self._look(self.repeats.follow(more), more) if drafts else ([], None, 0)
+        copied = text[at:at+min(8, room-self.own)] if size > self.repeats.ngram else []
         return (drafts + copied)[:cut(sure, len(copied))]
 
     def iter_tokens(self, logits, limit, stops=()):
@@ -463,12 +540,13 @@ class ExactLookup:
             limit -= 1
             if limit == 0:
                 return
-            at, size = self.repeats.find(self.fed, token)
+            text, at, size = self._look(self.repeats.find(self.fed, token), [token])
             kind = int(size >= 8)
             room = 0 if at is None else min(self.width, limit - 1, s.verify_room() - 1,
-                                            len(self.repeats.text) - at)
+                                            len(text) - at)
+            wide = self._wide(at, text, limit, stops) if kind else []
             width = self._width(room, kind) if room > 0 else 0
-            drafts = self.repeats.text[at:at+width] if width else []
+            drafts = wide or (text[at:at+width] if width else [])
             spent, asked = 0.0, False
             if self.draft and not (drafts and kind):
                 open_ = min(limit, s.verify_room()) - 1
@@ -491,15 +569,24 @@ class ExactLookup:
                     # Not worth it now: let the estimate recover slowly.
                     self.wrong[kind] = max(self.right[kind] / 4, self.wrong[kind] * 0.95)
                 self.fed += held
+                self.run = 0
                 continue
-            best = [mx.argmax(y).item() for y in s.verify([token, *drafts])]
+            if wide:
+                best = s.copy([token, *drafts])
+            else:
+                best = [mx.argmax(y).item() for y in s.verify([token, *drafts])]
             accepted = 0
             while accepted < len(drafts) and best[accepted] == drafts[accepted]:
                 accepted += 1
-            s.commit(accepted + 1)
+            (s.keep if wide else s.commit)(accepted + 1)
             self.fed += [token, *drafts[:accepted]]
             waited, spent = spent, time.perf_counter() - tick
-            self.pace.add(len(drafts) + 1, spent)
+            if wide:
+                st["wide"] += 1
+                self.trust *= 1 if accepted == len(drafts) else 2
+            else:
+                self.pace.add(len(drafts) + 1, spent)
+            self.run = self.run + accepted + 1 if accepted == len(drafts) else 0
             if asked:
                 self._weigh(accepted + 1 - (self.pace(len(drafts) + 1) + waited) / self.pace(1))
             if model:

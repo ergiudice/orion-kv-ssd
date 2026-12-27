@@ -105,7 +105,9 @@ Numeri dei loro autori, su Mac diversi dal nostro M4 (SSD a circa 3 GiB/s, 120 G
 
 ## Cosa resta da fare: ricerca della sera del 27 dicembre 2026
 
-Chiesta dall'utente dopo la prova di Hermes. Nessuna modifica al motore. Script in `results/copia-27dec/`, quasi tutti senza GPU, sulle sessioni registrate.
+**Aggiornamento, stessa sera:** i punti 1, 2 e 3 sono stati provati e integrati, vedi [copie lunghe e pezzi di Strata](qwen4.md#copie-lunghe-e-pezzi-di-strata-27-dicembre-2026) e [agenti che girano a vuoto](server.md#quando-un-agente-gira-a-vuoto).
+
+Chiesta dall'utente dopo la prova di Hermes. Quando è stata scritta non toccava il motore. Script in `results/copia-27dec/`, quasi tutti senza GPU, sulle sessioni registrate.
 
 **1. Accorgersi prima che l'agente gira a vuoto.** È il margine più grande per gli agenti, e riguarda anche la qualità. Nella prova dal vivo il secondo compito è durato 1.353 s: circa 920 sono passati fra la prima versione sbagliata della modifica e la soluzione. Qwen4 senza ragionamento ha riscritto tre volte la stessa modifica da circa 1.000 token. Orion ha acceso il ragionamento al terzo test fallito uguale (`mark_loops`). Il primo passo con ragionamento è finito al limite di 4.096 token (297 s), il secondo ha trovato la correzione di una riga in 182 s.
 

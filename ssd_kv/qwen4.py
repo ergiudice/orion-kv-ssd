@@ -156,6 +156,7 @@ EXPERT_BATCH, EXPERT_OUTPUT = 32768, 8*2048*2
 # expands nearly every expert of every layer, about 40 s at any length
 # (results/qwen4-chunk-21dec/sizes.log), against about 0.2 s per decode step.
 CHUNK_MIN = 192
+COPY_MAX = 51200
 # From here a prompt uses enough of a layer's 256 experts for reading them all
 # ahead to pay, when no prompt before tells which ones; below, that would read
 # about twice what is needed (results/brevi-25dec/anticipo.py).
@@ -502,9 +503,50 @@ class Qwen4:
         self.commit(len(tokens))
         return y
 
-    def _rows(self, tokens, wanted, pages=None):
-        """Logits after the last `wanted` of `tokens`, kept by commit(). `pages`:
-        the KV pages that leave the RAM meanwhile, only without rejections."""
+    def copy_room(self):
+        """How many tokens one copy() may take: none in a long conversation,
+        where a pass would stop the text for many seconds and take more memory
+        than there is (results/copia-27dec/lungo_copia.txt)."""
+        pos = self.cache.positions[0] if self.cache else 0
+        return min(CHUNK_MIN, self.cache.context - pos) if pos <= COPY_MAX and self.verify_room() else 0
+
+    def copy(self, tokens):
+        """The best token after each of `tokens`, those of verify(), for a long
+        text that is probably right: across the pages of the KV, one layer at
+        a time as in read(). Call keep(m) to keep the first m."""
+        if not self.cache or not 1 <= len(tokens) <= self.copy_room():
+            raise ValueError("Copia non possibile in questo punto")
+        from .prefix import SharedPrefix
+        pos, cache = self.cache.positions[0], self.cache
+        self.point = SharedPrefix.__new__(SharedPrefix)
+        self.point._capture(self, self.tokens, None)
+        self.bank.lend(True)
+        try:
+            return self._rows(tokens, len(tokens),
+                              (cache.cold_count(pos), cache.cold_count(pos+len(tokens))), best=True)
+        finally:
+            if self.bank:
+                self.bank.lend(False)
+
+    def keep(self, count):
+        """Keep the first `count` tokens of the last copy. Pages and states
+        already hold the others: go back, and read the ones kept again."""
+        point, self.point = self.point, None
+        tokens = self.trial["tokens"]
+        if not 1 <= count <= len(tokens):
+            raise ValueError("Numero di token da tenere non valido")
+        if count == len(tokens):
+            return self.commit(count)
+        self.trial, bank = None, self.bank
+        guess = bank.step, bank.resume_at, bank.trials, bank.successes
+        point._rewind()
+        bank.step, bank.resume_at, bank.trials, bank.successes = guess
+        self.read(tokens[:count])
+
+    def _rows(self, tokens, wanted, pages=None, best=False):
+        """Logits after the last `wanted` of `tokens`, kept by commit(), or
+        with `best` only the best token of each. `pages`: the KV pages that
+        leave the RAM meanwhile, only without rejections."""
         self._claim()
         self.cache.check_step(len(tokens), span=pages is not None)
         try:
@@ -512,7 +554,7 @@ class Qwen4:
                 self.cache.store.expect(*pages)
             self.bank.resize(message=len(tokens) if pages else 0)
             if pages or not self._flows(tokens):
-                out, self.trial = self._through(tokens, wanted, pages)
+                out, self.trial = self._through(tokens, wanted, pages, best=best)
                 return out
             before = (self.states.copy(), self.ple_state, list(self.cache.positions),
                       {i: (s.bank, s.tail) for i, s in self.sparse.items()})
@@ -531,7 +573,7 @@ class Qwen4:
             self.close()
             raise
 
-    def _through(self, tokens, wanted, pages, flowing=None):
+    def _through(self, tokens, wanted, pages, flowing=None, best=False):
         """The logits of _rows, and what commit() needs."""
         n = len(self.tokens)
         cuts = [0] if len(tokens) < SPLIT_MIN else [0, (len(tokens)+1)//2]
@@ -552,14 +594,19 @@ class Qwen4:
             self.cache.store.settled()
             mx.eval(rows)   # the buffers of the last experts are free now
         last = mix_rows(rows[-wanted:], self.weights.dense, 'output_hc')
-        out = [y[0].astype(mx.float32) for y in self.weights.matvecs(
-            'output', [last[r:r+1] for r in range(len(last))])]
-        mx.eval(out)
+        out, right = [], True
+        for a in range(0, len(last), 32 if best else len(last)):    # a row of logits is 1 MB
+            some = [y[0].astype(mx.float32) for y in self.weights.matvecs(
+                'output', [last[r:r+1] for r in range(a, min(len(last), a+(32 if best else len(last))))])]
+            fine = mx.all(mx.stack([mx.all(mx.isfinite(y)) for y in some]))
+            some = mx.stack([mx.argmax(y) for y in some]) if best else some
+            mx.eval(some, fine)
+            out, right = out + (some.tolist() if best else some), right and fine.item()
         if flowing:
             self.bank.flow.check()
         self.shared["loaded"] = True     # every matrix has been used
         self.taps.update(trial["taps"])
-        if not all(mx.all(mx.isfinite(y)).item() for y in out):
+        if not right:
             raise FloatingPointError("Logits non finiti")
         return out, trial
 

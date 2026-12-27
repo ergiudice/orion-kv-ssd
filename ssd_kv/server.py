@@ -170,14 +170,19 @@ def mark_loops(messages):
     """At temperature 0 a model that sees the same result can go on writing the
     same call: Qwen4 ran one script 26 times, renaming only the file, and then
     another that grew by a line each time. From the third call in a row that is
-    alike, with a result alike, the result says so, and the second value is True
-    while the last message is one of those. The same goes for a check that fails
+    alike, with a result alike, the result says so, and the second value is
+    "think" while the last message is one of those. The same goes for a check that fails
     for the third time exactly as before, whatever was changed in between: Qwen4
     edited one file four times without moving the test. And to a round of calls
     already made, all with the results they had: it read three pieces of a file
-    over and over. Both depend on the history alone, so
-    a resent conversation still matches the saved one."""
-    out, last, times, calls, stuck, checks, news = [], None, 1, {}, False, {}, 0
+    over and over. And, from the second time, to the very same change of a file:
+    it added one method three times. With reasoning the loop is another: it had
+    found the fault, then copied that whole reasoning out before each of eleven
+    more files, two minutes each. After the first copy the second value is "act"
+    until the user speaks: its conclusions are there already. All depend on the
+    history alone, so a resent conversation still matches the saved one."""
+    out, last, times, calls, stuck, checks, news, edits = [], None, 1, {}, False, {}, 0, Counter()
+    thought, copied = [], False
     for m in messages:
         stuck = False
         for call in m.get("tool_calls") or []:
@@ -185,7 +190,13 @@ def mark_loops(messages):
             calls[call.get("id")] = func.get("name"), json.dumps(
                 func.get("arguments"), sort_keys=True, ensure_ascii=False).replace("\\n", " ")
         if m["role"] == "user":
-            last, checks = None, {}
+            last, checks, edits = None, {}, Counter()
+            thought, copied = [], False
+        elif m["role"] == "assistant":
+            words = re.findall(r"\w+", m.get("reasoning_content") or m.get("reasoning") or "")
+            if len(words) >= 60:
+                copied = copied or bool(thought) and _alike(thought, words) >= ALIKE
+                thought = words
         elif m["role"] == "tool" and m.get("tool_call_id") in calls:
             name, args = calls[m["tool_call_id"]]
             result = _CLIENT.sub("", m["content"])
@@ -203,18 +214,46 @@ def mark_loops(messages):
             checks[check] = count, _ = count + 1, len(out)
             if count == 1:
                 news = len(out)
-            stuck = times >= 3 or count >= 3 and (news < seen or bool(_FAILED.search(result)))
+            again = 0
+            if _EDITS.search(name or ""):
+                edits[name, args] += 1
+                again = edits[name, args]
+            stuck = times >= 3 or again >= 2 or count >= 3 and (news < seen or bool(_FAILED.search(result)))
             if stuck:
                 m = dict(m, content=m["content"] + (
-                    LOOP.format(times) if times >= 3 else ROUND.format(count) if news < seen else UNMOVED.format(count)))
+                    LOOP.format(times) if times >= 3 else SAME.format(again) if again >= 2 else ROUND.format(count) if news < seen else UNMOVED.format(count)))
         out.append(m)
-    return out, stuck
+    return out, "think" if stuck else "act" if copied else None
 
 
+def plain_files(text):
+    """What a tool showed, as an agent writes it back: the strings of a JSON
+    result without their escapes, a file without the numbers of its lines.
+    Nothing if the text is already so. Only proposed as copies, never read by
+    the model: AgSpec (arXiv 2610.01108) calls it the emission format."""
+    try:
+        values = json.loads(_CLIENT.sub("", text))
+        shown = [v for v in values.values() if isinstance(v, str)] if isinstance(values, dict) else []
+    except ValueError:
+        shown = []
+    out = []
+    for body in shown or [text]:
+        lines = body.split("\n")
+        numbers = [_NUMBER.match(line) for line in lines]
+        found = [int(m[1]) for m in numbers if m]
+        if len(found) >= 3 and all(b == a+1 for a, b in zip(found, found[1:])):
+            out.append("\n".join(line[m.end():] for line, m in zip(lines, numbers) if m))
+        elif shown and len(lines) > 3:
+            out.append(body)
+    return "\n\n".join(out)
+
+
+_NUMBER = re.compile(r"\s*(\d+)(?:\||\t|\u2192|: ?)")
 _VARIES = re.compile(r"\b\d+(?:\.\d+)?\s*m?s\b|0x\w+|/\S+")      # times, addresses, temporary paths
 _CLIENT = re.compile(r"\s*\[(?:hermes note|Tool loop \w+): .*\Z", re.S)     # Hermes counts the repetitions itself
 _FAILED = re.compile(r"\b[1-9]\d* (?:failed|failures?|errors?)\b|\bTraceback\b|\berror(?:\[\w+\])?:"
                      r"|\bexit\w*[ _](?:with )?code\W{0,3}[1-9]", re.I)
+_EDITS = re.compile(r"patch|edit|write|replace", re.I)      # the tools that change a file, by name
 ALIKE = 0.8     # recorded sessions: loops 0.8 to 1, other calls in a row at most 0.64
 LOOP = ("\n\n[Automatic note, not from the user: this is practically the same action with the same result, {} times in a row. "
         "Repeating it adds nothing. Do something different now: read the code you have not read yet, test another "
@@ -223,6 +262,9 @@ LOOP = ("\n\n[Automatic note, not from the user: this is practically the same ac
 ROUND = ("\n\n[Automatic note, not from the user: the last calls only repeat earlier ones with the same results, {} times now. "
          "You already have everything they say. Use it: state what you know, choose one hypothesis and act on it. If you "
          "cannot go on, say what you found and what is missing.]")
+SAME = ("\n\n[Automatic note, not from the user: this very change has now been requested {} times. It was already made the first "
+        "time: made again it does nothing or leaves a copy in the file. Read the file as it is now, remove any copy, and look "
+        "for the cause somewhere else before the next change.]")
 UNMOVED = ("\n\n[Automatic note, not from the user: this check has now failed {} times with exactly the same result, so the "
            "changes made in between did not touch the cause. Undo them and look elsewhere: follow the failing case line by "
            "line through the code it runs, with its real values, before the next change.]")
@@ -260,6 +302,7 @@ class Engine:
         self.memory, self.recalled = memory, 0
         self.archive, self.timers, self.agent_at = archive, {}, -self.AGENT
         self.drafts, self.converse, self.stream = drafts, converse, stream
+        self.plain = {}         # tool result -> its tokens as an agent writes them back
         self.build, self.tok, self.context, self.name = build, tok, context, name
         self.prefixes = prefixes
         self.prefix_status = None
@@ -467,7 +510,7 @@ class Engine:
         return best
 
     def _request(self, body):
-        messages, stuck = mark_loops(normalize(body.get("messages") or []))
+        messages, now = mark_loops(normalize(body.get("messages") or []))
         if not messages:
             raise RequestError("Servono dei messaggi")
         tools = body.get("tools") or None
@@ -478,8 +521,10 @@ class Engine:
             kwargs.setdefault("reasoning_effort", body["reasoning_effort"])
         if body.get("model") == self.name + "-nothink":
             kwargs["enable_thinking"] = False
-        if stuck:       # the note alone did not stop Qwen4, one step with reasoning did
+        if now == "think":      # the note alone did not stop Qwen4, one step with reasoning did
             kwargs.pop("enable_thinking", None)
+        elif now == "act":      # nor did a note this: it wrote the same 1,446 tokens again
+            kwargs["enable_thinking"] = False
         return messages, tools, kwargs
 
     def render(self, body):
@@ -577,6 +622,25 @@ class Engine:
                                "Please reduce the length of the messages.",
                                code="context_length_exceeded")
 
+    def _copies(self, body):
+        """Tokens of the files the agent was shown (plain_files), the last one
+        last. Kept from one request to the next, up to 128 results."""
+        if not (self.drafts and body.get("tools")):
+            return ()
+        kept, out = {}, []
+        for m in normalize(body.get("messages") or []):
+            if m["role"] == "tool":
+                text = m["content"]
+                if text not in kept:
+                    plain = self.plain.get(text)
+                    if plain is None:
+                        plain = plain_files(text)
+                        plain = self.tok.encode(plain, add_special_tokens=False) if plain else []
+                    kept[text] = plain
+                    out += plain
+        self.plain = dict(list(kept.items())[-128:])
+        return out
+
     def generate(self, ids, max_tokens, body, mark=None, cut=None, ping=None):
         """Yield token ids; stops on end-of-turn tokens (not yielded) or length.
         With `ping`, also yields None after that many silent seconds. Closing
@@ -584,7 +648,7 @@ class Engine:
         read is finished first, so the same request sent again reuses it."""
         self.check(ids)
         max_tokens = min(max_tokens, self.context - len(ids))
-        past = self._finished(body, ids)
+        past, copies = self._finished(body, ids), self._copies(body)
         out, cancel = queue.Queue(), threading.Event()
 
         def work():
@@ -604,6 +668,7 @@ class Engine:
                 if self.prefix_status not in (None, "chat"):
                     self.cached -= self.unread  # computed now, only saved for the next time
                 if sampler is None:
+                    conv.sources = copies
                     answer = conv.generate(max_tokens, self.stop, drafts=self.drafts)
                     count = 0
                     try:

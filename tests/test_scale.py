@@ -559,14 +559,14 @@ def test_the_draft_goes_on_with_what_the_text_already_says():
     def propose(tokens, sure, room=20):
         said.update(tokens=tokens, sure=sure)
         return spec._model(3, room)
-    got = propose([4, 5, 6], [1.0, 1.0, 1.0])
-    assert got[:3] == [4, 5, 6] and got == list(range(4, 4+len(got))) and len(got) > 3
-    assert spec.own == 3
-    assert len(propose([4, 5, 6], [1.0]*3, room=4)) == 4
-    # Three tokens in common say little; a doubtful token is not a base.
-    assert propose([5, 6], [1.0, 1.0]) == [5, 6]
-    assert propose([4, 5, 6], [1.0, 1.0, 0.01])[:2] == [4, 5] and spec.own == 2
+    got = propose([4, 5, 6, 7, 8], [1.0]*5)
+    assert got == list(range(4, 4+len(got))) and len(got) > 5
+    assert spec.own == 5
+    assert len(propose([4, 5, 6, 7, 8], [1.0]*5, room=6)) == 6
+    # Five tokens in common say little; a doubtful token is not a base.
+    assert propose([4, 5, 6, 7], [1.0]*4) == [4, 5, 6, 7]
+    assert propose([4, 5, 6, 7, 8], [1.0]*4 + [0.01]) == [4, 5, 6, 7] and spec.own == 4
     # Copies that keep failing are proposed no more.
     for _ in range(40):
         spec._learn(2, 0, 4)
-    assert propose([4, 5, 6], [1.0, 1.0, 1.0]) == [4, 5, 6]
+    assert propose([4, 5, 6, 7, 8], [1.0]*5) == [4, 5, 6, 7, 8]
