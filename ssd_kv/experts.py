@@ -9,6 +9,8 @@ import mlx.core as mx
 import numpy as np
 import psutil
 
+from .budget import pressure_level
+from .flow import Banks, Flow, ROWS
 from .qmv import qmm, qmv
 
 MiB = 1 << 20
@@ -26,7 +28,7 @@ def footprint():
 
 
 class ExpertCache:
-    def __init__(self, weights, memory_gib, *, predictive=True, global_lru=False):
+    def __init__(self, weights, memory_gib, *, predictive=True, global_lru=False, banks=False):
         if not 8 <= memory_gib <= 64:
             raise ValueError("Il budget Qwen4 deve essere fra 8 e 64 GiB")
         self.target = int(memory_gib*GiB)
@@ -53,6 +55,12 @@ class ExpertCache:
         # Only the ordering is shared across layers. The tensors stay in rows.
         self.order = OrderedDict() if global_lru else None
         self.limit = 0
+        # With banks the experts of a layer share buffers, and flow serves a
+        # GPU that does not stop at each layer. None: every expert on its own.
+        self.banks = Banks(self.layout, self.target) if banks and not global_lru else None
+        self.coming = [{} for _ in self.layout]     # read ahead, not in rows yet
+        self.wired = None       # MLX's limit before hold()
+        self.flow = None
         self.held = self.peak = 0
         self.stats = Counter()
         self.pending = {}
@@ -66,16 +74,23 @@ class ExpertCache:
         self.resume_at = 0
         self.trials = self.successes = 0
         self.resize(prefill=True)
+        if self.banks:
+            self.flow = Flow(self)
 
     def resize(self, prefill=False, waiting=0, message=0):
         """`waiting`: most bytes of expert outputs a prompt would keep until the
         last expert of a layer. Gives back how many of them the budget allows.
         `message`: tokens about to be read together, whose experts are lent
         memory of their own (see lend())."""
+        for i in range(self.layers):
+            self._land(i)
+        if self.wired is not None and pressure_level() > 1:
+            self.hold(False)
         # The prefill reserve includes activations, packed KV shadow and the
         # peak scratch space of a single layer. The dense matrices not read
         # yet will take their room too (results/picco-26dec).
-        others = footprint()-self.held+self.weights.to_come()
+        mine = self.banks.bytes if self.banks else self.held
+        others = footprint()-mine+self.weights.to_come()
         reserve = others+480*MiB+min(8*message, 256)*2*MiB
         if prefill:
             waiting = max(min(waiting, 256*MiB), min(waiting, self.target-others-416*MiB))
@@ -85,7 +100,10 @@ class ExpertCache:
         space = max(0, self.target-reserve)
         free = psutil.virtual_memory().available
         # Reclaimable file data may fluctuate. Keep headroom for the OS.
-        space = min(space, max(0, self.held + free - 1536*MiB))
+        space = min(space, max(0, mine + free - 1536*MiB))
+        if self.banks:
+            self._fit(space, prefill)
+            return waiting
         for i,size in enumerate(self.sizes):
             cap = min(256, space//self.layers//size)
             self.capacity[i] = cap
@@ -99,6 +117,31 @@ class ExpertCache:
         if self.order is not None:
             self._make_room(0)
         return waiting
+
+    def _fit(self, space, prefill):
+        """Blocks within `space` bytes. A prompt adds its own (see insert());
+        otherwise every pass may add one per layer, before the GPU starts."""
+        banks = self.banks
+        while banks.bytes > space:
+            i = max(range(self.layers), key=lambda i: len(banks.blocks[i])*banks.block(i))
+            worth = Counter({n: 0 for n in banks.blocks[i]})
+            for e, p in banks.place[i].items():
+                worth[p//banks.per] += 1+self.frequencies[i][e]
+            for e in banks.drop(i, min(worth, key=worth.get)):
+                del self.rows[i][e]
+                self.held -= self.sizes[i]
+                self.stats['evictions'] += 1
+        self.space = space
+        if prefill:
+            self.capacity = [min(256, space//self.layers//size) for size in self.sizes]
+        else:
+            # Some slack, or a block would come and go with every fluctuation.
+            for i in sorted(range(self.layers), key=banks.room):
+                while banks.room(i) < 8*ROWS or len(banks.empty[i]) < banks.per:
+                    if banks.bytes+banks.block(i) > space-128*MiB or not banks.grow(i):
+                        break
+            self.capacity = [banks.room(i) for i in range(self.layers)]
+        self.limit = sum(c*s for c, s in zip(self.capacity, self.sizes))
 
     def _make_room(self, size):
         while self.held + size > self.limit:
@@ -130,13 +173,15 @@ class ExpertCache:
         self.frequencies[layer].update({int(i): min(4,int(counts[i])) for i in selected if counts[i]})
         return set(self.frequencies[layer])
 
-    def insert(self, layer, expert, parts):
+    def insert(self, layer, expert, parts, busy=()):
         bank = self.rows[layer]
         if not self._fits(layer):
             return
         if expert in bank:
             self._touch(layer, expert)
             return bank[expert]
+        if self.banks:
+            return self._settle(layer, expert, parts, busy)
         if self.order is not None:
             self._make_room(self.sizes[layer])
         elif len(bank) >= self.capacity[layer]:
@@ -153,6 +198,51 @@ class ExpertCache:
         self.held += self.sizes[layer]
         self.peak = max(self.peak, self.held)
         return bank[expert]
+
+    def hold(self, on):
+        """While an answer is written the GPU keeps its memory wired: macOS
+        would set aside what looks unused between two passes, and getting it back
+        costs one eighth of the speed. Never under memory pressure."""
+        if on and self.wired is None and mx.metal.is_available() and pressure_level() < 2:
+            most = mx.device_info()["max_recommended_working_set_size"]
+            self.wired = mx.set_wired_limit(int(min(most, self.target-512*MiB)))
+        elif not on and self.wired is not None:
+            mx.set_wired_limit(self.wired)
+            self.wired = None
+
+    def failed(self):
+        """A pass without stops went wrong. After three, no more of them."""
+        self.stats['lost'] += 1
+        if self.stats['lost'] >= 3:
+            self.flow = None
+
+    def _settle(self, layer, expert, parts, busy):
+        """insert() into a bank. The GPU is done with this layer, but for the
+        experts in `busy`: their places stay as they are."""
+        bank, banks = self.rows[layer], self.banks
+        if not banks.empty[layer] and (len(bank) >= self.capacity[layer]
+                or banks.bytes+banks.block(layer) > self.space or not banks.grow(layer)):
+            old = [e for e in bank if e not in busy][:8]
+            if not old:
+                return tuple(p if isinstance(p, mx.array) else mx.array(np.frombuffer(p, np.uint8)) for p in parts)
+            self._evict(layer, min(old, key=self.frequencies[layer].__getitem__))
+        views = banks.take(layer, expert)
+        for view, part in zip(views, parts):
+            np.asarray(view)[:] = (np.asarray(part) if isinstance(part, mx.array)
+                                   else np.frombuffer(part, np.uint8))
+        bank[expert] = views
+        self.held += self.sizes[layer]
+        self.peak = max(self.peak, self.held)
+        return views
+
+    def _evict(self, layer, expert):
+        """Its place, if it had one, is empty again."""
+        parts = self.rows[layer].pop(expert)
+        if self.banks:
+            self.banks.leave(layer, expert)
+        self.held -= self.sizes[layer]
+        self.stats['evictions'] += 1
+        return parts
 
     def _read_part(self, spec, expert):
         # Workers never touch MLX or mutate model state.
@@ -231,6 +321,7 @@ class ExpertCache:
             self.spare[group] = self.spare.get(group, []) + self.lent.get(group, [])
             self.lent[group] = []
         bank, ready = self.rows[i], {}
+        self._land(i, {e for ids in rows for e in ids})
         wanted = []
         for ids in rows:
             if len(ids)!=8 or min(ids)<0 or max(ids)>=256 or len(set(ids))!=8:
@@ -251,8 +342,44 @@ class ExpertCache:
                     wanted.append(e)
         return ready, self._fetch(i, wanted, ready, group)
 
-    def _slot(self, i, busy, flying, group=0):
-        """Three buffers for one expert of layer i, and whether it may stay.
+    def expect(self, i, guesses):
+        """Read ahead what layer i will probably choose, into places of the
+        experts used least. A wrong guess costs a read, never a wrong answer:
+        the GPU learns the places only from the choice itself."""
+        bank, coming = self.rows[i], self.coming[i]
+        for e in dict.fromkeys(guesses):
+            if e in bank or e in coming:
+                continue
+            if len(coming) >= self.capacity[i]-8*ROWS:
+                break       # the choice itself must find room, whatever it is
+            parts, keep = self._slot(i, e, guesses, len(coming))
+            if not keep:
+                break
+            self.stats['predicted'] += 1
+            coming[e] = parts, self._submit(i, e, parts)
+
+    def _land(self, i, wanted=None):
+        """What was read ahead for layer i joins the others: `wanted`, waiting
+        for it, and what is there already. Without `wanted`, all of it."""
+        coming = self.coming[i]
+        for e, (parts, reads) in list(coming.items()):
+            if wanted is None or e in wanted or all(job.done() for job in reads):
+                for job in reads:
+                    job.result()
+                del coming[e]
+                self._account(i)
+                if wanted is not None and e in wanted:
+                    self.stats['useful'] += 1
+                self.rows[i][e] = parts
+                self.held += self.sizes[i]
+                self.peak = max(self.peak, self.held)
+
+    def _submit(self, i, expert, parts):
+        return [self.pool.submit(self._read_into, spec, expert, memoryview(np.asarray(part)))
+                for spec, part in zip(self.layout[i], parts)]
+
+    def _slot(self, i, expert, busy, flying, group=0):
+        """Three buffers for an expert of layer i, and whether it may stay.
         When the layer is full they are those of the expert that leaves: the
         file is read straight into them, with no copy and no new memory. Safe
         because an expert outside `busy` was last used by an earlier step,
@@ -266,14 +393,13 @@ class ExpertCache:
                 self._make_room(self.sizes[i]*(flying+1))
         elif keep and len(bank)+flying >= self.capacity[i]:
             # Prefer frequent experts among the least recently used.
-            old = [e for e in list(bank)[:8] if e not in busy]
+            old = [e for e in (bank if self.banks else list(bank)[:8]) if e not in busy][:8]
             if old:
-                victim = min(old, key=self.frequencies[i].__getitem__)
-                parts = bank.pop(victim)
-                self.held -= self.sizes[i]
-                self.stats['evictions'] += 1
+                parts = self._evict(i, min(old, key=self.frequencies[i].__getitem__))
             else:
                 keep = False
+        if keep and self.banks:
+            return self.banks.take(i, expert), keep
         if parts is None:
             sizes = [spec[-1] for spec in self.layout[i]]
             if not keep and self.lent is not None:
@@ -295,13 +421,11 @@ class ExpertCache:
 
     def _fetch(self, i, wanted, busy, group=0):
         """Start reading the missing experts. Yields each one once it is there."""
-        jobs, flying = [], 0
+        jobs, flying = [], len(self.coming[i])
         for e in wanted:
-            parts, keep = self._slot(i, busy, flying, group)
+            parts, keep = self._slot(i, e, busy, flying, group)
             flying += keep
-            jobs.append((e, parts, keep, [
-                self.pool.submit(self._read_into, spec, e, memoryview(np.asarray(part)))
-                for spec, part in zip(self.layout[i], parts)]))
+            jobs.append((e, parts, keep, self._submit(i, e, parts)))
         def arrive():
             for e, parts, keep, reads in jobs:
                 for job in reads:
@@ -413,7 +537,7 @@ class ExpertCache:
                 self.successes += 1
                 self.stats['useful'] += 1
                 self.stats['ready'] += int(complete)
-                ready[e] = self._admit(i,e,parts)
+                ready[e] = self._admit(i,e,parts,ids)
             else:
                 self.stats['wasted_bytes'] += self.sizes[i]
         self.pending.clear()
@@ -426,9 +550,9 @@ class ExpertCache:
         ready.update(missing)
         return tuple(zip(*(ready[e] for e in ids)))
 
-    def _admit(self, i, e, parts):
+    def _admit(self, i, e, parts, busy):
         if self._fits(i):
-            return self.insert(i,e,parts)
+            return self.insert(i,e,parts,busy)
         return tuple(mx.array(np.frombuffer(p,np.uint8)) for p in parts)
 
     def _account(self,i):
@@ -453,9 +577,11 @@ class ExpertCache:
                     global_lru=self.order is not None, capacity_bytes=self.limit)
 
     def close(self):
+        self.hold(False)
         if self.pool:
             self.pool.shutdown(wait=True, cancel_futures=True)
         self.pending.clear()
+        self.coming = [{} for _ in self.layout]
         self.rows.clear()
         if self.order is not None:
             self.order.clear()

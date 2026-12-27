@@ -11,6 +11,7 @@ from .budget import prefill_tile
 from .cache import PagedKV
 from .gguf_weights import Weights
 from .experts import ExpertCache
+from .flow import AHEAD, Lost, ROWS
 from .pipeline import DecodePipeline
 from .qsa import SparseLayer, each, norm, write_held
 
@@ -32,10 +33,10 @@ def ngrams(tokens, meta):
 # mx.compile fuses only the element-wise chains; every op keeps its dtype, and
 # matmuls run as before. Outputs are bit-identical to the uncompiled code
 # (results/experts-19dec/compile_check.py, compile_mix.py, e2e check).
-def _mix(x, scale, down, up, last):
+def _mix(x, scale, down, up, last, times=mx.matmul):
     normalized = norm(x, scale).reshape(-1, 8192)
-    proj = normalized @ down.T
-    gate = mx.sigmoid(nn.silu(proj[:, :256] * .25) @ up.T)
+    proj = times(normalized, down.T)
+    gate = mx.sigmoid(times(nn.silu(proj[:, :256] * .25), up.T))
     merged = (gate * normalized).reshape(-1, 4, 2048).mean(1)
     if last:
         return merged
@@ -43,6 +44,7 @@ def _mix(x, scale, down, up, last):
 
 
 _mix_compiled = {last: mx.compile(partial(_mix, last=last)) for last in (False, True)}
+_mix_rows = {last: mx.compile(partial(_mix, last=last, times=each)) for last in (False, True)}
 
 
 # x + y[:, None, :] * scale for the four streams, in one pass over them.
@@ -54,11 +56,8 @@ def mix_rows(x, w, branch):
     if len(x) == 1:
         return mix(x, w, branch)
     last = branch == 'output_hc'
-    normalized = norm(x, w(branch+"_norm").reshape(4, 2048)).reshape(-1, 8192)
-    proj = each(normalized, w(branch+("_down" if last else "_down_inject")).T)
-    gate = mx.sigmoid(each(nn.silu(proj[:, :256] * .25), w(branch+"_up").T))
-    merged = (gate * normalized).reshape(-1, 4, 2048).mean(1)
-    return merged if last else (merged, 2 * mx.sigmoid(proj[:, 256:] * .25)[..., None])
+    return _mix_rows[last](x, w(branch+"_norm").reshape(4, 2048),
+                           w(branch+("_down" if last else "_down_inject")), w(branch+"_up"))
 
 
 def mix(x, w, branch):
@@ -98,18 +97,46 @@ def delta(x, w, prev, *, project=None):
 def delta_state(x, z, w, prev, times=None):
     """`times` multiplies x by a matrix: `each` for consecutive decode steps in
     one call, with their bits. The recurrence runs token by token either way."""
+    y, tail, state = _delta_compiled[times is None](
+        x, z, *prev, *map(w, ('ssm_conv1d', 'ssm_beta_alpha', 'ssm_a', 'ssm_dt.bias', 'ssm_norm'))) \
+        if prev[1] is not None and len(x) <= 32 else \
+        _delta(x, z, *prev, *map(w, ('ssm_conv1d', 'ssm_beta_alpha', 'ssm_a', 'ssm_dt.bias', 'ssm_norm')),
+               times=times or mx.matmul)
+    return y, (tail, state)
+
+
+def _delta(x, z, before, state, kernel, beta_alpha, decay, bias, scale, times):
     qkv, gate = mx.split(z, [8192], axis=-1)
-    qkv, tail = conv(qkv, w('ssm_conv1d'), prev[0])
+    history = mx.zeros((3, 8192), dtype=qkv.dtype) if before is None else before
+    joined = mx.concatenate([history, qkv])
+    qkv, tail = _conv(joined, kernel, len(x), 1), mx.contiguous(joined[-3:])
     q, k, v = mx.split(qkv, [2048, 4096], axis=-1)
     q, k = normalize_qk(q.reshape(1, -1, 16, 128), k.reshape(1, -1, 16, 128),
                         inv_scale=128**-.5, eps=1e-6)
     # GGUF tiles the 16 key heads twice instead of interleaving value heads.
     q, k = (mx.tile(y, (1, 1, 2, 1)) for y in (q, k))
-    b, a = mx.split((times or mx.matmul)(x, w("ssm_beta_alpha").T)[None], 2, axis=-1)
-    y, state = gated_delta_update(q, k, v.reshape(1, -1, 32, 128), a, b,
-                                  mx.log(-w('ssm_a')), w('ssm_dt.bias'), prev[1])
-    y = norm(y, w('ssm_norm')).reshape(-1, 4096)
-    return y * mx.sigmoid(gate), (tail, state)
+    b, a = mx.split(times(x, beta_alpha.T)[None], 2, axis=-1)
+    y, state = gated_delta_update(q, k, v.reshape(1, -1, 32, 128), a, b, mx.log(-decay), bias, state)
+    y = norm(y, scale).reshape(-1, 4096)
+    return y * mx.sigmoid(gate), tail, state
+
+
+_delta_compiled = {alone: mx.compile(partial(_delta, times=mx.matmul if alone else each)) for alone in (False, True)}
+
+
+def _choose(x, router, down, gate, up, one):
+    """route() and shared_rows() of the rows of x."""
+    logits = each(x.astype(mx.float32), router.T)
+    ids = mx.argpartition(-logits, 7, axis=1)[:, :8]
+    prob = mx.softmax(mx.take_along_axis(logits, ids, axis=1), axis=1)
+    shared = nn.silu(each(x, gate.T)) * each(x, up.T)
+    weight = mx.concatenate([x[n:n+1] @ one.astype(x.dtype) for n in range(len(x))])
+    return ids, prob, each(shared, down.T), mx.sigmoid(weight)
+
+
+_choose_compiled = mx.compile(_choose)
+_end = mx.compile(lambda whole, inject, routed, shared, weight:
+                  whole + inject*(routed + shared*weight[:, None]).astype(shared.dtype)[:, None, :])
 
 
 def route(x, w, wait=True):
@@ -203,7 +230,7 @@ class Qwen4:
         self.bank = None
         # Weights and the expert cache, shared with sibling conversations, and
         # how often the last prompt used each expert of a layer.
-        self.shared = dict(users=1, owner=None, routes={})
+        self.shared = dict(users=1, owner=None, routes={}, loaded=False)
         self.prediction = None
         self.draft = None       # qwen4_dflash.Draft, fed with the inputs of its layers
         self.taps = {}
@@ -215,7 +242,7 @@ class Qwen4:
             if memory_gib:
                 self.weights.pack_dense = True
                 self.bank = ExpertCache(self.weights, memory_gib, predictive=predictive,
-                                        global_lru=global_experts)
+                                        global_lru=global_experts, banks=True)
         except BaseException:
             self.close()
             raise
@@ -361,14 +388,14 @@ class Qwen4:
         self.expert_counts.append(8)
         return x + inject*finish_ffn(h,w,routed)[:,None,:]
 
-    def verify_layer(self, i, whole, tables, trial, near=(), group=0):
-        """decode_layer for consecutive tokens, with one wait for the router
-        instead of one per token. Same operations and shapes for each row.
-        Stops when the missing experts are being read: gives back the call that
-        finishes, and the experts in use."""
+    def _front(self, i, whole, tables, trial, before=lambda: None):
+        """Layer i for consecutive tokens, up to the choice of the experts, with
+        the bits of one token at a time. `before` comes ahead of anything that
+        waits for the GPU or the SSD."""
         w = partial(self.layer_weight, i)
         apart = lambda x: [x[r:r+1] for r in range(len(x))]
         if i == 1:
+            before()
             whole = self.ple(whole, tables, w, each, trial if trial["rows"] else None)
         def project(key, values):
             return self.weights.matvecs(f'blk.{i}.{key}', values)
@@ -377,6 +404,7 @@ class Qwen4:
         if self.draft and i in self.draft.layers_read:
             trial["taps"][i] = h
         if i in self.sparse:
+            before()
             # Page by page: the rows of a page share what they read of the KV.
             layer, outs, after = self.sparse[i], [], []
             while len(outs) < len(hs):
@@ -393,13 +421,55 @@ class Qwen4:
                 trial["states"][i] = h, z, self.states[i]   # for commit() after a rejection
             y, self.states[i] = delta_state(h, z, w, self.states[i], each)
             outs = [self.weights.matrows(f'blk.{i}.ssm_out', y)]
-        whole = whole + mx.concatenate(outs)[:, None, :]*inject
+        whole = _join(whole, mx.concatenate(outs), inject)
         h, inject = mix_rows(whole, w, 'hc_ffn')
-        ids, prob = route(h, w, wait=False)
+        ids, prob, *common = _choose_compiled(h, *map(w, (
+            'ffn_gate_inp', 'ffn_down_shexp', 'ffn_gate_shexp', 'ffn_up_shexp', 'ffn_gate_inp_shexp')))
+        return whole, inject, h, ids, prob, common
+
+    def verify_layer(self, i, whole, tables, trial, near=(), group=0):
+        """decode_layer for consecutive tokens, with one wait for the router
+        instead of one per token. Same operations and shapes for each row.
+        Stops when the missing experts are being read: gives back the call that
+        finishes, and the experts in use."""
+        whole, inject, h, ids, prob, common = self._front(i, whole, tables, trial)
         mx.eval(ids, prob, whole)
-        common = shared_rows(h, w)
         arrive, used = self.bank.begin_rows(i, h, ids, prob, common, near, group)
-        return lambda: whole + inject*add_shared(h, arrive(), *common)[:, None, :], used
+        return lambda: _end(whole, inject, arrive(), *common), used
+
+    def _flows(self, tokens):
+        """Whether the GPU may take these tokens without stops (flow.py). Not the
+        first token of a page: it sends a page to the file, which a pass made
+        again would send twice. Not a conversation just restored: loading its
+        matrices waits for the GPU."""
+        bank = self.bank
+        return (len(tokens) <= ROWS and bank.flow is not None and self.cache.positions[0] % self.cache.page
+                and min(bank.capacity) >= 8*len(tokens) and self.shared["loaded"])
+
+    def _flowing(self, rows, tables, trial):
+        """verify_layer over all the layers, without a stop at each."""
+        flow = self.bank.flow
+        flow.begin(len(rows))
+        try:
+            for i in range(40):
+                whole, inject, h, ids, prob, common = self._front(i, rows, tables, trial, flow.serve)
+                flow.poll()
+                scores = None
+                if i < 39:      # the next router on what is known by now
+                    w = partial(self.layer_weight, i+1)
+                    seen, _ = mix_rows(whole, w, 'hc_ffn')
+                    scores = each(seen.astype(mx.float32), w('ffn_gate_inp').T)
+                rows = _end(whole, inject, flow.ask(i, h, ids, prob, scores), *common)
+                flow.poll()
+                # Once per layer: MLX stops at ten pieces of work not done yet.
+                mx.async_eval(rows)
+                flow.poll()
+                flow.serve(AHEAD)
+            flow.serve()
+        except BaseException:
+            flow.release()
+            raise
+        return rows
 
     def verify_room(self):
         """How many tokens one verify may take: a rejected token must not have
@@ -437,38 +507,61 @@ class Qwen4:
         the KV pages that leave the RAM meanwhile, only without rejections."""
         self._claim()
         self.cache.check_step(len(tokens), span=pages is not None)
-        n = len(self.tokens)
         try:
             if pages:
                 self.cache.store.expect(*pages)
-            cuts = [0] if len(tokens) < SPLIT_MIN else [0, (len(tokens)+1)//2]
-            tables = self.ngram_rows(self.tokens[-2:]+list(tokens), len(tokens), cuts)
-            rows = mx.tile(self.weights.embedding('token_embd', np.asarray(tokens))[:, None], (1, 4, 1))
-            trials = [dict(start=n, tokens=list(tokens), ple=None, states={}, index={}, taps={},
-                           rows=pages is None)  # without rejections only the last state counts
-                      for _ in cuts]
             self.bank.resize(message=len(tokens) if pages else 0)
-            if len(cuts) == 1:
-                for i in range(40):
-                    rows = self.verify_layer(i, rows, tables, trials[0])[0]()
-            else:
-                rows = self._staggered([rows[a:b] for a, b in zip(cuts, [*cuts[1:], len(tokens)])], tables, trials)
-            trial = self._joined(trials)
-            self.taps.update(trial["taps"])
-            if pages:
-                self.cache.store.settled()
-                mx.eval(rows)   # the buffers of the last experts are free now
-            last = mix_rows(rows[-wanted:], self.weights.dense, 'output_hc')
-            out = [y[0].astype(mx.float32) for y in self.weights.matvecs(
-                'output', [last[r:r+1] for r in range(len(last))])]
-            mx.eval(out)
-            if not all(mx.all(mx.isfinite(y)).item() for y in out):
-                raise FloatingPointError("Logits non finiti")
-            self.trial = trial
+            if pages or not self._flows(tokens):
+                out, self.trial = self._through(tokens, wanted, pages)
+                return out
+            before = (self.states.copy(), self.ple_state, list(self.cache.positions),
+                      {i: (s.bank, s.tail) for i, s in self.sparse.items()})
+            try:
+                out, self.trial = self._through(tokens, wanted, pages, self._flowing)
+            except Lost:
+                # The disk was too slow, or the GPU was not let through: as if
+                # it had never started, one layer at a time.
+                self.states, self.ple_state, self.cache.positions[:], sparse = before
+                for i, kept in sparse.items():
+                    self.sparse[i].bank, self.sparse[i].tail = kept
+                self.bank.failed()
+                out, self.trial = self._through(tokens, wanted, pages)
             return out
         except BaseException:
             self.close()
             raise
+
+    def _through(self, tokens, wanted, pages, flowing=None):
+        """The logits of _rows, and what commit() needs."""
+        n = len(self.tokens)
+        cuts = [0] if len(tokens) < SPLIT_MIN else [0, (len(tokens)+1)//2]
+        tables = self.ngram_rows(self.tokens[-2:]+list(tokens), len(tokens), cuts)
+        rows = mx.tile(self.weights.embedding('token_embd', np.asarray(tokens))[:, None], (1, 4, 1))
+        trials = [dict(start=n, tokens=list(tokens), ple=None, states={}, index={}, taps={},
+                       rows=pages is None)  # without rejections only the last state counts
+                  for _ in cuts]
+        if flowing:
+            rows = flowing(rows, tables, trials[0])
+        elif len(cuts) == 1:
+            for i in range(40):
+                rows = self.verify_layer(i, rows, tables, trials[0])[0]()
+        else:
+            rows = self._staggered([rows[a:b] for a, b in zip(cuts, [*cuts[1:], len(tokens)])], tables, trials)
+        trial = self._joined(trials)
+        if pages:
+            self.cache.store.settled()
+            mx.eval(rows)   # the buffers of the last experts are free now
+        last = mix_rows(rows[-wanted:], self.weights.dense, 'output_hc')
+        out = [y[0].astype(mx.float32) for y in self.weights.matvecs(
+            'output', [last[r:r+1] for r in range(len(last))])]
+        mx.eval(out)
+        if flowing:
+            self.bank.flow.check()
+        self.shared["loaded"] = True     # every matrix has been used
+        self.taps.update(trial["taps"])
+        if not all(mx.all(mx.isfinite(y)).item() for y in out):
+            raise FloatingPointError("Logits non finiti")
+        return out, trial
 
     def _staggered(self, groups, tables, trials):
         """verify_layer over all layers for two groups of consecutive tokens,
@@ -686,6 +779,7 @@ class Qwen4:
                 raise FloatingPointError("Logits non finiti")
             if self.bank and not decode:
                 self.weights.finish_dense()
+            self.shared["loaded"] = True
             if self.draft:
                 taps = [self.taps[i] for i in self.draft.targets]
                 self.draft.note(len(self.tokens)-len(taps[0]), taps)

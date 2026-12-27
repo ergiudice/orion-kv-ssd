@@ -395,6 +395,7 @@ def test_two_groups_of_tokens_leave_what_one_would(monkeypatch, kept):
         m = qwen4.Qwen4.__new__(qwen4.Qwen4)
         order, seen = [], {}
         m.closed, m.tokens, m.expert_counts, m.taps = False, [1, 2, 3], [], {}
+        m.shared = {}
         m.states, m.ple_state = {5: mx.array(0.)}, mx.zeros((9,))
         m.sparse = {7: SimpleNamespace(bank=None, tail=None)}
         m.draft = SimpleNamespace(targets=[4], note=lambda at, taps: seen.update(taps=taps[0].tolist()))

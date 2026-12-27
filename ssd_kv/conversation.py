@@ -127,10 +127,14 @@ class Conversation:
             return
         from .speculative import ExactLookup, LookupSpeculator
         spec = (ExactLookup if self.qwen else LookupSpeculator)(self.session, self.tokens)
-        before = len(self.tokens)
+        before, bank = len(self.tokens), getattr(self.session, 'bank', None)
         try:
+            if bank is not None:
+                bank.hold(True)
             yield from spec.iter_tokens(self.logits, limit, stops)
         finally:
+            if bank is not None:
+                bank.hold(False)
             if spec.fed:
                 self.tokens = self.tokens[:before] + spec.fed
                 self.logits = None
