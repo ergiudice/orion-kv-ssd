@@ -22,6 +22,13 @@ def test_a_claim_holds_until_its_owner_leaves(capsys):
     assert turni.take("Stu", "revisione", ["./ssd_kv/qwen4.py", "misure"])
 
 
+def test_one_measurement_at_a_time_even_for_the_same_agent():
+    assert turni.take("Stu", "prima prova", ["misure"])
+    assert not turni.take("Stu", "seconda prova", ["misure"])
+    assert turni.take("Stu", "file", ["README.md"]) and turni.take("Stu", "ancora", ["README.md"])
+    assert turni.leave("Stu", ["misure"]) and turni.take("Stu", "seconda prova", ["misure"])
+
+
 def test_folders_cover_their_files():
     assert turni.take("Pri", "documenti", ["docs"])
     assert not turni.take("Stu", "guida", ["docs/guida.md"])

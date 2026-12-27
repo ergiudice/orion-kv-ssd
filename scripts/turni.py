@@ -9,6 +9,7 @@
 
 Una risorsa è un file, una cartella o `misure`, cioè GPU, SSD e RAM per le prove
 di velocità. `prendi` esce con 1 se qualcosa è di un altro e non prende nulla.
+`misure` vale per una prova alla volta, anche fra due prove dello stesso agente.
 Chi prende o lascia un turno vede anche le note per sé, una volta sola.
 """
 import fcntl
@@ -79,7 +80,7 @@ def inbox(who):
 def take(who, what, names):
     names = sorted({resource(n) for n in names})
     with board() as claims:
-        busy = [(n, r, c) for n in names for r, c in claims.items() if c[0] != who and overlap(n, r)]
+        busy = [(n, r, c) for n in names for r, c in claims.items() if overlap(n, r) and (c[0] != who or r == "misure")]
         if not busy:
             claims.update({n: [who, what, time.time()] for n in names})
             log(who, f"prende {', '.join(names)} per {what}")
