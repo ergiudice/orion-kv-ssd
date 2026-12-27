@@ -366,6 +366,7 @@ class ExactLookup:
         # Tokens copied right and copies cut short, for short and long matches.
         # The third is for those that go on where the draft model stops.
         self.right, self.wrong = [2.0, 8.0, 4.0], [2.0, 2.0, 1.0]
+        self.previous = None
         self.own = 0                   # how many of the last proposal were the model's
         self.pace = Pace()
         self.draft = getattr(session, "draft", None)
@@ -404,6 +405,25 @@ class ExactLookup:
                 best, value = w, speed
         return best
 
+    def _agreement(self, token, drafts, sure):
+        """Use only the last raw block, including its unverified tail.
+        Agreement changes how much to verify, never what gets committed.
+        Calibrated on six traces (results/accetta-26dec/accordo.py).
+        """
+        previous = self.previous
+        self.previous = len(self.fed), drafts
+        if previous is None:
+            return sure
+        start, last = previous
+        delta = len(self.fed) - start
+        # The old prediction started one token after its anchor.
+        if (0 < delta < len(last) and last[delta - 1] == token
+                and last[:delta - 1] == self.fed[start + 1:]):
+            tail = last[delta:]
+            return [p ** (2/3 if d == tail[i] else 2) if i < len(tail) else p
+                    for i, (d, p) in enumerate(zip(drafts, sure))]
+        return [p ** 1.15 for p in sure]
+
     def _model(self, token, room):
         """The draft model's proposal, cut where one more token stops paying.
         The selector is somewhat too sure of itself, hence the exponent
@@ -428,6 +448,7 @@ class ExactLookup:
         # Where its last tokens are in the text already, what followed them
         # there goes on from the draft: at the cost of a few rows more, a call
         # of a tool or an edit gets further (results/proposte-26dec/).
+        sure = self._agreement(token, drafts, sure)
         self.own = cut(sure)
         drafts, sure = drafts[:self.own], sure[:self.own]
         at, size = self.repeats.follow([token, *drafts]) if drafts else (None, 0)

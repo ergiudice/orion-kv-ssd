@@ -60,6 +60,9 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. MTP da 3,8 GB, già sul Mac, [studiata e non integrata](docs/qwen4-mtp.md).
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-26 · Cod — accettazione su testo nuovo
+Cod ha integrato ExactLookup._agreement in speculative.py e tests/test_accetta.py. Solo la lunghezza di verifica cambia. [Risultati](docs/qwen4.md#accordo-tra-bozze-successive-di-qwen4) in `results/accetta-26dec/`. Due sessioni Hermes, 1.115 token identici ai rispettivi replay, 71,27 → 74,05% diretti, 439 → 431 accettati, velocità invariata. Scartata la variante più aggressiva (hermes2). Suite su copia congiunta delle 20:06, 402 passati e 2 saltati. Successivi lavori di Stu su Glimmer esclusi. Commit locale fatto da Stu il 27 dicembre, con il sì dell'utente, dopo rilettura, 55 test mirati e la suite del 26 insieme alle modifiche di Glimmer (405 passati, 2 saltati).
+
 ### 2026-12-26 · Claude Code (Stu) — Glimmer legge uno strato in un colpo solo
 
 Codice in `6f4d1dc`. [Misure e scarti](docs/glimmer.md#uno-strato-una-lettura-26-dicembre-2026), script in `results/glimmer-26dec/`.

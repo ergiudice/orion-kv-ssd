@@ -191,6 +191,21 @@ In `results/cod-26dec/`, con 8 GiB, `confronto.py` misura la bozza completa su s
 
 **Hermes Agent reale, 26 dicembre.** Due turni con Qwen4 nella copia delle 17:52, prima delle successive modifiche agli esperti. Nel primo Hermes legge un file di tempi e lo commenta (84,3 s inclusa la chiamata allo strumento). Nel secondo propone un esperimento nella stessa sessione (58,9 s, riuso di 12.076 token su 12.121). Tre richieste senza errori. Generazione delle risposte di 210 e 411 token a 9,32 e 8,18 tok/s. Con i 40 token della chiamata allo strumento, 661 token a 8,42 tok/s durante la generazione. Il modello ha riportato le misure e segnalato il limite della prova singola, ma ha suggerito anche di cambiare le dimensioni dei file, introducendo una variabile indesiderata. Nessun comando di pulizia eseguito. Sessione singola, senza confronto Hermes prima/dopo. Dati in `results/cod-26dec/hermes2/`, strumenti `live.py`, `server.py` e `analisi.py`.
 
+### Accordo tra bozze successive di Qwen4
+
+Il selettore conserva l'ultimo blocco di DFlash (al massimo sette token), anche dove Orion ha deciso di fermarsi prima della verifica. Al passo successivo confronta le previsioni solo se il tratto già attraversato coincide interamente con i token effettivi, incluso quello che apre la nuova proposta. Sulla parte comune aumenta la fiducia quando le due previsioni concordano e la riduce quando divergono. Quando manca un seguito allineato, stima la fiducia in modo più prudente. Queste stime intervengono solo sulla lunghezza della proposta. Il verificatore, la scelta greedy, il contesto e il budget restano invariati. Nessun peso extra o accesso SSD aggiuntivo per conservare la previsione.
+
+Prove in `results/accetta-26dec/`. Sei tracce di sviluppo, con posizioni di pagina diverse, per scegliere gli esponenti (`accordo.py`). Su un racconto di 160 token, due giri alternati per versione, 72/135 → 66/115 token accettati, 8,16 → 9,10 tok/s. Tutti i token coincidono con il giro senza bozza. Più alta la percentuale ma meno token utili in assoluto. Una variante che premia di più gli accordi è stata scartata: in `hermes2/` passa dal 70,74 al 69,76% e da 10,23 a 9,69 tok/s, 551 token identici.
+
+Hermes Agent reale con il profilo di prova, Qwen4 e DFlash-2, due turni e una lettura di file. Ogni sessione è confrontata con un nuovo server che rigioca le stesse richieste usando la politica precedente e lo stesso resto del motore. I contatori diretti escludono le estensioni copiate dal testo. Il tempo di generazione include le verifiche e i passi singoli ma esclude la lettura del prompt. Le prove sono sempre nella sequenza nuovo, precedente. I tempi dipendono anche dallo stato della cache. L'identità dei token non garantisce la correttezza fattuale della risposta.
+
+| Sessione | Proposte dirette accettate prima → ora | Generazione prima → ora | Token identici |
+|---|---|---|---|
+| hermes | 172/232 → 169/222 | 9,82 → 9,72 tok/s | 466/466 |
+| hermes3, codice congiunto delle 20:06 | 267/384 → 262/360 | 10,15 → 10,20 tok/s | 649/649 |
+
+Complessivamente 71,27 → 74,05%, otto token accettati in meno e otto passaggi in più. I rifiuti diretti scendono da 177 a 151. Velocità sostanzialmente invariata (10,01 → 10,00 tok/s). La seconda sessione con la regola adottata richiede 72,5 e 48,7 secondi per i due turni dal vivo. Suite su questa versione: 402 superati, 2 saltati.
+
 ## Disco e GPU insieme, 26 dicembre 2026
 
 Stessi bit, budget 8 GiB, versioni alternate (prima, ora, ora, prima). Durante la scrittura circa metà del tempo era attesa dell'SSD, che legge già alla sua velocità massima con quattro lettori: né più lettori né pezzi più piccoli la cambiano (`letture.py`, `uno.py`).
