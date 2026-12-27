@@ -1,6 +1,6 @@
 # Quanto margine resta, e dove (26 dicembre 2026)
 
-Studio di Stu chiesto dall'utente: cercare un salto grande, non altri ritocchi. Nessun peso scaricato, nessuna modifica al motore. Script in `results/margine-26dec/`. Le stime usano tracce vere di Qwen4 e i tempi misurati, ma restano stime.
+Obiettivo dello studio: cercare un salto grande, non altri ritocchi. Nessun peso scaricato, nessuna modifica al motore. Script in `results/margine-26dec/`. Le stime usano tracce vere di Qwen4 e i tempi misurati, ma restano stime.
 
 ## Con Qwen4-35B la velocità di scrittura è vicina al limite
 
