@@ -1,5 +1,12 @@
 """One private prefix per fresh session. Cold pages stay in the original file."""
+import os
+import tempfile
+import zlib
+
 import mlx.core as mx
+import numpy as np
+
+RESTING = ("states", "ple", "hot")      # what rest() moves to the disk
 
 
 class SharedPrefix:
@@ -39,6 +46,79 @@ class SharedPrefix:
         else:
             self.states = {i: list(state.cache) for i, state in session.recurrent.items()}
         self.used = False
+
+    def share(self, newer):
+        """The QSA index only grows: this point's is the beginning of the one of
+        a later point of the same conversation. Keep one copy of the two."""
+        for i, (bank, tail) in self.index.items() if self.qwen else ():
+            after = newer.index[i][0]
+            if bank is not None and after is not bank:
+                self.index[i] = after[:len(bank)], tail
+                mx.eval(self.index[i][0])
+
+    def rest(self):
+        """Move the recurrent states and the live KV pages to a private file
+        without a name. They come back by themselves when somebody asks for
+        them. Without room on the disk they stay in memory."""
+        if "_file" in self.__dict__ or not any(s is not None for x in self.states.values() for s in x):
+            return
+        arrays = []
+
+        def put(x):
+            if isinstance(x, dict):
+                return {k: put(v) for k, v in x.items()}
+            if isinstance(x, (list, tuple)):
+                return type(x)(put(v) for v in x)
+            if x is None:
+                return None
+            arrays.append(x)
+            return _Place(len(arrays)-1)
+
+        kept = {k: put(self.__dict__[k]) for k in RESTING if k in self.__dict__}
+        file, places, at = tempfile.TemporaryFile(buffering=0), [], 0
+        try:
+            for x in arrays:
+                kind = x.dtype
+                if isinstance(x, mx.array):
+                    x = np.asarray(x.view(mx.uint16) if kind == mx.bfloat16 else x)
+                data = memoryview(np.ascontiguousarray(x)).cast("B")
+                places.append((at, len(data), zlib.crc32(data), x.dtype, x.shape, kind))
+                while data:
+                    n = os.pwrite(file.fileno(), data, at)
+                    at, data = at+n, data[n:]
+        except OSError:
+            file.close()
+            return
+        self._kept, self._places, self._file = kept, places, file
+        for k in kept:
+            del self.__dict__[k]
+
+    def __getattr__(self, name):
+        # Only for what is not in memory.
+        if name not in RESTING or "_file" not in self.__dict__:
+            raise AttributeError(name)
+
+        def get(x):
+            if isinstance(x, dict):
+                return {k: get(v) for k, v in x.items()}
+            if isinstance(x, (list, tuple)):
+                return type(x)(get(v) for v in x)
+            if x is None:
+                return None
+            at, size, crc, dtype, shape, kind = self._places[x.number]
+            data = np.empty(size, np.uint8)
+            if os.preadv(self._file.fileno(), [data], at) != size or zlib.crc32(data) != crc:
+                raise OSError("Punto di ripresa danneggiato")
+            data = data.view(dtype).reshape(shape)
+            if isinstance(kind, mx.Dtype):
+                data = mx.array(data)
+                data = data.view(kind) if kind == mx.bfloat16 else data
+            return data
+
+        self.__dict__.update({k: get(v) for k, v in self._kept.items()})
+        self._file.close()
+        del self._kept, self._places, self._file
+        return self.__dict__[name]
 
     def _rewind(self):
         s = self.session
@@ -97,3 +177,10 @@ class SharedPrefix:
         for token in ids[n:]:
             y = s.forward([token])
         return y
+
+
+class _Place:
+    """Where rest() put an array."""
+
+    def __init__(self, number):
+        self.number = number

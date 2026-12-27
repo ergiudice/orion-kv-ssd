@@ -392,6 +392,27 @@ Una cache che conoscesse il futuro leggerebbe 49,6 MiB per token. Il «91 contro
 
 **Trappola di misura:** la prima prova della parola in più dava +3% ma la modifica veniva annullata due righe dopo. Le letture identiche fra le versioni lo mostravano. Contare sempre passaggi e proposte, non solo la velocità: in queste prove 1–3% può essere rumore.
 
+## Più esperti in RAM nelle chat lunghe, 27 dicembre 2026
+
+Oltre i 44.000 token la scrittura rallentava. L'attenzione c'entra poco: con gli stessi esperti già in RAM, un passaggio da 1, 2 e 3 token costa 54, 67 e 82 ms a 49.160 token e 53, 63 e 76 ms a 3.016 (`dove.py`). La conversazione non si rilegge dal disco: la copia compressa in RAM basta fino a circa 83.000 token. Mancava spazio agli esperti, che si rileggevano più spesso. Script e risultati in `results/stu-44k/`.
+
+**Chi lo occupava, e cosa è cambiato**
+
+- **Memoria già liberata.** macOS trattiene i blocchi grandi che il programma libera: 613 MiB dopo aver ripreso una chat da 49.152 token, 129 in una chat breve (`vmmap`, «Malloc Large (empty)»). Contano nel processo e quindi negli 8 GiB. `malloc_zone_pressure_relief` non li restituisce, la variabile `MallocLargeCache=0` sì, ma si legge solo all'avvio: `budget.give_back_freed_memory` riavvia il programma una volta, stesso numero di processo. Vale per server e chat di tutti i modelli. Chi scrive uno script di misura la imposti a mano.
+- **Punti di ripresa.** Ognuno teneva circa 100 MiB a 49.000 token (stati ricorrenti 61, indice 30, pagina viva 8), e una chat ne conserva fino a 7. Ora restano in RAM l'ultimo e quello da cui riparte di solito la richiesta dopo. Gli altri vanno in un file temporaneo senza nome (`SharedPrefix.rest`), con un controllo di integrità, e tornano da soli se servono. L'indice cresce soltanto, quindi i punti vecchi condividono quello nuovo (`share`). Se il disco è pieno restano in RAM. Costo: circa 70 MiB scritti a turno.
+- **Copia compressa della KV.** Raddoppiava a ogni crescita, ora cresce di un ottavo: 77 MiB in meno a 49.000 token.
+
+| Chat da agente a 49.000 token, 7 punti, 120 token scritti, prove alternate | Prima | Ora |
+|---|---:|---:|
+| Esperti in RAM | 2.672 e 2.665 MiB | 3.898 e 3.890 |
+| Esperti mancati | 4.306 e 4.315 | 3.047 e 3.099 |
+| Scrittura | 12,51 e 12,57 tok/s | 13,29 e 12,75 |
+| Picco del processo | 7,62 e 7,60 GiB | 7,58 e 7,57 |
+
+Token identici, anche tornando a un punto messo sul disco (0,9–1,0 s come prima). Leggere 12.000 token da zero resta a 39,5–39,9 s. Nelle chat brevi 195–260 MiB in più agli esperti, velocità invariata entro il rumore. Con Glimmer nessun guadagno misurabile: 1,71 e 1,81 tok/s prima, 1,59 e 1,89 con `MallocLargeCache=0`, stessi token.
+
+**Il guadagno in velocità è piccolo**, circa 4%, perché il disco è solo una parte del tempo. Conta di più quando un passaggio chiede molti esperti: con 976 posti in tutto (24 per strato) un passaggio da 4 token costava 281 ms contro 82 da 3.
+
 ## Messaggi brevi in una chat aperta
 
 Dal 25 dicembre 2026, stessi bit. Un agente manda a ogni passo il risultato di uno strumento, spesso meno di 200 token. Sotto i 192 token (`CHUNK_MIN`) Qwen4 li leggeva a gruppi di 32, uno per pagina della KV, e ogni gruppo ripercorreva tutti gli strati: gli stessi esperti uscivano dalla cache e si rileggevano. Per 189 token arrivavano dall'SSD circa 18 GiB, quanto tutti gli esperti del modello.

@@ -60,7 +60,8 @@ class MixedMirror:
         row = np.frombuffer(payload, np.uint8)
         bank = self.packed[layer]
         if bank is None or page == len(bank):
-            grown = np.zeros((min(self.n, max(16, 2 * page)), 15488), np.uint8)
+            # In small steps: what is not used yet takes the place of experts.
+            grown = np.zeros((min(self.n, page + max(16, page // 8)), 15488), np.uint8)
             if bank is not None:
                 grown[:page] = np.asarray(bank)
             self.packed[layer] = bank = grown

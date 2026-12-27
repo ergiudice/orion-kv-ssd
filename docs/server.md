@@ -35,7 +35,7 @@ Gli agenti rimandano tutta la conversazione a ogni richiesta. Il server tiene ap
 
 Il server lavora su una richiesta alla volta, in ordine d'arrivo, con un'eccezione (`Turns` in `ssd_kv/server.py`): una richiesta breve senza strumenti, come il titolo di OpenCode, lascia passare l'agente. Parte 3 secondi dopo una risposta finale, oppure se l'agente tace per 60 secondi dopo una chiamata di strumento, e comunque entro 240 secondi. I riassunti della conversazione sono lunghi e non aspettano. Se il client si chiude mentre attende, il posto si libera.
 
-I template riscrivono l'apertura della risposta, per esempio `<think>`, quando la risposta diventa storia. Per questo il server salva un punto di ripresa anche alla fine dei messaggi, prima dell'apertura. Un altro punto sta alla fine dei turni conclusi, così il server può leggerli in anticipo. `usage.prompt_tokens_details.cached_tokens` riporta i token riusati.
+I template riscrivono l'apertura della risposta, per esempio `<think>`, quando la risposta diventa storia. Per questo il server salva un punto di ripresa anche alla fine dei messaggi, prima dell'apertura. Un altro punto sta alla fine dei turni conclusi, così il server può leggerli in anticipo. `usage.prompt_tokens_details.cached_tokens` riporta i token riusati. Restano in memoria solo l'ultimo punto e quello da cui la richiesta dopo riparte di solito, gli altri aspettano in un file temporaneo sul disco.
 
 ## Quando un agente gira a vuoto
 

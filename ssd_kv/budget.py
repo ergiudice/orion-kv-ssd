@@ -24,6 +24,22 @@ def prefill_tile(limit, hidden, *, available=None, streams=1, ceiling=1024):
 GIB = 1 << 30
 
 
+def give_back_freed_memory():
+    """Start this program again, once, with macOS told not to keep the large
+    blocks it frees. It holds on to about 600 MiB of them, dirty: they count
+    in the footprint of the process, and in a budget they take the place of
+    experts (docs/qwen4.md). malloc reads the variable only when a process
+    starts. Same process number, arguments and standard streams."""
+    import os
+    import sys
+    if sys.platform == "darwin" and "MallocLargeCache" not in os.environ:
+        os.environ["MallocLargeCache"] = "0"
+        try:
+            os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+        except OSError:
+            pass    # only slower
+
+
 def pressure_level():
     """Kernel memory pressure on macOS: 1 normal, 2 warning, 4 critical.
 

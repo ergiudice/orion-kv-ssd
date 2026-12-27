@@ -29,7 +29,7 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 - **SSD solo quando serve.** Preferire metodi validi per più modelli.
 - **Prima di aggiungere una funzione** cercare riferimenti su GitHub e nelle pubblicazioni. Se si prende del codice, indicarne l'origine e aggiungere la licenza in `docs/licenze/`.
 - **Misure di velocità.** Alternare le versioni nella stessa serie. Differenze dell'1–3% possono essere rumore: contare anche passaggi, proposte e letture. Una sola misura alla volta, la GPU è una.
-- **Memoria.** Guardare il picco dell'intero processo (`footprint` in `ssd_kv/experts.py`), non solo quello contato da MLX. Il budget predefinito di Qwen4 è 8 GiB.
+- **Memoria.** Guardare il picco dell'intero processo (`footprint` in `ssd_kv/experts.py`), non solo quello contato da MLX. Il budget predefinito di Qwen4 è 8 GiB. Gli script di misura vanno lanciati con `MallocLargeCache=0`, che server e chat impostano da soli (`ssd_kv/budget.py`).
 - **Idee scartate.** Annotarle nella documentazione con i numeri, e leggere quelle già annotate prima di riprovarle.
 - **Benchmark lunghi** in `results/<nome>/`, ignorata da Git salvo le prove pubblicate.
 - **Documentazione** in italiano (`README.it.md`, `docs/`) e inglese (`README.md`), allineata.

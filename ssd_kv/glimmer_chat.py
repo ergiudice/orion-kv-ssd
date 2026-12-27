@@ -351,4 +351,6 @@ def main():
 
 
 if __name__ == "__main__":
+    from .budget import give_back_freed_memory
+    give_back_freed_memory()
     main()

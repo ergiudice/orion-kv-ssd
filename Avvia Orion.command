@@ -5,6 +5,9 @@ root=$PWD
 fine() { echo; echo "$1"; read -r "?Premi Invio per uscire."; exit 1; }
 [[ -x .venv/bin/python ]] || fine "Ambiente mancante. Segui la sezione Installazione del README."
 
+# macOS tratterrebbe fino a 600 MiB già liberati (ssd_kv/budget.py). Solo per Orion, non per gli agenti.
+orion() { MallocLargeCache=0 exec .venv/bin/python -m "$@"; }
+
 # gateway.sock non basta: dopo una chiusura forzata il file resta.
 hermes_attivo() { hermes gateway status 2>/dev/null | grep -q "Gateway is running"; }
 
@@ -54,7 +57,7 @@ case "${modo:-1}" in
     echo "Scrivi una domanda per riga, 'esci' per chiudere. Orion ricorda la conversazione."
     export TRANSFORMERS_VERBOSITY=error
     if [[ "$model" == glimmer ]]; then chat=(ssd_kv.glimmer_chat); else chat=(ssd_kv.document --model "$model"); fi
-    .venv/bin/python -m $chat --tokens 2048 ||
+    ( orion $chat --tokens 2048 ) ||
         fine "Orion si è chiuso."
     exit ;;
 2|4)
@@ -81,7 +84,7 @@ for p in range(8080, 8100):
 # L'app legge l'indirizzo dalla propria configurazione, che punta alla 8080.
 [[ "$modo" == 5 && "$port" != 8080 ]] && fine "La porta 8080 è occupata: chiudi l'altro Orion e riprova."
 log=$(mktemp -t orion) || exit 1
-.venv/bin/python -m ssd_kv.server --model "$model" --port "$port" --with-parent 2>"$log" &
+orion ssd_kv.server --model "$model" --port "$port" --with-parent 2>"$log" &
 server=$!
 trap 'kill -TERM $server 2>/dev/null; wait $server 2>/dev/null; rm -f "$log"' EXIT
 trap 'exit 130' INT TERM  # finestra chiusa: il server segue l'avvio (--with-parent)

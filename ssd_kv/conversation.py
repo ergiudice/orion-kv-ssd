@@ -103,6 +103,12 @@ class Conversation:
         self._save()
         if not marked:
             self.anchor = self.points[-1]
+        # The next request starts from the anchor or the last point. The others
+        # wait on the disk: at 49,000 tokens each took 100 MiB.
+        for point in self.points[:-1]:
+            point.share(self.points[-1])
+            if point is not self.anchor:
+                point.rest()
         return self.logits
 
     def step(self, token):
