@@ -60,10 +60,18 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. MTP da 3,8 GB, già sul Mac, [studiata e non integrata](docs/qwen4-mtp.md).
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-27 · Claude Code (Stu) — ricerca su GitHub e pubblicazioni, nessuna modifica al motore
+
+- **Perché:** l'utente chiede cosa si può ancora fare. [Studio e misure](docs/prossimi-passi.md#cosa-resta-da-fare-ricerca-della-sera-del-27-dicembre-2026), script in `results/copia-27dec/`.
+- **Agenti, il margine più grande sono i giri a vuoto:** circa 920 s su 1.353 nel compito dal vivo. `mark_loops` è scattato al terzo test uguale. Regola candidata, non integrata: intervenire alla seconda modifica identica. Due cicli veri trovati, nessun falso allarme nelle sessioni registrate.
+- **Copie, stessi bit, non integrate:** file ripuliti da numeri di riga e JSON (stima −4% di scrittura nella sessione, +20–24% alla prima riscrittura), 192 token per passaggio invece di 32 (misurato 29 → 45 tok/s nel caso migliore, manca il ritorno indietro).
+- **Scartato:** proseguire la copia dopo una parola cambiata. **Non rifarlo.**
+- **Bozza Inco AI:** cancellata dal Mac con il sì dell'utente.
+
 ### 2026-12-27 · Claude Code (Stu) — bozza Inco AI, passaggi larghi e Hermes, nessuna modifica al motore
 
 - **Perché:** l'utente ha chiesto di scaricare la bozza riaddestrata e confrontarla, provare Hermes, e togliere le fermate della GPU anche oltre 3 token solo se rende. Script e dati in `results/bozza-27dec/`.
-- **Bozza `incoai/Qwen4-35B-A3B-DFlash2`:** pari alla nostra, non adottata. Prima proposta giusta 83,7 contro 84,7% su 4.597 posizioni, stessi tempi con Hermes. [Misure](docs/qwen4.md#la-bozza-riaddestrata-da-inco-ai-provata-e-scartata). Sta in `.models/qwen4-dflash2-incoai/`, Orion non la carica.
+- **Bozza `incoai/Qwen4-35B-A3B-DFlash2`:** pari alla nostra, non adottata. Prima proposta giusta 83,7 contro 84,7% su 4.597 posizioni, stessi tempi con Hermes. [Misure](docs/qwen4.md#la-bozza-riaddestrata-da-inco-ai-provata-e-scartata). Cancellata dal Mac.
 - **Addestrare una bozza nostra:** non conviene, stima +1–3% togliendo il 20% degli errori.
 - **Oltre 3 token senza fermate:** da −11 a +9%, più lento a 6 e 8, stessi bit. Scartato, `ROWS` resta 3. [Tabella](docs/qwen4.md#oltre-tre-token-insieme-provato-e-scartato). **Non rifarlo.**
 - **Hermes, motore del 27 dicembre:** risposte identiche a quello del 26, scrittura circa +10% nei passi brevi, nessun guadagno misurabile oltre 44.000 token. **Non citare il +38–50% per gli agenti:** vale per le chat. [Misure](docs/server.md#hermes-agent).
@@ -136,17 +144,6 @@ Per Codex. Stessi bit, budget 8 GiB, commit locale. [Misure e scarti](docs/qwen4
 - **Corretto:** `KeyError` in `_make_room` con `--global-experts` e molti arrivi, trovato da Stu.
 - **Scartato:** previsione degli esperti da token o strato precedente (giusti 11–31%), margine di memoria ridotto, un nucleo unico per gate e up (bit diversi), più lettori.
 - **Suite:** 372 superati, 2 saltati. **Non provato:** Hermes rigiocato con questa versione.
-
-### 2026-12-26 · Claude Code (Stu) — turni, ricerca dei ricordi, studio MTP
-
-- **Turni fra sessioni:** `scripts/turni.py`, regole al punto 1. Perché: Pri e Stu lavorano insieme nella stessa cartella. Pri ha confermato.
-- **Revisione di Qwen4:** con `--global-experts` e poco spazio un messaggio con molti esperti mancanti chiudeva la sessione (`KeyError` in `ExpertCache._make_room`). Trovato da Stu, corretto da Pri con un test. Il resto letto non ha dato altri errori.
-- **Ricerca dei ricordi:** `Memory.search` riordina i primi 200 brani per somiglianza vera delle parole. Fonte fra i primi 12 con 2.552 scambi: domande 79,9 → 81,9%, compiti 54,3 → 57,3%. [Come, misure, scarti](docs/memoria.md#quando-le-chat-ricordate-diventano-molte). **24 brani a MiniLM invece di 12: provato, scartato.** Stessa decisione finale su 94 domande scritte a mano, tempo doppio. Anche il nuovo ordine lì non cambia l'esito: il guadagno è solo nell'indice. Su 36 domande nuove e 2.598 scambi i due ordini pareggiano, 33 fonti su 36. Dopo MiniLM: 26 fonti su 36 con 12, 16 e 24 brani, 20 estranee su 20 in pace, brani inutili da 29 a 40. Quindi 12 confermato, e il limite ora è MiniLM, non l'indice.
-- **Qwen4 a 131.072 token e con 12 GiB, provato con il motore del 26 dicembre:** token e logits identici ai riferimenti. Perché: era l'ultima verifica mancante. A 131.072 token lettura 507–509 → 493 s, scrittura 5,3–5,6 tok/s. 12 GiB aiutano solo nelle chat brevi, quindi resta 8. [Misure](docs/qwen4.md#131072-token-e-12-gib-con-il-motore-del-26-dicembre). Il picco oltre il budget è corretto, voce qui sotto.
-- **Budget rispettato a 131.072 token:** con 8 GiB il picco scende da 8,96 a 7,80 GiB leggendo e da 10,8 a 7,96 dopo una ripresa dal disco, stessi token e logits. Perché: il limite di memoria è l'obiettivo del progetto. Come: `ExpertCache.resize` ora conta i pesi densi non ancora letti (`Weights.to_come`), le uscite degli esperti in attesa (`waiting`, che restituisce quante ne stanno nel budget) e gli esperti prestati a un messaggio (`message`), e la matrice finale non viene più copiata. Velocità uguale o poco migliore. [Cause e misure](docs/qwen4.md#budget-rispettato-a-131072-token-26-dicembre-2026). **Interfaccia:** chi simula `weights` nei test deve avere `to_come`. **Trappola di misura:** uno strumento che aspetta la fine di altre prove con `pgrep -f` trova anche sé stesso e non parte mai.
-- **MTP per Qwen4:** studiato, non integrato. [Perché](docs/qwen4-mtp.md).
-- **README:** velocità di Qwen4 aggiornate al 26 dicembre. I collegamenti puntano a `docs/qwen4.md`, ora committato.
-- **Test:** nella suite completa di Pri, 372 superati, 2 saltati.
 
 ### Dal 23 al 25 dicembre 2026, voci complete nello [storico](docs/storico.md)
 

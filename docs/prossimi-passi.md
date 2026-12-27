@@ -102,3 +102,36 @@ Numeri dei loro autori, su Mac diversi dal nostro M4 (SSD a circa 3 GiB/s, 120 G
 | [mlx-node](https://github.com/mlx-node/mlx-node/pull/616), [mlx-serve](https://github.com/ddalcu/mlx-serve/pull/1506) | nuclei Metal fusi, modello tutto in RAM | aperta: somma pesata degli esperti nello stesso nucleo di `down` |
 
 **Altre bozze:** [incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2) è la nostra riaddestrata su testi lunghi. [Provata il 27 dicembre: pari, scartata](qwen4.md#la-bozza-riaddestrata-da-inco-ai-provata-e-scartata). [RedHatAI](https://huggingface.co/RedHatAI/Qwen4-35B-A3B-speculator.dflash2) e [DMTP](https://huggingface.co/Piggy12/Qwen4-35B-A3B-dmtp) richiederebbero altro codice, e su MT-Bench RedHatAI accetta quanto la nostra (2,98 contro 3,01). Non scaricate: solo con il sì dell'utente.
+
+## Cosa resta da fare: ricerca della sera del 27 dicembre 2026
+
+Chiesta dall'utente dopo la prova di Hermes. Nessuna modifica al motore. Script in `results/copia-27dec/`, quasi tutti senza GPU, sulle sessioni registrate.
+
+**1. Accorgersi prima che l'agente gira a vuoto.** È il margine più grande per gli agenti, e riguarda anche la qualità. Nella prova dal vivo il secondo compito è durato 1.353 s: circa 920 sono passati fra la prima versione sbagliata della modifica e la soluzione. Qwen4 senza ragionamento ha riscritto tre volte la stessa modifica da circa 1.000 token. Orion ha acceso il ragionamento al terzo test fallito uguale (`mark_loops`). Il primo passo con ragionamento è finito al limite di 4.096 token (297 s), il secondo ha trovato la correzione di una riga in 182 s.
+
+- Regola candidata: intervenire alla seconda volta che la **stessa identica modifica** viene chiesta senza messaggi dell'utente in mezzo. Sulle sessioni registrate scatta in due casi, tutti e due cicli veri, e nessun altro (`stessa.py`). Nella prova dal vivo sarebbe scattata tre richieste prima, circa 100 s. Il resto dipende da quanto il ragionamento trova la causa, e **non è provato**.
+- [Unsloth](https://unsloth.ai/docs/models/qwen4-35b-a3b) consiglia il ragionamento per codice e agenti. Noi con gli agenti usiamo spesso `-nothink`, perché nelle prove del 23 dicembre era da 1,5 a 3 volte più rapido a parità di esito. Su un compito che si blocca il conto può ribaltarsi: da misurare con lo stesso compito.
+- Alibaba ha messo in `qwen-code` un limite di cinque chiamate identiche di fila, secondo [AlphaSignal](https://alphasignal.ai/deep_dive/five-fixes-before-you-put-qwen4-35b-in-a-coding-agent). Il nostro controllo interviene già prima.
+
+**2. Copiare dai file come l'agente li riscrive.** Idea di [AgSpec](https://arxiv.org/abs/2610.01108). Hermes riceve i file con i numeri di riga e le barre del JSON (`\n2|def f`), poi li riscrive senza: la copia di Orion si interrompe a ogni riga. Tenendo anche una versione ripulita, la prima riscrittura di un file già letto migliora del 20–24% nella stima. In tutta la sessione dal vivo circa −4% del tempo di scrittura, nulla sulle chat. La versione ripulita va usata solo con almeno 8 parole uguali: con 3 peggiora fino al 7%. La parte dal vivo usa una bozza simulata (`simula2.py`, `soglie.py`).
+
+**3. Copie più larghe.** Oggi una copia verifica al massimo 32 token per passaggio, perché un token rifiutato non deve aver spostato una pagina della KV nel file. Con il percorso dei messaggi brevi, che attraversa le pagine, lo stesso testo va più in fretta (`largo.py`, 576 token tutti giusti, prompt da 1.565, 8 GiB, due prove alternate per riga, logits identici 576 su 576):
+
+| Token per passaggio | Velocità | Picco |
+|---:|---:|---:|
+| 32, come oggi | 29,2 e 29,6 tok/s | 7,1 GiB |
+| 96 | 33,5 e 33,1 | 7,2 GiB |
+| 192 | 45,6 e 45,3 (+55%) | 7,6 GiB |
+
+È il caso migliore: nessun token rifiutato. Per usarlo manca il modo di tornare indietro quando la copia sbaglia (rimettere stati e pagine com'erano e rileggere solo i token giusti), quindi conviene solo a copia già avviata da un pezzo. Nella sessione dal vivo circa 3.400 token su 13.800 stanno in tratti copiabili di almeno 128, ma due terzi sono le modifiche ripetute a vuoto. Guadagno atteso: riscrivere file lunghi, poco altrove.
+
+**4. Scartati, stimati sulle stesse tracce.** Proseguire la copia dopo una parola cambiata ([permalloy](https://github.com/0xbyt4/permalloy), [Sparrow](https://github.com/YanTianlong-01/sparrow), che dichiarano +12–13% di token per passaggio): da noi fra −1,4 e +1,2%, perché DFlash-2 copre già quei punti.
+
+**Altro letto oggi:**
+
+| Fonte | Cosa dice | Per noi |
+|---|---|---|
+| [Expert Bytes](https://arxiv.org/abs/2610.34440) | leggere una volta sola un esperto usato da più token conviene solo da 5–8 token, o mai | da verificare se spiega il limite di 3 token |
+| [CCAMoE](https://arxiv.org/abs/2611.28550) | bozza fatta con gli esperti già in memoria | abbiamo già una bozza che indovina l'84% delle prime parole |
+| [Sparrow](https://github.com/YanTianlong-01/sparrow), [Astronomical](https://github.com/aosama/astronomical), [qwen4-35b-16gb-mac](https://github.com/jason-huanghao/qwen4-35b-16gb-mac) | 34–50 tok/s con 8–12 GB | altri chip. Il primo e il terzo preferiscono gli esperti in RAM: cambia le risposte |
+| [Capacity-Law](https://arxiv.org/abs/2612.15529) | 235B da SSD su un PC da 32 GB: 0,3–0,4 tok/s | conferma che i modelli enormi restano fuori portata |
