@@ -43,3 +43,48 @@ I punteggi valgono per i pesi originali, non per le versioni a 4 bit.
 **Lavoro necessario:** dimensioni lette dal file invece che scritte nel codice (nel motore sono fisse in molti punti), GGUF in più parti, matrici separate che nel nostro file sono unite, formati Q5_1, Q5_K, Q8_0 e IQ4_NL. Esiste una bozza [DFlash-2](https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2). La [licenza](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/raw/main/LICENSE) permette l'uso interno e chiede un accordo a parte per offrire il modello, o assistenti di lavoro basati su di esso, a terzi.
 
 Altri visti: Kolibri-1 (78B, 3,5B attivi) ha architettura diversa e pochi punteggi confrontabili. Qwen3.5-122B e MiniMax M2.7 attivano 10B per token, quindi sarebbero ancora più lenti.
+
+## Tenere in RAM solo gli esperti giusti (27 dicembre 2026)
+
+Domanda dell'utente: usare tutta la RAM per caricare il modello, poi tenere solo gli esperti che servono e lasciare il resto su SSD. Nessuna modifica al motore. Script in `results/margine-26dec/` (`idea.py`, `soffitto.py`, `uso.py`, `sveglia.py`, `pezzi.py`, `fantasma.py`, `cpu.py`).
+
+**È quello che Orion fa già con Qwen4.** Con 8 GiB tiene circa 4 GiB di esperti e legge gli altri. Su cinque risposte vere 2,9–4,1 GiB coprono l'80% delle richieste, 4,3–5,9 il 90%, 7,8–9,9 il 99%. Leggere prima tutto il modello non serve: gli esperti utili si conoscono solo leggendo la domanda.
+
+| Esperti in RAM | Fissi, scelti conoscendo già la risposta | Cache di Orion |
+|---:|---:|---:|
+| 4 GiB | 91 MiB letti a token | 102 |
+| 6 GiB | 44 | 63 |
+| 8 GiB | 18 | 40 |
+
+Letture simulate. Al contrario, tenere tutti gli esperti e rileggere il resto costerebbe 2 GiB a passaggio, 0,65 s: il resto serve a ogni token. **Glimmer non ha esperti**: ogni token usa tutti i pesi, quindi lì l'idea non si applica.
+
+**Perché più RAM non basta.** Da 8 a 12 GiB gli esperti da leggere scendono da 113 a 49 e da 56 a 32 a passaggio, ma la velocità resta 9 tok/s (una prova per budget, 90 token a domanda). Il disco è circa un quarto del tempo.
+
+| Tempo per token, 8 GiB | ms |
+|---|---:|
+| Attesa del disco | 26–32 |
+| Attesa della GPU | 42–49 |
+| Attenzione e resto del passaggio | 25–27 |
+| Bozza e altro | 12–14 |
+
+Con tutti gli esperti già in RAM un passaggio da un token dura 57 ms. Senza aspettare il router fra uno strato e l'altro 43, stessi bit: è un limite teorico, perché richiede di conoscere già gli esperti. I 42 ms di GPU sono divisi fra esperti (8), stati ricorrenti (9), attenzione (7) e il resto (18).
+
+**Scartati oggi:**
+
+- tenere la GPU occupata durante le letture: 87 contro 89 ms, e 188 contro 110 con un carico maggiore;
+- una consegna ai lettori per esperto invece di tre: 136 contro 125 ms;
+- memoria sprecata come in Glimmer: qui fuori da MLX resta solo circa 0,5 GiB;
+- calcolare più strati in anticipo sperando che gli esperti ci siano: a 8 GiB ne manca almeno uno in 24–36 strati su 40.
+
+**Progetti simili letti** (numeri dei loro autori, su Mac diversi):
+
+| Progetto | Cosa fa | Utile per noi |
+|---|---|---|
+| [Edge0](https://github.com/Edge0-AI/edge0) | 35B in 2,9 GiB, 15–18 tok/s su M4 Pro da 24 GB, con un router addestrato a prevedere | no: il percorso previsto entra nel calcolo, quindi cambia le risposte |
+| [mlx-serve](https://github.com/ddalcu/mlx-serve/pull/1805) | Qwen4 a 6 bit in 16 GB, 18,7 tok/s su M1 Max, 95% degli esperti in RAM | stesso principio, su un Mac con memoria più veloce |
+| [mlxpack](https://github.com/kevincorvallis/mlxpack) | parti di un esperto vicine su disco, +10–15% | no: nel GGUF ogni matrice di un esperto è già contigua |
+| [Prefetch-Steered Routing](https://arxiv.org/abs/2610.34721) | preferisce gli esperti già in RAM | no: cambia le risposte |
+| [Expert Tiering](https://arxiv.org/abs/2612.15161) | calcola gli esperti presenti mentre legge gli altri | già fatto da Orion |
+| [inkling2-mini-mac](https://github.com/nedcut/inkling2-mini-mac) | operazioni di ogni strato fuse in pochi nuclei, circa +40% con gli stessi token | **sì, l'unica pista aperta per Qwen4**: agisce sui 18 ms di "resto" e sul lavoro della CPU. Guadagno da noi non misurato, da provare su uno strato |
+
+**Un modello che entra tutto in RAM.** Inkling 2 Mini è già sul Mac (16,4 GiB, 15,9 senza la tabella dei token) e ripete tre volte i 12 strati centrali. [Epoch](https://vandatateam.com/blog/muse-glimmer-1-5-vs-qwen4-35b-a3b-vs-inkling-2-mini) lo mette alla pari con Qwen4 (151,6 contro 151,2), Artificial Analysis sotto (19,0 contro 23,9), Meta sotto nei lavori da agente (DeepSWE 48,2 contro 63,0). Su un M4 Pro da 24 GB, a memoria libera, altri ottengono 46,5 tok/s. Dalla banda di memoria del nostro M4 stimo circa 20, **non provato**. Occuperebbe quasi tutta la RAM.

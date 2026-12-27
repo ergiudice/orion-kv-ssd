@@ -60,6 +60,14 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. MTP da 3,8 GB, già sul Mac, [studiata e non integrata](docs/qwen4-mtp.md).
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-27 · Claude Code (Stu) — solo gli esperti giusti in RAM, nessuna modifica al motore
+
+- **Perché:** l'utente chiede se convenga tenere in RAM solo gli esperti che servono, e vuole un sistema usabile. [Studio, misure e progetti letti](docs/prossimi-passi.md#tenere-in-ram-solo-gli-esperti-giusti-27-dicembre-2026).
+- **Risposta:** Orion lo fa già, circa 4 GiB coprono l'80% delle richieste. Da 8 a 12 GiB le letture calano di molto e la velocità no: il disco è un quarto del tempo, il resto è GPU e attese fra gli strati.
+- **Scartati:** GPU tenuta sveglia, letture raggruppate per esperto, strati calcolati in anticipo. Non rifarli.
+- **Pista aperta per Qwen4:** fondere le operazioni di ogni strato in meno nuclei, stessi bit. Guadagno non misurato.
+- **Trappola di misura:** ripetere `verify` senza `commit` cambia gli stati ricorrenti. Vanno salvati e ripristinati (`soffitto.py`).
+
 ### 2026-12-26 · Cod — accettazione su testo nuovo
 Cod ha integrato ExactLookup._agreement in speculative.py e tests/test_accetta.py. Solo la lunghezza di verifica cambia. [Risultati](docs/qwen4.md#accordo-tra-bozze-successive-di-qwen4) in `results/accetta-26dec/`. Due sessioni Hermes, 1.115 token identici ai rispettivi replay, 71,27 → 74,05% diretti, 439 → 431 accettati, velocità invariata. Scartata la variante più aggressiva (hermes2). Suite su copia congiunta delle 20:06, 402 passati e 2 saltati. Successivi lavori di Stu su Glimmer esclusi. Commit locale fatto da Stu il 27 dicembre, con il sì dell'utente, dopo rilettura, 55 test mirati e la suite del 26 insieme alle modifiche di Glimmer (405 passati, 2 saltati).
 
