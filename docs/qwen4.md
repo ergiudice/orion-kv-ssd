@@ -284,7 +284,7 @@ Prima la GPU si fermava a ognuno dei 40 strati per dire quali esperti le serviva
 | Riscrivere un file già nel testo (`copia.py`) | 20,3–23,4 tok/s | 20,4–21,6, invariato |
 | Picco di memoria | 7,6 GiB | 7,5 GiB |
 
-**La riscrittura non cambia** perché verifica molti token insieme, e oltre 3 si passa ancora dal metodo a due gruppi.
+**La riscrittura non cambia** perché verifica molti token insieme, e oltre 3 si passa ancora dal metodo a due gruppi. [Provato anche lì, non rende](#oltre-tre-token-insieme-provato-e-scartato).
 
 **Con 131.072 token il guadagno in scrittura non si vede** (una prova): 5,8 e 6,2 tok/s, contro 5,9 e 4,6 del 26 dicembre. Token identici, 178/178 e 166/166 logits, picco 7,87 GiB, lettura 481 s, prima parola dopo 12,3 e 10,0 s. L'attenzione, uno strato su quattro, si ferma ancora a leggere la KV dal file.
 
@@ -314,6 +314,34 @@ Dal server vero, due turni da 150 token: 15,0–16,9 → 12,1–13,5 s, stesse r
 - MLX si ferma oltre dieci lavori in sospeso, e spezza un lavoro quando gli ingressi superano circa 40 MB. Per questo c'è una consegna per strato e ai nuclei si passano solo i primi byte di ogni blocco.
 
 **Provati e scartati:** 8 lettori invece di 4, priorità più alta ai lettori, lavori più grandi per la GPU (`MLX_MAX_MB_PER_BUFFER`), GPU tenuta sveglia da un altro lavoro, soglia 0,3 per le ipotesi, bozza che sceglie fra 65.536 parole invece di 248.320 (al massimo 3%, e copre solo l'82–84% dei nostri testi).
+
+### Oltre tre token insieme, provato e scartato
+
+Stessi testi, stessi punti, quattro giri alternati per riga, bit identici, 8 GiB (`results/bozza-27dec/righe.py`). Tempo di un passaggio con due gruppi sfalsati e senza fermate:
+
+| Token insieme | Modifica di un file | Spiegazione con codice |
+|---|---:|---:|
+| 3 | 229 → 200 ms (−13%) | 185 → 164 ms (−11%) |
+| 4 | 242 → 250 ms (+3%) | 215 → 192 ms (−11%) |
+| 5 | 284 → 291 ms (+2%) | 239 → 226 ms (−6%) |
+| 6 | 321 → 352 ms (+9%) | 259 → 263 ms (+2%) |
+| 8 | 399 → 420 ms (+5%) | 310 → 329 ms (+6%) |
+
+Il limite di tre token resta. Lo spazio non è l'ostacolo: 8 token chiedono in genere 34–37 esperti diversi per strato, su 56 posti. La spiegazione probabile è che con più token crescono gli esperti da leggere, e i due gruppi danno alla GPU altro lavoro nell'attesa. In più, qui un esperto usato da più token si decodifica una volta per token. Non misurato quanto pesi ciascuna causa.
+
+### La bozza riaddestrata da Inco AI, provata e scartata
+
+[incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2) (Apache 2.0, revisione `c57d1bb`) è la nostra bozza riaddestrata su testi lunghi. Stesso formato, pesi diversi al massimo del 4%.
+
+| Stesse posizioni, 17 testi, 4.597 posizioni | Nostra | Inco AI |
+|---|---:|---:|
+| Prima proposta giusta | 83,7% | 84,7% |
+| Proposte giuste di fila, fino a 2.048 token | 3,24 | 3,22 |
+| Proposte giuste di fila, oltre 2.048 token | 4,24 | 4,45 |
+
+Il vantaggio viene soprattutto da poche richieste di un agente oltre i 44.000 token, dove spesso Orion copia dal testo senza chiedere alla bozza. Nei tempi veri [non si vede](server.md#hermes-agent). Resta la nostra.
+
+**Addestrarne una nostra non conviene.** Stima sulle stesse tracce, con tempi dei passaggi approssimati: eliminando il 20% degli errori +2,8% sui testi nuovi e +0,7% con Hermes, con una bozza perfetta +14% e +3% (`tetto.py`).
 
 ## Messaggi brevi in una chat aperta
 

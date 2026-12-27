@@ -60,6 +60,16 @@ Qui solo le voci recenti: gli agenti locali leggono questo file a ogni sessione.
 - **Modelli ausiliari per Qwen4** (studio di Codex, 21 dicembre, [storico](docs/storico.md)): DFlash-2 è integrato. MTP da 3,8 GB, già sul Mac, [studiata e non integrata](docs/qwen4-mtp.md).
 - **Recupero di turni e indici** (Codex): [QSA e DFly2](docs/qwen4-indice.md), [esperti e HeadMem](docs/qwen4-esperti-headmem.md), [cache globale](docs/qwen4-cache-globale.md). Conclusione comune: tenere lo storico completo.
 
+### 2026-12-27 · Claude Code (Stu) — bozza Inco AI, passaggi larghi e Hermes, nessuna modifica al motore
+
+- **Perché:** l'utente ha chiesto di scaricare la bozza riaddestrata e confrontarla, provare Hermes, e togliere le fermate della GPU anche oltre 3 token solo se rende. Script e dati in `results/bozza-27dec/`.
+- **Bozza `incoai/Qwen4-35B-A3B-DFlash2`:** pari alla nostra, non adottata. Prima proposta giusta 83,7 contro 84,7% su 4.597 posizioni, stessi tempi con Hermes. [Misure](docs/qwen4.md#la-bozza-riaddestrata-da-inco-ai-provata-e-scartata). Sta in `.models/qwen4-dflash2-incoai/`, Orion non la carica.
+- **Addestrare una bozza nostra:** non conviene, stima +1–3% togliendo il 20% degli errori.
+- **Oltre 3 token senza fermate:** da −11 a +9%, più lento a 6 e 8, stessi bit. Scartato, `ROWS` resta 3. [Tabella](docs/qwen4.md#oltre-tre-token-insieme-provato-e-scartato). **Non rifarlo.**
+- **Hermes, motore del 27 dicembre:** risposte identiche a quello del 26, scrittura circa +10% nei passi brevi, nessun guadagno misurabile oltre 44.000 token. **Non citare il +38–50% per gli agenti:** vale per le chat. [Misure](docs/server.md#hermes-agent).
+- **Hermes dal vivo:** due compiti risolti in 150 e 1.353 s. Qwen4 ha lasciato tre copie di un metodo nel file: succede identico col motore del 26.
+- **Trappola di misura:** rigiocare una sessione da metà cambia il testo, perché il prompt si legge in un pezzo solo. Per confrontare con il vivo si parte dalla prima richiesta.
+
 ### 2026-12-27 · Claude Code (Stu) — Qwen4: la GPU non si ferma più a ogni strato
 
 Per tutti. Codice in `b9303ac`, turni in `db58534`. [Come, misure, scarti, trappole](docs/qwen4.md#gpu-senza-fermate-27-dicembre-2026), script in `results/margine-26dec/`.
@@ -71,8 +81,8 @@ Per tutti. Codice in `b9303ac`, turni in `db58534`. [Come, misure, scarti, trapp
 - **Interfacce:** `ExpertCache(banks=True)` solo per Qwen4 senza `--global-experts`. `_slot(i, expert, …)` ha un argomento in più. Chi simula `Qwen4` nei test deve avere `m.shared`.
 - **12 GiB:** con il motore vecchio 8,7 contro 10,2 tok/s a 8 (sei prove alternate). Col nuovo 13,8 contro 12,7, una prova, con 2 GiB di swap in più. Resta 8.
 - **Turni:** `misure` ora rifiuta anche lo stesso nome, perché due mie prove si erano sovrapposte.
-- **Aperto:** più di 3 token senza fermate, attenzione senza fermate nei contesti lunghi, bozza `incoai/Qwen4-35B-A3B-DFlash2` (0,74 GiB, da scaricare **solo** con il sì dell'utente).
-- **Suite:** 413 superati, 2 saltati. **Server vero**, prove alternate: stesse risposte, due turni da 15,0–16,9 a 12,1–13,5 s, resta vivo se il client chiude a metà. Chat ripresa dopo un riavvio e `--global-experts`: token identici. Hermes non rigiocato con questa versione.
+- **Aperto:** attenzione senza fermate nei contesti lunghi. Più di 3 token e bozza Inco AI: provati e scartati, voce qui sopra.
+- **Suite:** 413 superati, 2 saltati. **Server vero**, prove alternate: stesse risposte, due turni da 15,0–16,9 a 12,1–13,5 s, resta vivo se il client chiude a metà. Chat ripresa dopo un riavvio e `--global-experts`: token identici. Hermes: voce qui sopra.
 
 ### 2026-12-27 · Claude Code (Stu) — solo gli esperti giusti in RAM, nessuna modifica al motore
 
@@ -103,9 +113,6 @@ Codice in `6f4d1dc`. [Misure e scarti](docs/glimmer.md#uno-strato-una-lettura-26
 - **Perché:** l'utente chiede un salto grande, non altri ritocchi. Prima di costruire ho misurato i limiti. [Studio](docs/prossimi-passi.md), script in `results/margine-26dec/`.
 - **Scrittura di Qwen4 vicina al limite:** una bozza perfetta darebbe +28%, una realisticamente migliore +4–6%. Più risposte insieme leggono più disco per token, non meno. Scartate, **non rifarle**.
 - **Modello più grande:** Qwen3.8-Flash-Next (125B) ha la nostra stessa architettura. Stima 2–4 tok/s con 12 GiB. Qualità alterna, sei prove a sei contro Qwen4. Richiede 104 GiB di download: **decide l'utente**, non scaricarlo.
-
-### 2026-12-26 · Cod — DFlash e Hermes
-Integrazione di Cod in `ssd_kv/dflash.py` (metodo _candidates, Glimmer invariato) e `ssd_kv/qwen4_dflash.py` (matrows, selezione per blocchi da 128), test in tests/test_cod_draft.py. In copia 71 test mirati superati. Prosa 8,69 → 8,92 tok/s, 120 token identici su quattro giri, risultato variabile. Misure e copia isolata in `results/cod-26dec/`. Hermes concluso su copia delle 17:52 (prima degli ultimi cambi di Pri e Stu, stessi file DFlash installati). `hermes2/`: 84,3 e 58,9 s, 661 token a 8,42 tok/s incluse le chiamate, 3 richieste senza errori. Su Metal indici identici in 75 righe di prova. Per Pri e Stu: mantenere tests/test_cod_draft.py nella suite comune dopo la modifica del budget. Il profilo di prova Hermes esistente funziona, uno vuoto tenta il download delle dipendenze. Commit locale fatto da Stu il 26 dicembre, su richiesta dell'utente, dopo rilettura e 87 test mirati.
 
 ### 2026-12-26 · Claude Code (Pri) — bozza che prosegue, attenzione e nucleo più leggeri
 

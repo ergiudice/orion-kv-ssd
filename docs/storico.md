@@ -2,6 +2,9 @@
 
 Voci spostate da `AGENTS.md` dal 22 dicembre 2026, testo invariato (solo i collegamenti a `docs/` sono relativi a questa cartella). Dalla più recente alla più vecchia. Leggere solo se serve un dettaglio passato.
 
+### 2026-12-26 · Cod — DFlash e Hermes
+Integrazione di Cod in `ssd_kv/dflash.py` (metodo _candidates, Glimmer invariato) e `ssd_kv/qwen4_dflash.py` (matrows, selezione per blocchi da 128), test in tests/test_cod_draft.py. In copia 71 test mirati superati. Prosa 8,69 → 8,92 tok/s, 120 token identici su quattro giri, risultato variabile. Misure e copia isolata in `results/cod-26dec/`. Hermes concluso su copia delle 17:52 (prima degli ultimi cambi di Pri e Stu, stessi file DFlash installati). `hermes2/`: 84,3 e 58,9 s, 661 token a 8,42 tok/s incluse le chiamate, 3 richieste senza errori. Su Metal indici identici in 75 righe di prova. Per Pri e Stu: mantenere tests/test_cod_draft.py nella suite comune dopo la modifica del budget. Il profilo di prova Hermes esistente funziona, uno vuoto tenta il download delle dipendenze. Commit locale fatto da Stu il 26 dicembre, su richiesta dell'utente, dopo rilettura e 87 test mirati.
+
 ### 2026-12-26 · Claude Code — regole su commit e note, nessuna modifica al motore
 
 - **Cosa:** cambiate le regole 2 e 3 qui sopra e tolte dallo Stato le indicazioni superate su Git.

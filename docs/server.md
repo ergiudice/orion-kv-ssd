@@ -182,6 +182,19 @@ Hermes manda 19 strumenti e circa 48.000 caratteri di istruzioni. Il contesto lo
 
 Con la [lettura dei file](qwen4.md#file-letti-in-una-chat-aperta) del 26 dicembre anche i passi 8–17 scendono, da 232 a 185 s (−20%): 12–29 s l'uno invece di 16–33, stesse risposte. Una prova per versione, ripartendo dal passo 7 (`results/file-26dec/rigioca.py`). Gli altri passi non sono stati rigiocati. I passi 25–33 ripartono da una lettura unica di 49.498 token, quindi il testo può differire da quello dal vivo: gli ultimi bit dipendono da come il prompt è diviso.
 
+**Con la [GPU senza fermate](qwen4.md#gpu-senza-fermate-27-dicembre-2026) del 27 dicembre**, richieste registrate, risposte identiche fra le versioni, prima lettura esclusa (`results/bozza-27dec/rigioca.py`):
+
+| | 26 dicembre | 27 dicembre | 27 dicembre, [bozza Inco AI](qwen4.md#la-bozza-riaddestrata-da-inco-ai-provata-e-scartata) |
+|---|---:|---:|---:|
+| Passi 2–7, due prove per versione | 93 e 94 s | 94 e 85 s | 97 e 86 s |
+| Passi 1–7, scrittura | 14,6 e 14,5 tok/s | 15,0 e 16,8 | 14,9 e 16,7 |
+| Passi 19–21, contesto oltre 44.000 token | 113 s, una prova | 107 e 109 s | 107 e 111 s |
+| Passi 18–21, scrittura | 13,3 tok/s | 13,6 e 12,9 | 13,8 e 13,3 |
+
+Il guadagno è molto più piccolo che nelle chat: circa il 10% in scrittura nei passi brevi, nessuno misurabile in quelli lunghi. Hermes riscrive molto testo già presente, e lì Orion verifica più di tre token insieme.
+
+Dal vivo, stessi due compiti: 150 e 1.353 s, 34 richieste senza errori fino a 60.109 token, 13.797 token scritti a 14,5 al secondo. L'errore è trovato e corretto, i 14 test dei due compiti passano. Due difetti nel lavoro di Qwen4: ha lasciato nel file tre copie inutili di un metodo, e non ha detto che nella suite completa 3 test fallivano (almeno due perché la copia di prova non ha i modelli). Non dipendono dalla versione del motore: rifacendo le prime 23 richieste dall'inizio con quello del 26 dicembre, ogni risposta ha lo stesso numero di token di quella dal vivo, e i passi con le copie, rigiocati con entrambi, danno lo stesso testo.
+
 Con macOS 27 e il Mac sotto carico, `hermes` da solo può fermarsi con «Gateway starting: deadline»: launchd rimanda l'avvio del suo processo di servizio. L'avvio di Orion lo fa partire direttamente, anche per l'app desktop. Dal Terminale basta aprire prima `hermes gateway run --quiet --idle-exit --sessions-only` in un'altra finestra.
 
 ## Unsloth Studio
