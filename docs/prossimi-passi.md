@@ -175,6 +175,18 @@ Su 160 domande (40 per prova, le stesse nelle due versioni) Qwen4 ripassava negl
 
 Guadagna 1,25 punti: 5 domande corrette in più e 3 in meno, compatibile con il caso (p = 0,73), con il 10% di tempo in più. Ha ripassato 5.184 parole e ne ha cambiate 1.851. Con 160 domande un effetto piccolo non si può escludere.
 
+### Adattatore pubblico a giri variabili: provato e scartato
+
+L'adattatore di rapid-mlx (Apache 2.0) su 60 domande, 20 per prova, formato di chat ufficiale, le stesse nelle tre versioni. Regola scritta prima: almeno il 25% di token in meno di «high», non più di «low», al massimo una risposta giusta in meno. Con i giri spenti dà gli stessi bit del motore.
+
+| Ragionamento | Giuste | Token scritti | Secondi per risposta |
+|---|---:|---:|---:|
+| «high» | 59/60 | 27.492 | 25,1 |
+| «high» con l'adattatore | 59/60 | 26.167 | 45,3 |
+| «low» | 57/60 | 20.682 | 18,8 |
+
+Scrive solo il 5% di token in meno e impiega l'80% di tempo in più. Le risposte giuste sono le stesse. Il codice è una prova esterna al motore, quindi una versione ottimizzata costerebbe meno, ma il risparmio di token resta lontano dalla soglia.
+
 ## Motori veloci e conversazione su SSD, letti il 28 dicembre 2026
 
 Solo lettura di codice e documenti, nessun programma eseguito. I numeri sono dei loro autori.
