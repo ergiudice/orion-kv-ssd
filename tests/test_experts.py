@@ -455,6 +455,20 @@ def test_the_budget_leaves_room_for_matrices_not_read_yet(monkeypatch):
         bank.close()
 
 
+def test_a_very_long_conversation_leaves_room_for_a_second_index(monkeypatch):
+    """At 512K tokens the copy a decode step makes took the process over 8 GiB."""
+    bank = _bank(monkeypatch, False)
+    try:
+        bank.resize()
+        alone = bank.limit
+        for index, room in ((80 << 20, 0), (160 << 20, 0), (320 << 20, 160 << 20)):
+            bank.index = index
+            bank.resize()
+            assert abs(alone - bank.limit - room) <= sum(bank.sizes)
+    finally:
+        bank.close()
+
+
 def test_a_message_leaves_room_for_the_experts_it_is_lent(monkeypatch):
     bank = _bank(monkeypatch, False)
     try:

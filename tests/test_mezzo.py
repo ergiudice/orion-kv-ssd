@@ -1,0 +1,129 @@
+"""Prompts of hundreds of thousands of tokens: read in pieces, and with the
+groups to attend to chosen without sorting them. Same bits either way."""
+import os
+
+import mlx.core as mx
+import numpy as np
+import pytest
+
+from ssd_kv.cache import PagedKV
+from ssd_kv.pieces import Pieces
+from ssd_kv.pipeline import DecodePipeline
+from ssd_kv.qsa import SparseLayer, _sorted_groups, _top_groups
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="Metal")
+@pytest.mark.parametrize("width", [3, 512, 700, 1023, 1025, 12290])
+@pytest.mark.parametrize("kind", ["spread", "ties", "zeros", "rising", "bunched"])
+def test_best_groups_without_sorting(width, kind):
+    rng = np.random.default_rng(width)
+    shape = 6, width
+    scores = {"spread": lambda: rng.gamma(2, 1, shape),
+              "ties": lambda: rng.integers(0, 40, shape) / 8,
+              "zeros": lambda: np.maximum(rng.normal(-2.4, 1, shape), 0),
+              "rising": lambda: np.sort(rng.random(shape), 1),
+              "bunched": lambda: rng.random(shape) * (np.arange(width) % 6000 < 600)}[kind]()
+    valid = rng.integers(max(1, width - 900), width + 1, 6)
+    valid[:3] = width, min(width, 300), 1
+    scores, valid, take = mx.array(scores.astype(np.float32)), mx.array(valid), min(width, 512)
+    got, ref = _top_groups(scores, take, valid), _sorted_groups(scores, take, valid)
+    assert np.array_equal(np.asarray(got), np.asarray(ref))
+
+
+def test_pieces_give_back_what_they_took_and_refuse_damage():
+    rng = np.random.default_rng(1)
+    k, v = (rng.integers(0, 1 << 15, (20000, 2, 256), np.uint16).view(np.float16) for _ in range(2))
+    pieces = Pieces(2, 20000)
+    try:
+        for rows in (9000, 9001, 20000):
+            pieces.write(1, k[:rows], v[:rows])
+        out = [np.empty_like(k), np.empty_like(v)]
+        pieces.read(1, *out)
+        assert out[0].tobytes() == k.tobytes() and out[1].tobytes() == v.tobytes()
+        assert pieces.rows == [0, 20000]
+        os.pwrite(pieces.file.fileno(), b"\1\2\3\4", pieces._at(1, 1, 9500))
+        with pytest.raises(OSError):
+            pieces.read(1, *out)
+    finally:
+        pieces.close()
+
+
+@pytest.mark.parametrize("bits", [16, "mixed"])
+@pytest.mark.parametrize("cuts", [(512, 1024), (2560,), (1536, 2048, 2560)])
+def test_a_layer_read_in_pieces_has_the_bits_of_one_pass(cuts, bits):
+    rng = np.random.default_rng(7)
+    d, total = 64, 3000
+    shapes = {"indexer.k_proj": (128, d), "indexer.q_proj": (512, d), "attn_k": (512, d),
+              "attn_v": (512, d), "attn_q": (8192, d), "attn_output": (d, 4096)}
+    weights = {k: mx.array((rng.standard_normal(s) / np.sqrt(s[1])).astype("f2")) for k, s in shapes.items()}
+    ones = {n: mx.ones(n, dtype=mx.float16) for n in (128, 256)}
+    w = lambda name: weights.get(name, ones[256 if name.startswith("attn") else 128])
+    x = mx.array(rng.standard_normal((total, d)).astype("f2"))
+    tiles = [x[a:a+512] for a in range(0, total, 512)]
+    opts = dict(layers=1, heads=2, dim=256, page_tokens=32, ram_bytes=1 << 20,
+                disk_bytes=64 << 20, context=4096, ssd_bits=bits)
+    with PagedKV(**opts) as one, PagedKV(**opts) as two:
+        whole = SparseLayer(3, w, one, DecodePipeline(one, 0, False))
+        ref = mx.concatenate(whole(tiles, False))
+        split, pieces = SparseLayer(3, w, two, DecodePipeline(two, 0, False)), Pieces(1, total)
+        split.pieces, out, edges = pieces, [], (0, *cuts, total)
+        try:
+            for a, b in zip(edges, edges[1:]):
+                pieces.last = b == total
+                out += split([x[j:min(b, j+512)] for j in range(a, b, 512)], False)
+        finally:
+            pieces.close()
+        assert np.asarray(mx.concatenate(out)).tobytes() == np.asarray(ref).tobytes()
+        assert np.asarray(split.bank).tobytes() == np.asarray(whole.bank).tobytes()
+        assert one.store.written == two.store.written
+        assert one.store.raw_read(0, one.store.written) == two.store.raw_read(0, two.store.written)
+        assert one.hot[:, :1].tobytes() == two.hot[:, :1].tobytes()
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="Metal")
+@pytest.mark.parametrize("size", [24, 70, 1000])
+def test_a_copy_smaller_than_the_conversation_changes_no_bit(monkeypatch, size):
+    """Pages come and go as they are asked for, in single steps, several rows
+    at once, across page spills and after going back."""
+    from functools import partial
+    from ssd_kv import qsa, qsa_mirror
+    monkeypatch.setattr(qsa, "top_tokens", partial(qsa.top_tokens, budget=64))    # 16 groups a row
+    rng = np.random.default_rng(5)
+    d, first, total = 64, 3100, 3290
+    shapes = {"indexer.k_proj": (128, d), "indexer.q_proj": (512, d), "attn_k": (512, d),
+              "attn_v": (512, d), "attn_q": (8192, d), "attn_output": (d, 4096)}
+    weights = {k: mx.array((rng.standard_normal(s) / np.sqrt(s[1])).astype("f2")) for k, s in shapes.items()}
+    ones = {n: mx.ones(n, dtype=mx.float16) for n in (128, 256)}
+    w = lambda name: weights.get(name, ones[256 if name.startswith("attn") else 128])
+    x = mx.array(rng.standard_normal((total, d)).astype("f2"))
+    opts = dict(layers=1, heads=2, dim=256, page_tokens=32, ram_bytes=1 << 20,
+                disk_bytes=64 << 20, context=8192, ssd_bits="mixed")
+    one = lambda key, v: v @ w(key).T
+    many = lambda key, vs: [v @ w(key).T for v in vs]
+    with PagedKV(**opts) as a, PagedKV(**opts) as b:
+        plain, s = (SparseLayer(3, w, c, DecodePipeline(c, 0, False)) for c in (a, b))
+        mirror = b.store.mirror = qsa_mirror.MixedMirror(b)
+        mirror.n = size
+        tiles = [x[j:min(first, j+512)] for j in range(0, first, 512)]
+        plain(tiles, False), s(tiles, False)
+        ref = []
+        for i in range(first, total):
+            ref.append(np.asarray(plain([x[i:i+1]], True, project=one)[0]))
+            plain.commit()
+        start = s.bank, s.tail, b.store.written, b.hot.copy(), b.cold_count(first)
+        for turn in range(2):       # the second time after going back
+            i = first
+            while i < total:
+                room = min(32 - i % 32, total - i, (1, 3, 32)[(i + turn) % 3])
+                out, after = s.verify([x[j:j+1] for j in range(i, i+room)], many)
+                for j in range(room):
+                    np.testing.assert_array_equal(np.asarray(out[j]), ref[i+j-first])
+                s.bank, s.tail = after[-1]
+                i += room
+            assert a.store.written == b.store.written
+            s.bank, s.tail = start[:2]
+            b.store.rewind(start[2])
+            b.positions[0], b.hot[:] = first, start[3]
+            mirror.rewind(start[4])
+        assert (mirror.places[0] is None) == (size == 1000)
+        assert size != 70 or 0 < mirror.missed < mirror.asked

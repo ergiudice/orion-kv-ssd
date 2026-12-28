@@ -1,6 +1,10 @@
 """Causal group selection and compact KV gathers for the Qwen4 text path."""
+from collections import deque
+
 import mlx.core as mx
 import numpy as np
+
+from .pieces import room
 
 
 def norm(x, weight):
@@ -15,11 +19,109 @@ def rope(x, offset):
                         scale=1., offset=offset).swapaxes(0, 1)
 
 
-def _top_groups(scores, take):
-    """The `take` best groups per row, ascending. Ties at the cutoff keep the
-    highest indices, as omlx's QSA kernel does. argpartition leaves them
-    unspecified (58 of 307,200 prefill rows tie at 32K), and the chosen set
-    changes the attention output."""
+# The best groups of one row, without sorting the row: at 512K tokens a row has
+# 131,072 scores for 512 places, and sorting them took 23 ms every 64 tokens.
+# Each thread looks at one stretch of the row. The k-th largest of the 1,024
+# maxima is a floor that nearly every other score stays under; what is left is
+# counted byte by byte from the top, as a radix selection does (RadiK, arXiv
+# 2501.14336), until only the k-th score remains. Scores are never negative, so
+# their bits are in the same order as their values.
+_SELECT_SOURCE = """
+    constexpr uint T = 1024;
+    threadgroup uint most[T], above[T], equal[T];
+    threadgroup atomic_uint bins[256];
+    threadgroup uint found[2];
+    const uint t = thread_position_in_threadgroup.x, row = threadgroup_position_in_grid.x;
+    const uint width = scores_shape[1], n = min(uint(valid[row]), width), take = TAKE;
+    const uint k = min(n, take);
+    device const uint* score = reinterpret_cast<device const uint*>(scores) + row*width;
+    device int* place = out + row*take;
+    const uint first = uint(ulong(n)*t/T), last = uint(ulong(n)*(t+1)/T);
+    uint top = 0;
+    for (uint i = first; i < last; i++) top = max(top, score[i]);
+    most[t] = top;
+    uint low = 0;
+    // Round 0 selects among the maxima, round 1 among the scores from there up.
+    for (int round = n >= T ? 0 : 1; round < 2; round++) {
+        uint prefix = 0, need = k;
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (t < 256) atomic_store_explicit(&bins[t], 0, memory_order_relaxed);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            const uint high = shift == 24 ? 0 : prefix >> (shift+8);
+            if (round == 0) {
+                if (shift == 24 || most[t] >> (shift+8) == high)
+                    atomic_fetch_add_explicit(&bins[(most[t] >> shift) & 255], 1, memory_order_relaxed);
+            } else if (top >= low) {
+                for (uint i = first; i < last; i++) {
+                    const uint s = score[i];
+                    if (s >= low && (shift == 24 || s >> (shift+8) == high))
+                        atomic_fetch_add_explicit(&bins[(s >> shift) & 255], 1, memory_order_relaxed);
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (t == 0) {
+                uint left = need;
+                int b = 255;
+                for (; b > 0; b--) {
+                    const uint c = atomic_load_explicit(&bins[b], memory_order_relaxed);
+                    if (c >= left) break;
+                    left -= c;
+                }
+                found[0] = uint(b); found[1] = left;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            prefix |= found[0] << shift; need = found[1];
+        }
+        // `need` of the scores equal to the k-th are still wanted.
+        low = prefix;
+        found[1] = need;
+    }
+    uint more = 0, same = 0;
+    if (top >= low) for (uint i = first; i < last; i++) { more += score[i] > low; same += score[i] == low; }
+    above[t] = more; equal[t] = same;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (t == 0) {
+        // Ties go to the highest positions: hand them out from the end, then
+        // turn the counts into where each thread writes.
+        uint left = k ? found[1] : 0;
+        for (int i = T-1; i >= 0; i--) { const uint c = min(left, equal[i]); equal[i] = c; left -= c; }
+        uint at = 0;
+        for (uint i = 0; i < T; i++) { const uint c = above[i]+equal[i]; above[i] = at; at += c; }
+        for (uint i = k; i < take; i++) place[i] = -1;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint at = above[t], skip = same-equal[t];
+    if (top >= low) for (uint i = first; i < last; i++) {
+        const uint s = score[i];
+        if (s > low) place[at++] = int(i);
+        else if (s == low) { if (skip) skip--; else place[at++] = int(i); }
+    }
+"""
+_select = None
+
+
+def _top_groups(scores, take, valid):
+    """The `take` best of the first valid[row] groups of each row, ascending,
+    then -1 where there are fewer. Ties at the cutoff keep the highest
+    indices, as omlx's QSA kernel does: argpartition leaves them unspecified
+    (58 of 307,200 prefill rows tie at 32K), and the chosen set changes the
+    attention output. Scores are zero or more."""
+    global _select
+    if not mx.metal.is_available():
+        return _sorted_groups(scores, take, valid)
+    if _select is None:
+        _select = mx.fast.metal_kernel(name="qsa_top_groups", input_names=["scores", "valid"],
+                                       output_names=["out"], source=_SELECT_SOURCE)
+    return _select(inputs=[mx.contiguous(scores), mx.contiguous(mx.concatenate([valid]*8).astype(mx.int32))],
+                   template=[("TAKE", take)],
+                   grid=(len(scores)*1024, 1, 1), threadgroup=(1024, 1, 1),
+                   output_shapes=[(len(scores), take)], output_dtypes=[mx.int32])[0]
+
+
+def _sorted_groups(scores, take, valid):
+    """Reference for _top_groups."""
+    scores = mx.where(mx.arange(scores.shape[-1])[None] < valid[:, None], scores, -mx.inf)
     kth = -mx.partition(-scores, take-1, axis=-1)[:, take-1:take]
     above = scores > kth
     equal = scores == kth
@@ -32,7 +134,7 @@ def _top_groups(scores, take):
     slot = mx.where(chosen, mx.cumsum(chosen.astype(mx.int32), axis=-1) - 1, take)
     index = mx.broadcast_to(mx.arange(scores.shape[-1], dtype=mx.int32), scores.shape)
     out = mx.put_along_axis(mx.zeros((scores.shape[0], take + 1), mx.int32), slot, index, axis=-1)
-    return out[:, :take]
+    return mx.where(out[:, :take] < valid[:, None], out[:, :take], -1)
 
 
 def each(x, m):
@@ -58,10 +160,7 @@ def top_tokens(query, bank, offset, budget=2048, apart=False):
     complete = count // 4
     query, keys = query.astype(mx.float32), bank.astype(mx.float32).T
     scores = mx.maximum(each(query, keys) if apart else query @ keys, 0).sum(axis=1)
-    scores = mx.where(mx.arange(bank.shape[0])[None] < complete, scores, -mx.inf)
-    take = min(bank.shape[0], budget // 4)
-    groups = _top_groups(scores, take)
-    groups = mx.where(groups < complete, groups, -1)
+    groups = _top_groups(scores, min(bank.shape[0], budget // 4), mx.minimum(complete[:, 0], bank.shape[0]))
     ids = (groups[..., None]*4 + mx.arange(4)).reshape(n, -1)
     tail = complete*4 + mx.arange(3)
     return mx.concatenate([ids, mx.where(tail < count, tail, -1)], axis=1)
@@ -210,18 +309,6 @@ def compact(cache, pipeline, layer, k, v, indices):
     return k, v, mx.array(local.astype(np.int32))
 
 
-def write_held(cache, layers):
-    """Write the rows a continuation held back, page by page across layers,
-    in the order the KV file interleaves them past the prefix."""
-    rows = [tuple(np.concatenate(z) for z in zip(*layer.held)) for layer in layers]
-    for layer in layers:
-        layer.held = None
-    page = cache.page
-    for j in range(0, len(rows[0][0]), page):
-        for number, (k, v) in enumerate(rows):
-            cache.append(number, k[j:j+page].swapaxes(0, 1), v[j:j+page].swapaxes(0, 1))
-
-
 class SparseLayer:
     def __init__(self, number, weight, cache, pipeline):
         self.w = weight
@@ -231,7 +318,7 @@ class SparseLayer:
         self.tail = None
         self.bank = None
         self.pending = None
-        self.held = None
+        self.pieces = None      # pieces.Pieces, while a prompt is read in pieces
         # K/V as a prefill had them, before the file rounds them: what
         # Qwen4.extend goes on from. None at any other time.
         self.exact = None
@@ -288,12 +375,14 @@ class SparseLayer:
     def _attend_one(self, q, k, v, ids, pos):
         """One new token over the cached history, at the cache's current position."""
         mirror = self.cache.store.mirror
-        if mirror is not None and 0 < self.cache.cold_count(pos) <= mirror.n:
+        if mirror is not None and mirror.serves(pos):
             keys, values = mirror.gather(self.layer,k,v,ids)
-            return mx.fast.scaled_dot_product_attention(
+            h = mx.fast.scaled_dot_product_attention(
                 q[:, :, None, :], keys.swapaxes(0, 1)[None],
                 values.swapaxes(0, 1)[None], scale=1/16,
                 mask=(ids >= 0)[:,None,None,:])[:, :, 0]
+            mirror.reader[self.layer] = h
+            return h
         keys, values, ids = compact(self.cache, self.pipeline, self.layer, k, v, ids)
         return attend(q, keys, values, ids)
 
@@ -321,7 +410,7 @@ class SparseLayer:
             # The first token of a page sends the oldest page in the hot ring to
             # the file, rounded: only the others see the same history.
             pos, some = self.cache.positions[self.layer], parts[:1]
-            copied = mirror is not None and 0 < self.cache.cold_count(pos) <= mirror.n
+            copied = mirror is not None and mirror.serves(pos)
             if pos % self.cache.page and copied:
                 some = parts[:self.cache.page - pos % self.cache.page]
             del parts[:len(some)]
@@ -363,21 +452,56 @@ class SparseLayer:
         k, v = self._kv(x, pos, each)
         return [tuple(y[r:r+1] for y in (q, gate, k, v, ids)) for r in range(n)], after
 
-    def _attend_rows(self, rows):
+    def _attend_rows(self, rows, newest=None):
         """_attend_one for the last tokens of the cache, all in the same page,
         bit for bit: every key they read is unpacked once, and one dispatch
         serves them all (results/righe-26dec/)."""
+        mirror, newest = self.cache.store.mirror, newest or rows[-1][2:4]
         ids = [np.asarray(p[4])[0] for p in rows]
         table = np.full((len(rows), max(map(len, ids))), -1, np.int32)
         for row, some in zip(table, ids):
             row[:len(some)] = some
         used = np.zeros(self.cache.positions[self.layer], bool)
         used[table[table >= 0]] = True
+        if len(rows) > 1 and len(np.unique(np.flatnonzero(used) // self.cache.page)) > mirror.n:
+            half = len(rows) // 2       # together they ask for more pages than it holds
+            return mx.concatenate([self._attend_rows(rows[:half], newest), self._attend_rows(rows[half:], newest)])
         place = np.cumsum(used, dtype=np.int32) - 1
-        keys, values = self.cache.store.mirror.gather(
-            self.layer, *rows[-1][2:4], mx.array(np.flatnonzero(used).astype(np.int32))[None])
-        return attend(mx.concatenate([p[0] for p in rows]), keys, values,
-                      mx.array(np.where(table < 0, -1, place[table])))
+        keys, values = mirror.gather(
+            self.layer, *newest, mx.array(np.flatnonzero(used).astype(np.int32))[None])
+        h = attend(mx.concatenate([p[0] for p in rows]), keys, values,
+                   mx.array(np.where(table < 0, -1, place[table])))
+        mirror.reader[self.layer] = h
+        return h
+
+    def _history(self, pos, out):
+        """The K and V of the `pos` tokens before a prompt, for its attention."""
+        if self.exact is not None:
+            for z, x in zip(out, self.exact):
+                z[:pos] = x
+            self.exact = None
+        elif self.pieces is not None and self.pieces.rows[self.layer]:
+            self.pieces.read(self.layer, *out)
+        elif pos:
+            # A continuation: the history comes back from the cache exactly
+            # as the decode path reads it (cold pages, then the hot ring).
+            blocks, at, some = self.cache.blocks(
+                self.layer, pages=list(range(self.cache.cold_count(pos))), lazy=True), 0, []
+            while True:
+                b = next(blocks, None)
+                if b is not None:
+                    some.append(b if isinstance(b, mx.array) else mx.array(b))
+                if some and (b is None or len(some) == 256):
+                    kv = mx.concatenate(some, axis=2).swapaxes(1, 2)
+                    mx.eval(kv)
+                    kv, some = np.asarray(kv), []
+                    for z, x in zip(out, kv):
+                        z[at:at+len(x)] = x
+                    at += len(kv[0])
+                if b is None:
+                    break
+            if at != pos:
+                raise RuntimeError("Storia KV incompleta")
 
     def __call__(self, tiles, decode, project=None, keep=False):
         def linear(key,x):
@@ -388,31 +512,20 @@ class SparseLayer:
 
         if not decode:
             # Build the layer once. Each tile sees only its causal prefix.
-            parts = []
-            offset = pos
-            self.held = [] if pos else None
-            if self.exact is not None:
-                parts.append(tuple(mx.array(x) for x in self.exact))
-                self.exact = None
-            elif pos:
-                # A continuation: the history comes back from the cache exactly
-                # as the decode path reads it (cold pages, then the hot ring).
-                history = [b if isinstance(b, mx.array) else mx.array(b) for b in
-                           self.cache.blocks(self.layer, pages=list(range(self.cache.cold_count(pos))),
-                                             lazy=True)]
-                history = mx.concatenate(history, axis=2)
-                parts.append((history[0].swapaxes(0, 1), history[1].swapaxes(0, 1)))
-                mx.eval(*parts[-1])
-                del history
+            offset, end = pos, pos + sum(map(len, tiles))
+            (all_k, all_v), host = room(end)
+            self._history(pos, host)
             for x in tiles:
-                parts.append(kv(x, offset))
-                mx.eval(*parts[-1])
+                rows = kv(x, offset)
+                mx.eval(rows)
+                for z, y in zip(host, rows):
+                    z[offset:offset+len(x)] = np.asarray(y)
                 offset += len(x)
-            all_k, all_v = (mx.concatenate(seq) for seq in zip(*parts))
-            mx.eval(all_k, all_v)
+            if self.pieces is not None and not self.pieces.last:
+                self.pieces.write(self.layer, *host)
             if keep:
                 self.exact = np.array(all_k), np.array(all_v)
-            del parts
+            del host
         out = []
         for x in tiles:
             query = self.index(x, pos)
@@ -433,10 +546,13 @@ class SparseLayer:
                 else:
                     # Selection in chunks of 64 rows (the GEMM shape fixes the
                     # scores), attention for the whole tile: rows are independent.
-                    parts = []
+                    parts, running, bank = [], deque(), self.bank.astype(mx.float32)
                     for j in range(0, len(x), 64):
-                        parts.append(top_tokens(query[j:j+64], self.bank, pos+j))
-                        mx.eval(parts[-1])
+                        parts.append(top_tokens(query[j:j+64], bank, pos+j))
+                        mx.async_eval(parts[-1])
+                        running.append(parts[-1])
+                        if len(running) > 1:    # their scores: 150 MiB each at 512K tokens
+                            mx.eval(running.popleft())
                     h = attend(q, keys, values, mx.concatenate(parts))
             y = linear("attn_output",(h * mx.sigmoid(gate)).reshape(-1, 4096))
             out.append(y)
@@ -446,12 +562,6 @@ class SparseLayer:
             mx.eval(y, k, v)
             page = self.cache.page
             host_k, host_v = np.asarray(k), np.asarray(v)
-            if self.held is not None:
-                # Continuation: past the prefix the file interleaves layers page
-                # by page, so Qwen4.forward writes every layer's rows at the end.
-                self.held.append((host_k, host_v))
-                pos += len(x)
-                continue
             for j in range(0, len(x), page):
                 self.cache.append(self.layer, host_k[j:j+page].swapaxes(0, 1),
                                   host_v[j:j+page].swapaxes(0, 1))

@@ -137,8 +137,7 @@ class SharedPrefix:
             c.index.decisions.clear()
         if self.qwen:
             if c.store.mirror is not None:
-                mirror = c.store.mirror
-                mirror.used[:] = [min(self.cold, mirror.n)] * len(c.positions)
+                c.store.mirror.rewind(self.cold)
             del s.tokens[len(self.ids):]
             del s.expert_counts[self.expert_count:]
             s.states = self.states.copy()

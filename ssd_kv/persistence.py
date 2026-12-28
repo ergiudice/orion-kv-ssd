@@ -162,7 +162,8 @@ def _read_file(f, key, cache, n):
 def _restore_mirror(store, cold):
     # Rebuild the packed GPU mirror from CRC-checked rows, never from untrusted
     # indices or a second saved copy. Avoid polluting inference read counters.
-    if store.mirror is None:
+    # Past its size the mirror fetches what the attention asks for.
+    if store.mirror is None or cold > store.mirror.n:
         return
     step = max(1, _BLOCK // store.record_bytes)
     prefix = min(cold, store.prefix_pages)
@@ -174,7 +175,6 @@ def _restore_mirror(store, cold):
                 row = store._verify(buf, j*store.record_bytes, layer, start+j)
                 store.mirror.append(layer, start+j, row)
     # Pages written after the first prompt: every layer of a page, then the next.
-    cold = min(cold, store.mirror.n)
     step = max(1, step // store.layers)
     for start in range(prefix, cold, step):
         count = min(step, cold-start) * store.layers

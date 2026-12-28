@@ -137,3 +137,18 @@ Chiesta dall'utente dopo la prova di Hermes. Quando è stata scritta non toccava
 | [CCAMoE](https://arxiv.org/abs/2611.28550) | bozza fatta con gli esperti già in memoria | abbiamo già una bozza che indovina l'84% delle prime parole |
 | [Sparrow](https://github.com/YanTianlong-01/sparrow), [Astronomical](https://github.com/aosama/astronomical), [qwen4-35b-16gb-mac](https://github.com/jason-huanghao/qwen4-35b-16gb-mac) | 34–50 tok/s con 8–12 GB | altri chip. Il primo e il terzo preferiscono gli esperti in RAM: cambia le risposte |
 | [Capacity-Law](https://arxiv.org/abs/2612.15529) | 235B da SSD su un PC da 32 GB: 0,3–0,4 tok/s | conferma che i modelli enormi restano fuori portata |
+
+## Ripetere gli strati centrali («looping»), 28 dicembre 2026
+
+Studio, nessuna modifica al motore. Un modello «looped» fa passare il testo più volte negli stessi strati centrali prima di rispondere. È «dinamico» se decide parola per parola quante volte ripetere, come [Think-at-Hard](https://arxiv.org/abs/2511.08577), che però richiede di addestrare un componente che decide e un adattamento dei pesi.
+
+Per Qwen4-35B-A3B esistono versioni a **numero fisso** di giri: gli strati 12–27 passano 2 o 3 volte, con un piccolo adattatore addestrato ([analisi di Matthew D. White](https://matthewdwhite.substack.com/p/the-looped-qwen4-rush-retrofits-vs), che raccoglie dichiarazioni e verifiche altrui).
+
+| | Dichiarato da chi le pubblica | Verifiche indipendenti |
+|---|---|---|
+| LiveCodeBench | 48,3 → 66,7% su 60 problemi | nessun vantaggio: 73,17 → 73,08 su 1.066 coppie |
+| Velocità | 44–46% dell'originale | circa 2,1 volte più lento |
+| Giri senza adattatore, uso di strumenti | – | 0 su 120, contro 112 dell'originale |
+
+- **Costo in Orion, stima:** 72 passaggi di strato invece di 40, e la conversazione di 4 dei 10 strati QSA salvata tre volte: 18 copie di strato invece di 10.
+- **Decisione:** non integrarlo. Cambia le risposte, dimezza circa la velocità e il guadagno non è confermato. Da riguardare se esce un modello addestrato dall'inizio per ripetere, con prove indipendenti.

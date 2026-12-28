@@ -71,16 +71,18 @@ def test_qsa_partial_tail_and_causality():
 
 
 def test_qsa_cutoff_ties_keep_most_recent_groups():
-    from ssd_kv.qsa import _top_groups
+    from ssd_kv.qsa import _sorted_groups, _top_groups
     scores = mx.array([[5., 1., 3., 3., 0., 3.],
-                       [2., 2., 2., 2., -mx.inf, -mx.inf],
+                       [2., 2., 2., 2., 7., 7.],
                        [9., 8., 7., 6., 5., 4.]])
-    groups = np.asarray(_top_groups(scores, 3)).tolist()
+    valid = mx.array([6, 4, 6])
+    groups = np.asarray(_top_groups(scores, 3, valid)).tolist()
+    assert groups == np.asarray(_sorted_groups(scores, 3, valid)).tolist()
     assert groups == [[0, 3, 5], [1, 2, 3], [0, 1, 2]]
     rng = np.random.default_rng(0)
     distinct = mx.array(rng.permutation(4096).reshape(2, 2048).astype(np.float32))
     expected = np.sort(np.argsort(-np.asarray(distinct), axis=-1)[:, :512], axis=-1)
-    np.testing.assert_array_equal(np.asarray(_top_groups(distinct, 512)), expected)
+    np.testing.assert_array_equal(np.asarray(_top_groups(distinct, 512, mx.array([2048, 2048]))), expected)
 
 
 def test_compact_sparse_only_requested_pages():
@@ -376,10 +378,9 @@ def test_weighing_experts_in_place_has_the_bits_of_gather_and_sum(groups):
 
 @pytest.mark.parametrize("first,total", [(500, 900), (2000, 2100)])
 def test_qsa_continuation_matches_single_prefill(first, total):
-    # A continuation reads the history back from the cache and writes its
-    # rows after the pass. Dense causal rows and selected rows past 2048 agree
+    # A continuation reads the history back from the cache. Dense causal rows and selected rows past 2048 agree
     # with one prefill up to rounding, and the cache holds the same keys.
-    from ssd_kv.qsa import SparseLayer, write_held
+    from ssd_kv.qsa import SparseLayer
     rng = np.random.default_rng(7)
     d = 64
     shapes = {"indexer.k_proj": (128, d), "indexer.q_proj": (512, d), "attn_k": (512, d),
@@ -398,9 +399,7 @@ def test_qsa_continuation_matches_single_prefill(first, total):
         split = SparseLayer(3, w, two, DecodePipeline(two, 0, False))
         head = split([x[:first]], False)[0]
         tail = split([x[first:first+37], x[first+37:]], False)
-        assert split.held is not None and two.positions[0] == first
-        write_held(two, [split])
-        assert two.positions[0] == total and split.held is None
+        assert two.positions[0] == total
         got = mx.concatenate([head, *tail])
         np.testing.assert_allclose(np.asarray(got, np.float32), np.asarray(ref, np.float32),
                                    atol=2e-2, rtol=2e-2)

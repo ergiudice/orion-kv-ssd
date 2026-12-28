@@ -1,5 +1,4 @@
 """Experimental, batch-one Qwen4-35B-A3B text inference from local GGUF."""
-from contextlib import nullcontext
 from functools import partial
 
 import mlx.core as mx
@@ -12,8 +11,9 @@ from .cache import PagedKV
 from .gguf_weights import Weights
 from .experts import ExpertCache
 from .flow import AHEAD, Lost, ROWS
+from .pieces import Pieces
 from .pipeline import DecodePipeline
-from .qsa import SparseLayer, each, norm, write_held
+from .qsa import SparseLayer, each, norm
 
 MiB = 1 << 20
 
@@ -152,6 +152,10 @@ def route(x, w, wait=True):
 # Tokens that share one pass over a layer's experts: their outputs, 32 KiB a
 # token, wait in memory for the last expert. Fewer when the budget is tight.
 EXPERT_BATCH, EXPERT_OUTPUT = 32768, 8*2048*2
+# A longer prompt is read in pieces of this many tokens (pieces.py): its
+# activations take about 24 KiB a token until its last layer. As many tokens as
+# may share a pass over the experts, which each piece reads again.
+PIECE = EXPERT_BATCH
 # A continuation shorter than this decodes token by token: the prefill path
 # expands nearly every expert of every layer, about 40 s at any length
 # (results/qwen4-chunk-21dec/sizes.log), against about 0.2 s per decode step.
@@ -250,9 +254,7 @@ class Qwen4:
 
     def _mirror(self, context, page, bits, memory_gib):
         if memory_gib:
-            cold = self.cache.cold_count(self.cache.context)
-            if (page == 32 and bits == "mixed" and cold
-                    and (context is None or cold*10*15488 <= 384*MiB)):
+            if page == 32 and bits == "mixed" and self.cache.cold_count(self.cache.context):
                 from .qsa_mirror import MixedMirror
                 self.cache.store.mirror = MixedMirror(self.cache)
 
@@ -552,6 +554,7 @@ class Qwen4:
         try:
             if pages:
                 self.cache.store.expect(*pages)
+            self.bank.index = sum(s.bank.nbytes for s in self.sparse.values() if s.bank is not None)
             self.bank.resize(message=len(tokens) if pages else 0)
             if pages or not self._flows(tokens):
                 out, self.trial = self._through(tokens, wanted, pages, best=best)
@@ -782,15 +785,46 @@ class Qwen4:
             self.commit(1)
             return y
         self.cache.check_step(len(tokens), initial=not self.tokens, span=True)
-        with nullcontext() if decode else self.weights.prefill():
-            return self._pass(tokens, decode, stop_after, keep)
-
-    def _pass(self, tokens, decode, stop_after, keep):
-        """One decode step, or a prompt layer by layer."""
+        if decode:
+            return self._pass(tokens, True, stop_after, keep)
+        cache, start = self.cache, len(self.tokens)
+        whole = len(tokens) <= PIECE or stop_after is not None
+        pieces = None if whole else Pieces(len(self.sparse), start+len(tokens))
         try:
-            if not self.tokens:
-                self.cache.store.prefix_pages = self.cache.cold_count(len(tokens))
+            if not start:
+                cache.store.prefix_pages = cache.cold_count(len(tokens))
                 self.tile = prefill_tile(self.scratch, 2048, streams=4)
+            cache.store.expect(cache.cold_count(start), cache.cold_count(start+len(tokens)))
+            with self.weights.prefill():
+                y = (self._pass(tokens, False, stop_after, keep) if whole else
+                     self._in_pieces(tokens, keep, pieces))
+            if stop_after is None:
+                cache.store.settled()
+            return y
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            if pieces:
+                pieces.close()
+
+    def _in_pieces(self, tokens, keep, pieces):
+        """A long prompt with the memory of a short one, and the bits of one pass."""
+        try:
+            for layer in self.sparse.values():
+                layer.pieces = pieces
+            for at in range(0, len(tokens), PIECE):
+                pieces.last = at+PIECE >= len(tokens)
+                y = self._pass(tokens[at:at+PIECE], False, None, keep and pieces.last, pieces.last)
+            return y
+        finally:
+            for layer in self.sparse.values():
+                layer.pieces = None
+
+    def _pass(self, tokens, decode, stop_after, keep, last=True):
+        """One decode step, or a prompt layer by layer. Without `last` more of
+        the prompt follows, and nobody asks for the logits."""
+        try:
             self.tokens.extend(tokens)
             tiles = []
             for start in range(0, len(tokens), self.tile):
@@ -817,9 +851,8 @@ class Qwen4:
                     return
                 if self.progress and not decode:
                     self.progress(i, self)
-            layers = [self.sparse[i] for i in sorted(self.sparse)]
-            if not decode and layers[0].held is not None:
-                write_held(self.cache, layers)
+            if not last:
+                return
             h = mix(tiles[-1][-1:], self.weights.dense, 'output_hc')
             y = self.weights.matvec('output',h)[0].astype(mx.float32)
             if not mx.all(mx.isfinite(y)).item():

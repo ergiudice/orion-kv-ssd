@@ -73,6 +73,9 @@ class ExpertCache:
         self.step = 0
         self.resume_at = 0
         self.trials = self.successes = 0
+        # Bytes of the attention index: a decode step holds it twice while it
+        # adds a group, 320 MiB more at 512K tokens.
+        self.index = 0
         self.resize(prefill=True)
         if self.banks:
             self.flow = Flow(self)
@@ -91,7 +94,7 @@ class ExpertCache:
         # yet will take their room too (results/picco-26dec).
         mine = self.banks.bytes if self.banks else self.held
         others = footprint()-mine+self.weights.to_come()
-        reserve = others+480*MiB+min(8*message, 256)*2*MiB
+        reserve = others+max(480*MiB, 320*MiB+self.index)+min(8*message, 256)*2*MiB
         if prefill:
             waiting = max(min(waiting, 256*MiB), min(waiting, self.target-others-416*MiB))
             reserve = max(6750*MiB, others+416*MiB+max(waiting, 256*MiB))

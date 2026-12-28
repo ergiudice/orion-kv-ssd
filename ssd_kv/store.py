@@ -87,7 +87,7 @@ class PageStore:
         """Pages start..stop of every layer are about to come layer by layer
         instead of page by page. They go where they always would. Close with
         settled(). Reading one before it is written fails its checksum."""
-        offsets = [self.offset(layer, page) for page in range(start, stop) for layer in range(self.layers)]
+        offsets = sorted(self.offset(layer, page) for page in range(start, stop) for layer in range(self.layers))
         if self.awaited is not None or offsets != [
                 self.written + n*self.record_bytes for n in range(len(offsets))]:
             raise ValueError("Pagine non contigue o sovrascrittura")

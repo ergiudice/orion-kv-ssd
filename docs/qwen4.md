@@ -38,7 +38,7 @@ Con un budget positivo si attivano quattro ottimizzazioni.
 
 L'opzione sperimentale `--packed-reuse` è disponibile in `ssd_kv.qwen4_run`, `ssd_kv.document --model qwen4` e `ssd_kv.server --model qwen4`. Richiede la KV mista. La modalità standard conserva le pagine riutilizzate in FP16. Attivando l'opzione, Orion conserva direttamente i dati compressi già letti dal file e decodifica insieme le pagine richieste per ogni livello. Il formato del file e i prefissi persistenti restano compatibili. Il selettore QSA mantiene tutti i gruppi che avrebbe scelto prima.
 
-Con pagine da 32 token, 10 livelli e 32 MiB disponibili entrano fino a **216 pagine per livello** da 15.488 byte, contro 51 da 65.536 byte in FP16. Il limite riguarda i dati trattenuti. Metadati, memoria temporanea di decodifica e pesi contribuiscono separatamente al picco. Se lo spazio finisce, le pagine meno richieste possono uscire dalla cache e vengono lette di nuovo dal file quando servono. La scelta non riduce il lavoro di prefill. Quando il mirror serve tutte le pagine, il percorso resta quello del mirror.
+Con pagine da 32 token, 10 livelli e 32 MiB disponibili entrano fino a **216 pagine per livello** da 15.488 byte, contro 51 da 65.536 byte in FP16. Il limite riguarda i dati trattenuti. Metadati, memoria temporanea di decodifica e pesi contribuiscono separatamente al picco. Se lo spazio finisce, le pagine meno richieste possono uscire dalla cache e vengono lette di nuovo dal file quando servono. La scelta non riduce il lavoro di prefill. Dal 28 dicembre 2026 la copia in RAM (mirror) serve conversazioni di ogni lunghezza, quindi con la KV mista e un budget `--memory-gib` positivo questa opzione non ha più effetto: resta per `--memory-gib 0`.
 
 ```sh
 .venv/bin/python -m ssd_kv.qwen4_run --benchmark 131072 --tokens 33 --memory-gib 12 --reuse-mib 32 --packed-reuse
@@ -412,6 +412,42 @@ Oltre i 44.000 token la scrittura rallentava. L'attenzione c'entra poco: con gli
 Token identici, anche tornando a un punto messo sul disco (0,9–1,0 s come prima). Leggere 12.000 token da zero resta a 39,5–39,9 s. Nelle chat brevi 195–260 MiB in più agli esperti, velocità invariata entro il rumore. Con Glimmer nessun guadagno misurabile: 1,71 e 1,81 tok/s prima, 1,59 e 1,89 con `MallocLargeCache=0`, stessi token.
 
 **Il guadagno in velocità è piccolo**, circa 4%, perché il disco è solo una parte del tempo. Conta di più quando un passaggio chiede molti esperti: con 976 posti in tutto (24 per strato) un passaggio da 4 token costava 281 ms contro 82 da 3.
+
+**Con Hermes**, 11 richieste vere rigiocate contro il codice della mattina, due prove alternate per versione, risposte identiche (`results/mezzo-27dec/hermes.txt`): oltre 44.000 token la scrittura passa da 18,1 a 20,2–20,9 tok/s e tre richieste da 91–93 a 85 s. Nelle chat brevi nessuna differenza: 82–83 s. Una suite di test di 47 s ha girato durante una delle prove nuove.
+
+## Contesti fino a 524.288 token, 28 dicembre 2026
+
+Mezzo milione di token entra in 8 GiB. Fino al 27 dicembre leggerlo ne avrebbe chiesti almeno 12. M4 da 24 GiB, budget di 8 GiB, DFlash-2 attivo, testo sintetico di verbali in italiano. Script e dati in `results/mezzo-27dec/`.
+
+| Token | Lettura da zero | Picco leggendo | Prima parola di due domande | Scrittura | Picco scrivendo | KV su SSD |
+|---:|---:|---:|---:|---:|---:|---:|
+| 131.072 | 7 min 26 s | 7,16 GiB | 7,1 e 3,5 s | 12,7 e 14,1 tok/s | 7,66 GiB | 0,6 GiB |
+| 262.144 | 16 min 23 s | 7,29 GiB | 9,0 e 5,1 s | 9,7 e 8,7 | 7,77 GiB | 1,25 GiB |
+| 524.288 | 37 min 51 s | 7,96 GiB | 10,2 e 7,3 s | 7,6 e 8,1 | 7,91 GiB | 2,5 GiB |
+
+Una lettura per lunghezza. La scrittura a 131.072 e 524.288 è l'ultima di più prove, quella con il codice definitivo. La conversazione resta salvata: le domande dopo la prima lettura non la rileggono.
+
+**Contro il codice di prima**, stessa conversazione ripresa dal disco:
+
+| Scrittura | Prima | Ora |
+|---|---:|---:|
+| 131.072 token, prove alternate | 4,9–5,8 tok/s | 11,5–12,9 |
+| 262.144, una prova per versione | 5,2–5,3 | 8,7–9,7 |
+| 524.288, una prova per versione | 4,4–4,7 | 7,4–7,9 |
+| KV letta dal disco per token, 131.072 e 524.288 | 22–25 e 30–33 MiB | 0,8–1,3 e 5,8–6,6 MiB |
+
+«Prima» a 262.144 e 524.288 è la versione con la sola lettura a pezzi.
+
+**Risposte.** A 131.072 token stessi token e stessi logits delle risposte salvate il 21 dicembre, 178/178 e 166/166. A 262.144 e 524.288 non esiste un riferimento: le versioni provate danno lo stesso testo fra loro. A 262.144 i dati chiesti sono tutti corretti. **A 524.288 c'è un errore su 18 dati:** la chiave del deposito OR42 è azzurra, la seconda risposta la dice verde come la OR24. La prima risposta, sullo stesso testo, l'aveva detta giusta. Resta da capire se dipende dal modello o dalla KV compressa. Il testo è ripetitivo: non garantisce lo stesso esito su documenti veri.
+
+**Cosa è cambiato**
+
+- **Lettura a pezzi** (`pieces.py`, `Qwen4._in_pieces`). Un prompt passa strato per strato, e le sue attivazioni aspettano in memoria: circa 24 KiB per token. Oltre 32.768 token ora si legge a pezzi di quella misura. Ai pezzi dopo servono K e V esatte, non quelle arrotondate del file: vanno in un file temporaneo senza nome, 20 KiB per token, circa 10 GiB a mezzo milione, con un controllo di integrità. Senza spazio la lettura non parte e lo dice. Stessi bit di una lettura unica.
+- **Scelta dei gruppi senza ordinare** (`qsa._top_groups`). Per ogni token QSA sceglie 512 gruppi fra tutti quelli della conversazione, e prima li ordinava tutti. Ora un nucleo Metal conta i punteggi per fasce, idea di [RadiK](https://arxiv.org/abs/2501.14336) riscritta qui. Stessi indici in 40 prove su 40. Per 64 token: 23,1 → 1,65 ms a 524.288, 5,2 → 1,35 a 131.072.
+- **Copia della KV in RAM a pagine richieste** (`qsa_mirror.py`). La copia compressa tiene 384 MiB. Oltre circa 83.000 token non bastava e si spegneva del tutto: ogni token rileggeva la KV dall'SSD in circa 1.500 letture. Ora contiene le pagine chieste più di recente. Da un token all'altro sono quasi le stesse.
+- **Indice contato nel budget** (`ExpertCache.index`). A ogni passaggio l'indice viene ricopiato, 320 MiB in più a mezzo milione: il picco era 8,24 GiB.
+
+**Limiti.** La prima lettura di mezzo milione di token dura quasi 40 minuti. Le copie larghe restano spente oltre 51.200 token. Oltre 524.288 non è stato provato.
 
 ## Messaggi brevi in una chat aperta
 
