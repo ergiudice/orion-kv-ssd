@@ -29,6 +29,8 @@ I punti 2 e 3 sono raccomandazioni da provare su Orion, non risultati nostri.
 
 **Sulle nostre sessioni registrate** (`pezzi.py`, 186 richieste di Hermes e OpenCode): il testo prodotto dal template del GGUF è identico a quello ufficiale in 186 casi, i token in 121. Le altre 65 dipendono da pochi messaggi che poi restano nella storia: 9 risultati di strumenti che finiscono con un a capo e uno che contiene comandi nel testo, più un caso isolato. Il codificatore ricostruito per la prova dà gli stessi token dell'esempio ufficiale.
 
+**Accenti scomposti e altre scritture** (`segni.py`). La libreria usata dal server unisce le lettere scritte in due pezzi (e + accento) e divide diversamente hindi e arabo vocalizzato, il codificatore ufficiale no. Nessuna differenza nei 463 testi distinti delle nostre sessioni: l'italiano scritto normalmente è uguale.
+
 **Sicurezza.** Uno [studio](https://arxiv.org/abs/2609.35932) inserisce comandi falsi nei risultati degli strumenti. Trattandoli come testo, gli attacchi riusciti calano di 39–66 punti in tre famiglie di modelli su quattro, di 8 su Qwen3-8B. Conta per un agente che legge pagine web e file altrui.
 
 ## Quanto conta il formato
