@@ -10,11 +10,12 @@ import numpy as np
 import psutil
 
 from .budget import pressure_level
-from .flow import Banks, Flow, ROWS
+from .flow import Banks, Flow
 from .qmv import qmm, qmv
 
 MiB = 1 << 20
 GiB = 1 << 30
+BASE_ROWS = 3  # keep space for the common passes even on a small budget
 
 
 def footprint():
@@ -140,7 +141,9 @@ class ExpertCache:
         else:
             # Some slack, or a block would come and go with every fluctuation.
             for i in sorted(range(self.layers), key=banks.room):
-                while banks.room(i) < 8*ROWS or len(banks.empty[i]) < banks.per:
+                # Grow to three rows first across layers. A fourth may use
+                # capacity as it grows, without starving the earlier path.
+                while banks.room(i) < 8*BASE_ROWS or len(banks.empty[i]) < banks.per:
                     if banks.bytes+banks.block(i) > space-128*MiB or not banks.grow(i):
                         break
             self.capacity = [banks.room(i) for i in range(self.layers)]
@@ -345,7 +348,7 @@ class ExpertCache:
                     wanted.append(e)
         return ready, self._fetch(i, wanted, ready, group)
 
-    def expect(self, i, guesses):
+    def expect(self, i, guesses, rows=BASE_ROWS):
         """Read ahead what layer i will probably choose, into places of the
         experts used least. A wrong guess costs a read, never a wrong answer:
         the GPU learns the places only from the choice itself."""
@@ -353,7 +356,7 @@ class ExpertCache:
         for e in dict.fromkeys(guesses):
             if e in bank or e in coming:
                 continue
-            if len(coming) >= self.capacity[i]-8*ROWS:
+            if len(coming) >= self.capacity[i]-8*max(BASE_ROWS, rows):
                 break       # the choice itself must find room, whatever it is
             parts, keep = self._slot(i, e, guesses, len(coming))
             if not keep:

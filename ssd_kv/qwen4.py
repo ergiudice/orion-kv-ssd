@@ -579,7 +579,10 @@ class Qwen4:
     def _through(self, tokens, wanted, pages, flowing=None, best=False):
         """The logits of _rows, and what commit() needs."""
         n = len(self.tokens)
-        cuts = [0] if len(tokens) < SPLIT_MIN else [0, (len(tokens)+1)//2]
+        # Four rows fit in one mailbox. Even without Flow, doing the sparse
+        # attention once avoids a second wait at each sparse layer.
+        single = len(tokens) < SPLIT_MIN or (pages is None and len(tokens) <= ROWS)
+        cuts = [0] if single else [0, (len(tokens)+1)//2]
         tables = self.ngram_rows(self.tokens[-2:]+list(tokens), len(tokens), cuts)
         rows = mx.tile(self.weights.embedding('token_embd', np.asarray(tokens))[:, None], (1, 4, 1))
         trials = [dict(start=n, tokens=list(tokens), ple=None, states={}, index={}, taps={},

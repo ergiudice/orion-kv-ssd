@@ -218,7 +218,7 @@ Stessi bit, budget 8 GiB, versioni alternate (prima, ora, ora, prima). Durante l
 | Messaggio di 150 token | 4,36 e 4,35 s | 3,62 e 3,66 s (−17%) |
 | Testo e codice nuovi con DFlash-2, 300 token, quattro prove per versione | 8,6–8,9 tok/s | 8,6–9,5 tok/s (+4% in media, vicino all'oscillazione fra prove; due delle quattro con i soli gruppi sfalsati) |
 
-- **Due gruppi sfalsati** (`Qwen4._staggered`). Da 4 token in su (`SPLIT_MIN`) la verifica si divide in due gruppi, il secondo uno strato indietro: mentre l'SSD legge gli esperti che mancano a uno, la GPU calcola l'altro. KV e stati ricorrenti arrivano al secondo come se il primo fosse già passato. A parità di testo 4 token scendono del 12%, 6 del 19%, 8 e 16 del 25%. Con 2 o 3 non si guadagna nulla, ed è il caso più comune nel testo nuovo.
+- **Due gruppi sfalsati** (`Qwen4._staggered`). Da 5 token in su (da 4 per la lettura con pagine, `SPLIT_MIN`) la verifica si divide in due gruppi, il secondo uno strato indietro: mentre l'SSD legge gli esperti che mancano a uno, la GPU calcola l'altro. KV e stati ricorrenti arrivano al secondo come se il primo fosse già passato. A parità di testo 4 token scendono del 12%, 6 del 19%, 8 e 16 del 25%. Con 2 o 3 non si guadagna nulla, ed è il caso più comune nel testo nuovo.
 - **Anche i messaggi sotto i 192 token** (`Qwen4.read`). Ogni gruppo ha le proprie aree per gli esperti che non restano in cache, quindi il secondo può rileggerne alcuni: a 150 token le letture chieste salgono da 7,1 a 9,0 GiB. Il picco passa da 8,1 a 8,2 GiB, poco sopra il budget come prima.
 - **Copie più lunghe**, fino a 31 token invece di 15. La probabilità che una copia sia giusta ora pesa i token e non le passate: prima una copia riuscita da 28 contava quanto una da 1 e le successive erano troppo prudenti.
 - **Stima dei tempi** (`speculative.Pace`): dalla quinta riga un token costa circa 0,6 delle prime. Senza saperlo, dopo i primi passi freddi Orion sceglieva copie da 3 token.
@@ -305,7 +305,7 @@ Dal server vero, due turni da 150 token: 15,0–16,9 → 12,1–13,5 s, stesse r
 - Ogni parola scambiata porta il numero del passaggio: una risposta vecchia non può sembrare nuova.
 - Un posto si riempie di nuovo solo con esperti usati per l'ultima volta in un passaggio precedente.
 - Se la risposta tarda più di circa 0,8 secondi la GPU rinuncia, e il passaggio si rifà fermandosi a ogni strato. Dopo tre volte si resta al metodo di prima. Provato interrompendo apposta 133 passaggi: testo identico.
-- Fermate come prima per il primo token di una pagina KV (il file riceverebbe la pagina due volte), per più di 3 token insieme e per il primo passaggio di una chat ripresa dal disco.
+- Fermate come prima per il primo token di una pagina KV (il file riceverebbe la pagina due volte), per più di 4 token insieme e per il primo passaggio di una chat ripresa dal disco.
 - Gli esperti stanno in blocchi di almeno 4 (`Banks`), restituiti uno alla volta quando lo spazio cala. Con un'altra app che prende 4 GiB la velocità resta 13,6 tok/s.
 
 **Trappole, per chi ci mette mano:**
@@ -315,7 +315,7 @@ Dal server vero, due turni da 150 token: 15,0–16,9 → 12,1–13,5 s, stesse r
 
 **Provati e scartati:** 8 lettori invece di 4, priorità più alta ai lettori, lavori più grandi per la GPU (`MLX_MAX_MB_PER_BUFFER`), GPU tenuta sveglia da un altro lavoro, soglia 0,3 per le ipotesi, bozza che sceglie fra 65.536 parole invece di 248.320 (al massimo 3%, e copre solo l'82–84% dei nostri testi).
 
-### Oltre tre token insieme, provato e scartato
+### Prima prova oltre tre token, 27 dicembre
 
 Stessi testi, stessi punti, quattro giri alternati per riga, bit identici, 8 GiB (`results/bozza-27dec/righe.py`). Tempo di un passaggio con due gruppi sfalsati e senza fermate:
 
@@ -327,7 +327,19 @@ Stessi testi, stessi punti, quattro giri alternati per riga, bit identici, 8 GiB
 | 6 | 321 → 352 ms (+9%) | 259 → 263 ms (+2%) |
 | 8 | 399 → 420 ms (+5%) | 310 → 329 ms (+6%) |
 
-Il limite di tre token resta. Lo spazio non è l'ostacolo: 8 token chiedono in genere 34–37 esperti diversi per strato, su 56 posti. La spiegazione probabile è che con più token crescono gli esperti da leggere, e i due gruppi danno alla GPU altro lavoro nell'attesa. In più, qui un esperto usato da più token si decodifica una volta per token. Non misurato quanto pesi ciascuna causa.
+Il 27 dicembre si è mantenuto il limite di tre token. Lo spazio non è l'ostacolo: 8 token chiedono in genere 34–37 esperti diversi per strato, su 56 posti. La spiegazione probabile è che con più token crescono gli esperti da leggere, e i due gruppi danno alla GPU altro lavoro nell'attesa. In più, qui un esperto usato da più token si decodifica una volta per token. Non misurato quanto pesi ciascuna causa.
+
+### Verifica di quattro token, 28 dicembre 2026
+
+Quando si verificano quattro token (quello iniziale e tre proposte) ora passano insieme negli strati. Prima due gruppi da due ripetevano parte del lavoro di attenzione e delle attese. La differenza si osserva anche senza letture di esperti dal disco. I gruppi più grandi continuano a usare il percorso sfalsato.
+
+La GPU può chiedere fino a 32 esperti per strato. Le tre sezioni della memoria condivisa contengono ciascuna 32 parole. `ExpertCache.expect` lascia liberi i posti necessari alle scelte effettive, mantenendo la riserva precedente per i gruppi da uno a tre. Se uno strato ha meno di 32 posti, la verifica da quattro rimane unita ma attende il router a ogni strato. Il primo token della pagina KV e il ripristino da disco mantengono le protezioni precedenti.
+
+**Stesso punto, 49.160 token, 8 GiB.** Alternando i percorsi sulla stessa sequenza, mediana di 24 passaggi per caso, tre righe richiedono 86,2 ms, quattro sfalsate 157,45 ms e quattro unite 91,5 ms. Logits identici per le righe comuni. Le letture mediane degli esperti sono zero in tutti e tre i casi. Questa misura isola il passaggio a pesi caldi. In una chat che avanza gli esperti cambiano e il guadagno dipende dalle letture necessarie.
+
+**Proposte errate.** A 49 mila token, accettando a turno da una a quattro righe, tutti i logits confrontati coincidono bit per bit. In 43 passaggi da quattro righe per versione la media scende da 236 a 200 ms. Le letture degli esperti passano da 359 a 417 MiB per passaggio. È il costo della maggiore sovrapposizione fra calcolo e letture anticipate.
+
+**Hermes Agent.** Tre turni di prosa con 19 strumenti disponibili e 51.423–51.991 token in ingresso. Nella prova dal vivo una suite concorrente ha interferito con la prima lettura. Ripetendo le stesse richieste separatamente a 8 GiB, con la stessa gestione della memoria, la scrittura passa da 12,96 a 13,14 token/s. I 707 token coincidono in tutte e tre le esecuzioni. Le verifiche da quattro sono rare (7 prima, 6 dopo), con mediana 173 e 164 ms rispettivamente. Il +1,4% complessivo è entro la variabilità della misura.
 
 ### La bozza riaddestrata da Inco AI, provata e scartata
 

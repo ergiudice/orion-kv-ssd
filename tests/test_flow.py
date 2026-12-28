@@ -92,7 +92,7 @@ def test_what_the_gpu_guesses_is_read_ahead_and_changes_nothing(monkeypatch):
             while bank.banks.room(i) < 48:
                 assert bank.banks.grow(i)
             bank.capacity[i] = bank.banks.room(i)
-        for n in (1, 3, 2, 3):
+        for n in (1, 4, 2, 3):
             asked = [_tokens(rng, n, 60) for _ in range(LAYERS)]
             bank.flow.begin(n)
             together = []
@@ -212,3 +212,21 @@ def test_a_prompt_keeps_its_experts_in_the_banks(monkeypatch):
             assert all(np.asarray(p).tobytes() == bank._read_part(spec, e) for p, spec in zip(parts, bank.layout[0]))
     finally:
         bank.close()
+
+
+def test_four_routes_fit_in_each_mailbox_section():
+    width = 8 * flow.ROWS
+    assert flow.ROWS == 4
+    assert width <= flow.ANSWER
+    assert flow.ANSWER + width <= flow.GUESS
+    assert flow.GUESS + width <= flow.ROW
+    with pytest.raises(ValueError):
+        flow.Flow.__new__(flow.Flow).begin(flow.ROWS + 1)
+
+
+@pytest.mark.parametrize("rows, expected", [(1, 8), (2, 8), (3, 8), (4, 0)])
+def test_read_ahead_reserves_space_for_distinct_experts(rows, expected):
+    bank = SimpleNamespace(rows=[{}], coming=[{}], capacity=[32], stats=Counter(),
+                           _slot=lambda *args: ((), True), _submit=lambda *args: ())
+    experts.ExpertCache.expect(bank, 0, range(16), rows)
+    assert len(bank.coming[0]) == expected

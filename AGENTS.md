@@ -28,6 +28,8 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 - **Risposte identiche.** A temperatura 0 il testo finale resta identico token per token al percorso con RAM (il predefinito `auto`), anche per codice e testi strutturati. Le approssimazioni sono facoltative e spente.
 - **SSD solo quando serve.** Preferire metodi validi per più modelli.
 - **Prima di aggiungere una funzione** cercare riferimenti su GitHub e nelle pubblicazioni. Se si prende del codice, indicarne l'origine e aggiungere la licenza in `docs/licenze/`.
+- **Verifica Qwen4.** Quattro righe da otto esperti occupano tutte le 32 parole di ciascuna sezione in `flow.py`. Per usarle servono 32 posti per strato. Le letture anticipate devono lasciare spazio alle scelte effettive. Prima di aumentare `ROWS` rivedere la disposizione della memoria e verificare anche gli scarti parziali.
+- **Bozza Qwen4.** In `Draft.chain` il primo calcolo ridotto richiede una rete causale. Il verificatore decide sempre ogni token. Confrontare gli ID generati e misurare separatamente scrittura di testo nuovo, copie e proposte dirette accettate, indicando anche il totale proposto.
 - **Misure di velocità.** Alternare le versioni nella stessa serie. Differenze dell'1–3% possono essere rumore: contare anche passaggi, proposte e letture. Una sola misura alla volta, la GPU è una.
 - **Memoria.** Guardare il picco dell'intero processo (`footprint` in `ssd_kv/experts.py`), non solo quello contato da MLX. Il budget predefinito di Qwen4 è 8 GiB. Gli script di misura vanno lanciati con `MallocLargeCache=0`, che server e chat impostano da soli (`ssd_kv/budget.py`).
 - **Idee scartate.** Annotarle nella documentazione con i numeri, e leggere quelle già annotate prima di riprovarle.

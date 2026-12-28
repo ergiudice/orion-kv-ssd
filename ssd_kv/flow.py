@@ -18,7 +18,7 @@ import numpy as np
 from .qmv import _Q4_MANY, _Q6_MANY
 
 LAYERS = 40
-ROWS = 3                # most tokens of a pass
+ROWS = 4                # eight experts per token, 32 words in each box section
 BLOCKS = 26             # buffers a kernel may take, besides its four others
 ROW = 96                # words of the box for a layer: asked, answered, guessed
 ANSWER, GUESS = 32, 64
@@ -265,6 +265,8 @@ class Flow:
         self.warm = False
 
     def begin(self, rows):
+        if not 1 <= rows <= ROWS:
+            raise ValueError("Too many or too few rows for the expert mailbox")
         if not self.warm:
             self._compile()
         self.turn = self.turn % 0x3FFFFE + 1
@@ -342,7 +344,7 @@ class Flow:
         words = self.words[i*ROW+GUESS:i*ROW+GUESS+8*self.rows].copy()
         if (words >> 10 == self.turn).all():
             self.guessed = None
-            self.cache.expect(i+1, [e for e in (words & 1023).tolist() if e < 256])
+            self.cache.expect(i+1, [e for e in (words & 1023).tolist() if e < 256], self.rows)
 
     def release(self):
         """After an error: the GPU stops waiting, and ends."""
