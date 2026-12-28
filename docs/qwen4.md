@@ -406,7 +406,7 @@ Una cache che conoscesse il futuro leggerebbe 49,6 MiB per token. Il «91 contro
 
 ## Più esperti in RAM nelle chat lunghe, 27 dicembre 2026
 
-Oltre i 44.000 token la scrittura rallentava. L'attenzione c'entra poco: con gli stessi esperti già in RAM, un passaggio da 1, 2 e 3 token costa 54, 67 e 82 ms a 49.160 token e 53, 63 e 76 ms a 3.016 (`dove.py`). La conversazione non si rilegge dal disco: la copia compressa in RAM basta fino a circa 83.000 token. Mancava spazio agli esperti, che si rileggevano più spesso. Script e risultati in `results/stu-44k/`.
+Oltre i 44.000 token la scrittura rallentava. L'attenzione c'entra poco: con gli stessi esperti già in RAM, un passaggio da 1, 2 e 3 token costa 54, 67 e 82 ms a 49.160 token e 53, 63 e 76 ms a 3.016 (`dove.py`). La conversazione non si rilegge dal disco: la copia compressa in RAM basta fino a circa 83.000 token. Mancava spazio agli esperti, che si rileggevano più spesso. Script e risultati in `results/chat-44k/`.
 
 **Chi lo occupava, e cosa è cambiato**
 
