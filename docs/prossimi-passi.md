@@ -164,6 +164,17 @@ Esiste già per Qwen4: [Adaptive-Looped-Qwen4-35B-A3B](https://huggingface.co/ra
 
 **Senza adattatore, provato qui** (`results/looping-28dec/`): otto blocchi di strati, due intensità, 4.825 parole di soluzioni scritte da altri. Su 644 punti incerti Qwen4 sceglie la parola giusta 229 volte, le due varianti migliori 234, la peggiore 222. Un ripasso costa 61 ms, quasi quanto una parola.
 
+### Ripasso a richiesta senza adattatore: provato e scartato
+
+Su 160 domande (40 per prova, le stesse nelle due versioni) Qwen4 ripassava negli strati 12–27 quando le prime due parole erano vicine. Regola scritta prima: si scarta sotto i 2 punti di guadagno.
+
+| | Giuste | MMLU-Pro | GSM8K | HumanEval | IFEval | Secondi per risposta |
+|---|---:|---:|---:|---:|---:|---:|
+| Qwen4 com'è | 140/160 | 31 | 40 | 37 | 32 | 19,7 |
+| Con il ripasso | 142/160 | 33 | 40 | 38 | 31 | 21,6 |
+
+Guadagna 1,25 punti: 5 domande corrette in più e 3 in meno, compatibile con il caso (p = 0,73), con il 10% di tempo in più. Ha ripassato 5.184 parole e ne ha cambiate 1.851. Con 160 domande un effetto piccolo non si può escludere.
+
 ## Motori veloci e conversazione su SSD, letti il 28 dicembre 2026
 
 Solo lettura di codice e documenti, nessun programma eseguito. I numeri sono dei loro autori.

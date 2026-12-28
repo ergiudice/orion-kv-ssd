@@ -309,7 +309,10 @@ class Repeats:
             others = [a for _, a, s in found if s >= 6] or [a for _, a, _ in found]
             if len(others) > 1:
                 k = 0
-                while k < 32 and all(a+k < len(text) and text[a+k] == text[at+k] for a in others):
+                # A near place can win over longer matches and not be in
+                # `others`: its own end of the text has to be checked too.
+                while (k < 32 and at+k < len(text)
+                       and all(a+k < len(text) and text[a+k] == text[at+k] for a in others)):
                     k += 1
                 self.agreed = k
         return at, size

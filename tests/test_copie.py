@@ -106,6 +106,16 @@ def test_the_longest_match_wins_and_a_copy_goes_on_where_it_was():
     assert r.find(body[:7] + [5, 6], 7)[0] == 43
 
 
+def test_a_near_place_at_the_end_of_the_text_wins_over_longer_matches():
+    # Raised IndexError: the place that wins is not among those compared, and
+    # the text ends one token after it.
+    line = [1, 2, 3, 4, 5, 6, 7, 8]
+    r = Repeats([0, *line, 50, 51, 52, 0, *line, 50, 60, 61, 90, 6, 7, 8, 50])
+    r.index()
+    r.last = 22, len(r.text) - 1
+    assert r.follow(line) == (28, 3) and r.agreed == 1
+
+
 def test_short_matches_propose_only_what_they_agree_on():
     text = [1, 2, 3, 4, 5, 6, 7, 8, 20, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 30, 0, 0]
     spec = ExactLookup.__new__(ExactLookup)
