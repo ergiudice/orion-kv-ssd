@@ -2,6 +2,8 @@
 
 Il motore sperimentale di Orion usa MLX e legge un GGUF locale Q4_K_M dell’architettura `qwen4exp`. Esegue un solo flusso di testo. Richiede il tokenizer locale compatibile e le dipendenze in `requirements.lock`. I pesi originali restano in sola lettura. Non si caricano il proiettore visivo o il modello MTP.
 
+Formato di chat, ragionamento e strumenti: [studio del 28 dicembre 2026](qwen4-formato.md).
+
 ## Esecuzione
 
 Per il confronto fra storico completo e recupero con MiniLM e JevStyle vedi [qualità, memoria e tempi a 32K, 64K e 128K](qwen4-contesto.md).
