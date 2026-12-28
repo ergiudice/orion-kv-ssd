@@ -160,7 +160,17 @@ auth:
   adopt_external_logins: false   # non usa gli accessi di Codex e Claude Code
 ```
 
-**App desktop.** Il pacchetto per Mac con Apple Silicon è su [hermesagent.com/desktop](https://hermesagent.com/desktop): apri il DMG e copia `Hermes Agent.app` in Applicazioni (2,4 GB). Usa la stessa configurazione, le stesse conversazioni e la stessa memoria del Terminale, quindi basta il file qui sopra. La voce «Hermes Agent, app desktop» di `Avvia Orion.command` apre il server sulla porta 8080, imposta il modello scelto e apre l'app. Se Hermes è collegato a un altro fornitore, l'avvio non lo cambia. Provata con l'app 1.1.1 e Qwen4: due domande passate dal servizio condiviso con l'app, compresa la lettura di un file sulla Scrivania. La finestra dell'app non è stata usata a mano.
+**App desktop, con tutti i modelli.** Apri `Avvia Hermes.command`: apre l'app e un solo indirizzo di Orion che elenca Qwen4 e Defiant, con e senza ragionamento. Scegli il modello dentro Hermes, il cambio avviene al messaggio successivo (`ssd_kv/hub.py`, 28 dicembre 2026).
+
+- In memoria c'è un modello alla volta. Il server precedente salva le conversazioni e si chiude prima che parta l'altro.
+- Una risposta in corso non viene mai interrotta. Se un agente sta usando uno strumento, l'altro modello aspetta fino a 60 secondi, e comunque non più di 240 più la risposta in corso.
+- Dopo 30 minuti senza richieste la memoria del modello si libera (`--unload-minutes`, 0 = mai). Al messaggio successivo si ricarica.
+- Llama 8B non usa strumenti, Qwen3 MoE (40.960 token) e Muse-Glimmer (32.768) non arrivano al minimo di Hermes: per questo non compaiono.
+- Hermes conserva l'elenco fino a un'ora: se mancano dei modelli, aggiornalo dal selettore.
+
+Provato con server finti: elenco, cambio, attese, chiusura (`tests/test_hub.py`). Il cambio con i modelli veri non è ancora stato misurato. Senza Hermes: `.venv/bin/python -m ssd_kv.hub`.
+
+**Installare l'app desktop.** Il pacchetto per Mac con Apple Silicon è su [hermesagent.com/desktop](https://hermesagent.com/desktop): apri il DMG e copia `Hermes Agent.app` in Applicazioni (2,4 GB). Usa la stessa configurazione, le stesse conversazioni e la stessa memoria del Terminale, quindi basta il file qui sopra. La voce «Hermes Agent, app desktop» di `Avvia Orion.command` apre il server sulla porta 8080, imposta il modello scelto e apre l'app. Se Hermes è collegato a un altro fornitore, l'avvio non lo cambia. Provata con l'app 1.1.1 e Qwen4: due domande passate dal servizio condiviso con l'app, compresa la lettura di un file sulla Scrivania. La finestra dell'app non è stata usata a mano.
 
 Se apri l'app da sola, macOS può tenere in attesa il suo servizio e la finestra resta su «loading». Anche quando parte, deve chiedere un permesso per le cartelle in Scrivania, Documenti e Download: finché nessuno risponde, la chat resta ferma senza errori. `Avvia Orion.command` avvia il servizio con i permessi del Terminale, sostituendo quello dell'app se è già aperta, e lo chiude con quella finestra.
 

@@ -13,6 +13,13 @@ hermes_attivo() { hermes gateway status 2>/dev/null | grep -q "Gateway is runnin
 
 echo "Orion KV-SSD"
 echo
+app="/Applications/Hermes Agent.app"
+model="" modo=""
+if [[ "$1" == hermes ]]; then     # Avvia Hermes.command: nessuna domanda, il modello si sceglie nell'app
+    (( $+commands[hermes] )) || path+=("$HOME/.local/bin")
+    (( $+commands[hermes] )) && [[ -d "$app" ]] || fine "Hermes Agent non è installato. Segui docs/server.md, «Hermes Agent»."
+    hermes=1 modo=5
+else
 names=() labels=()
 aggiungi() { names+=("$1"); labels+=("$2"); }
 [[ -f .models/defiant/config.json ]] && aggiungi defiant "Defiant 9B, il più rapido con gli agenti"
@@ -46,10 +53,10 @@ hermes=0
 if [[ "$model" == (defiant|qwen4) ]]; then    # Hermes chiede almeno 64.000 token di contesto
     (( $+commands[hermes] )) || path+=("$HOME/.local/bin")
     (( $+commands[hermes] )) && hermes=1 && echo "4  Hermes Agent su una cartella"
-    app="/Applications/Hermes Agent.app"
     [[ -d "$app" ]] && (( hermes )) && echo "5  Hermes Agent, app desktop"
 fi
 read -r "modo?Cosa vuoi fare [1] > "
+fi
 
 case "${modo:-1}" in
 1)
@@ -84,11 +91,16 @@ for p in range(8080, 8100):
 # L'app legge l'indirizzo dalla propria configurazione, che punta alla 8080.
 [[ "$modo" == 5 && "$port" != 8080 ]] && fine "La porta 8080 è occupata: chiudi l'altro Orion e riprova."
 log=$(mktemp -t orion) || exit 1
-orion ssd_kv.server --model "$model" --port "$port" --with-parent 2>"$log" &
+if [[ "$modo" == 5 ]]; then
+    # L'app cambia modello da sola: ssd_kv/hub.py li elenca tutti e carica quello scelto, uno alla volta.
+    orion ssd_kv.hub --port "$port" --with-parent ${model:+--load "$model"} 2>"$log" &
+else
+    orion ssd_kv.server --model "$model" --port "$port" --with-parent 2>"$log" &
+fi
 server=$!
 trap 'kill -TERM $server 2>/dev/null; wait $server 2>/dev/null; rm -f "$log"' EXIT
 trap 'exit 130' INT TERM  # finestra chiusa: il server segue l'avvio (--with-parent)
-echo "Carico il modello…"
+[[ -n "$model" ]] && echo "Carico il modello…" || echo "Preparo i modelli…"
 until curl -sf "http://127.0.0.1:$port/health" >/dev/null; do
     kill -0 $server 2>/dev/null || { tail -5 "$log"; fine "Il server non è partito."; }
     sleep .5
@@ -120,7 +132,7 @@ elif [[ "$modo" == 5 ]]; then
     [[ "$model" == qwen4 ]] && nome+=-nothink
     # Solo se Hermes usa già Orion: un altro fornitore scelto dall'utente resta com'è.
     if grep -qE "^  base_url: *[\"']?http://127\.0\.0\.1:8080/v1" "${HERMES_HOME:-$HOME/.hermes}/config.yaml"; then
-        hermes config set model.default "$nome" >/dev/null
+        [[ -z "$model" ]] || hermes config set model.default "$nome" >/dev/null
     else
         echo "Hermes non è collegato a Orion: segui docs/server.md, «Hermes Agent»."
     fi
@@ -139,7 +151,9 @@ elif [[ "$modo" == 5 ]]; then
     fi
     open "$app"
     echo
-    echo "Hermes usa $nome. Lascia aperta questa finestra mentre lavori nell'app. Ctrl-C per chiudere Orion."
+    [[ -n "$model" ]] && echo "Hermes parte con $nome."
+    echo "Nell'app puoi scegliere qualsiasi modello di Orion: il cambio avviene al messaggio successivo."
+    echo "Lascia aperta questa finestra mentre lavori. Ctrl-C per chiudere Orion."
     wait $server
 else
     echo

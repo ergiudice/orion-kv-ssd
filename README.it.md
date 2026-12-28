@@ -28,7 +28,7 @@ Per cercare anche parafrasi prova `--semantic-context` al posto di `--adaptive-c
 
 ## Avvio sul Mac già configurato
 
-**Apri [Avvia Orion.command](Avvia%20Orion.command).** Scegli il modello, poi la chat nel Terminale, OpenCode o [Hermes Agent](docs/server.md#hermes-agent) su una cartella, oppure il server per altre app. Nella chat il testo scorre mentre viene generato e la conversazione resta in memoria. I comandi qui sotto servono per prove tecniche. [Guida breve: quale modello scegliere, tempi e limiti](docs/guida.md).
+**Apri [Avvia Orion.command](Avvia%20Orion.command).** Scegli il modello, poi la chat nel Terminale, OpenCode o [Hermes Agent](docs/server.md#hermes-agent) su una cartella, oppure il server per altre app. **[Avvia Hermes.command](Avvia%20Hermes.command)** apre l'app desktop di Hermes con tutti i modelli adatti agli agenti: si cambia modello da lì. Nella chat il testo scorre mentre viene generato e la conversazione resta in memoria. I comandi qui sotto servono per prove tecniche. [Guida breve: quale modello scegliere, tempi e limiti](docs/guida.md).
 
 Per completare un testo con Qwen4 o eseguire il test sintetico da 65.536 token usa `ssd_kv.qwen4_run` ([comandi](docs/qwen4.md#esecuzione)) con il GGUF Q4_K_M già presente nella cache di Hugging Face. Scegli un budget del processo di 8, 12 o 16 GiB per usare la cache adattiva degli esperti e il calcolo Metal sui pesi compressi. Il valore 0 ripristina la baseline.
 

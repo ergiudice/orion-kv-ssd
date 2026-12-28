@@ -18,7 +18,7 @@ Qwen4's experimental `--global-experts` pools expert memory across layers at a p
 
 ## Start
 
-On a configured Mac open [Avvia Orion.command](Avvia%20Orion.command) (menus in Italian): pick a model, then a terminal chat, OpenCode or [Hermes Agent](docs/server.md#hermes-agent) on a folder, or the server for other apps. [Short guide, in Italian](docs/guida.md). Conversations grow up to the model's window or the free SSD space.
+On a configured Mac open [Avvia Orion.command](Avvia%20Orion.command) (menus in Italian): pick a model, then a terminal chat, OpenCode or [Hermes Agent](docs/server.md#hermes-agent) on a folder, or the server for other apps. [Avvia Hermes.command](Avvia%20Hermes.command) opens the Hermes desktop app with every model fit for agents, and you switch model inside the app. [Short guide, in Italian](docs/guida.md). Conversations grow up to the model's window or the free SSD space.
 
 ## Ask several questions about one document
 
