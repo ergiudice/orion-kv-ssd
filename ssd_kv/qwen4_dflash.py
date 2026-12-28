@@ -170,11 +170,14 @@ class Draft(Block):
         n = min(n, self.block - 1)
         if n < 1 or self.kv_end != start:
             return [], []
-        hidden = self._forward([anchor] + [self.mask_token] * n, start)[1:]
         before, tokens, sure, j = mx.array([anchor] * self.top_k), [], [], 0
-        for part in (hidden[:self.LOOK], hidden[self.LOOK:]) if worth else (hidden,):
-            if not len(part) or tokens and not worth(sure):
+        # The convolutions and attention are causal. Pay for the rest of the
+        # block only when the first positions justify a second projection.
+        first = min(n, self.LOOK) if worth else n
+        for end in (first, n):
+            if tokens and (first == n or not worth(sure)):
                 break
+            part = self._forward([anchor] + [self.mask_token] * end, start)[1 + len(tokens):]
             cand, scores = self._choices(part, before)
             for ids, table in zip(cand, scores):
                 row = table[j]

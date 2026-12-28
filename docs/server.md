@@ -214,6 +214,19 @@ Stessi due compiti dal vivo, limite di 25 minuti per compito. Hermes può prende
 
 L'ultima è la correzione più pulita, ma la regola sul ragionamento ricopiato lì non è scattata: **non si può dire che il merito sia suo**. Con il ragionamento il compito facile dura circa tre volte tanto. Consiglio: `-nothink` per i compiti semplici, ragionamento per gli errori difficili.
 
+### Testo nuovo in una chat di 50.000 token, 27 dicembre 2026
+
+Hermes Agent in locale, Qwen4 con DFlash-2, M4 da 24 GiB e budget di 8 GiB. Una chat di tre turni con cinque documenti interi e 19 strumenti disponibili, senza chiamate agli strumenti. Le stesse richieste sono state riprodotte sul motore precedente e con tutte le modifiche attive. Il tempo di scrittura esclude la lettura del contesto.
+
+| Token in ingresso | Token scritti | Prima (token/s) | Dopo (token/s) |
+|---:|---:|---:|---:|
+| 50.054 | 277 | 12,21 | 13,10 |
+| 50.395 | 277 | 12,91 | 13,06 |
+| 50.718 | 205 | 12,83 | 13,14 |
+| Totale | 759 | 12,62 | 13,10 |
+
+Tutti i 759 token coincidono. DFlash-2 calcola prima tre posizioni oltre al token iniziale. Se conviene proseguire, ricalcola il blocco causale completo e valuta la coda. Qwen4 verifica ogni proposta. Insieme alla nuova gestione della memoria e dei punti di ripresa, la scrittura ha richiesto 57,96 s contro 60,13 s. Le proposte dirette accettate sono passate da 224 su 327 a 227 su 333 (68,50% → 68,17%). Una singola sessione non basta per generalizzare il guadagno. Il primo turno, inclusa la lettura a freddo, ha richiesto 198,5 s contro 203,2 s sul server.
+
 ## Unsloth Studio
 
 Da Impostazioni → Connections → Add Provider scegli un endpoint compatibile OpenAI, con indirizzo `http://127.0.0.1:8080/v1` e una chiave qualsiasi (vedi la [guida di Unsloth](https://unsloth.ai/docs/integrations/connections)). Questo passaggio non è stato provato nell'app.

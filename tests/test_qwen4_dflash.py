@@ -189,3 +189,20 @@ def test_looking_at_the_first_positions_gives_the_same_proposals(draft):
         tokens, sure = draft.chain(5, 12, 7, lambda sure: seen.append(len(sure)) or stop > 3)
         assert tokens == whole[0][:stop] and np.allclose(sure, whole[1][:stop]) and seen == [3]
     assert draft.chain(5, 12, 2, lambda sure: 1/0)[0] == whole[0][:2]
+
+
+def test_causal_block_only_extends_on_demand(draft, monkeypatch):
+    feed(draft, features(12), 0, [12])
+    forward, sizes = draft._forward, []
+
+    def record(tokens, start):
+        sizes.append(len(tokens))
+        return forward(tokens, start)
+
+    monkeypatch.setattr(draft, "_forward", record)
+    for count, worth, expected in [(7, None, [8]), (7, lambda _: False, [4]),
+                                   (7, lambda _: True, [4, 8]), (2, lambda _: True, [3])]:
+        sizes.clear()
+        tokens, sure = draft.chain(5, 12, count, worth)
+        assert sizes == expected
+        assert len(tokens) == len(sure) == expected[-1] - 1
