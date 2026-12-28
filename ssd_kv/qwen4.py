@@ -13,7 +13,7 @@ from .experts import ExpertCache
 from .flow import AHEAD, Lost, ROWS
 from .pieces import Pieces
 from .pipeline import DecodePipeline
-from .qsa import SparseLayer, each, norm
+from .qsa import SparseLayer, copied, each, norm
 
 MiB = 1 << 20
 
@@ -554,7 +554,7 @@ class Qwen4:
         try:
             if pages:
                 self.cache.store.expect(*pages)
-            self.bank.index = sum(s.bank.nbytes for s in self.sparse.values() if s.bank is not None)
+            self.bank.index = sum(copied(s.bank) for s in self.sparse.values())
             self.bank.resize(message=len(tokens) if pages else 0)
             if pages or not self._flows(tokens):
                 out, self.trial = self._through(tokens, wanted, pages, best=best)

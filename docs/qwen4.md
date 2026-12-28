@@ -457,7 +457,20 @@ Una lettura per lunghezza. La scrittura a 131.072 e 524.288 è l'ultima di più 
 - **Lettura a pezzi** (`pieces.py`, `Qwen4._in_pieces`). Un prompt passa strato per strato, e le sue attivazioni aspettano in memoria: circa 24 KiB per token. Oltre 32.768 token ora si legge a pezzi di quella misura. Ai pezzi dopo servono K e V esatte, non quelle arrotondate del file: vanno in un file temporaneo senza nome, 20 KiB per token, circa 10 GiB a mezzo milione, con un controllo di integrità. Senza spazio la lettura non parte e lo dice. Stessi bit di una lettura unica.
 - **Scelta dei gruppi senza ordinare** (`qsa._top_groups`). Per ogni token QSA sceglie 512 gruppi fra tutti quelli della conversazione, e prima li ordinava tutti. Ora un nucleo Metal conta i punteggi per fasce, idea di [RadiK](https://arxiv.org/abs/2501.14336) riscritta qui. Stessi indici in 40 prove su 40. Per 64 token: 23,1 → 1,65 ms a 524.288, 5,2 → 1,35 a 131.072.
 - **Copia della KV in RAM a pagine richieste** (`qsa_mirror.py`). La copia compressa tiene 384 MiB. Oltre circa 83.000 token non bastava e si spegneva del tutto: ogni token rileggeva la KV dall'SSD in circa 1.500 letture. Ora contiene le pagine chieste più di recente. Da un token all'altro sono quasi le stesse.
-- **Indice contato nel budget** (`ExpertCache.index`). A ogni passaggio l'indice viene ricopiato, 320 MiB in più a mezzo milione: il picco era 8,24 GiB.
+- **Indice contato nel budget** (`ExpertCache.index`). A ogni passaggio l'indice veniva ricopiato, 320 MiB in più a mezzo milione: il picco era 8,24 GiB. Ora non si ricopia più, vedi sotto.
+
+**Indice senza copia** (`qsa.Grown`). Oltre 65.536 token le parti vecchie dell'indice restano ferme e cresce solo l'ultima, al massimo 2.048 gruppi. I 320 MiB della copia vanno agli esperti. Il punteggio di ogni parte usa almeno 2.048 colonne, altrimenti MLX potrebbe scegliere un altro nucleo e arrotondare diversamente.
+
+| Budget 8 GiB, stesse risposte | Prima | Ora |
+|---|---:|---:|
+| Esperti in RAM a 524.288 token | 3.100–3.107 MiB | 3.590–3.625 MiB |
+| Esperti in RAM a 131.072 token | 3.777–3.778 MiB | 3.859–3.913 MiB |
+| Picco del processo a 524.288 | 7,72–7,92 GiB | 7,55–7,68 GiB |
+| Scrittura a 524.288, prima domanda | 8,26 e 8,40 tok/s | 8,43 e 8,14 |
+| Scrittura a 524.288, seconda domanda | 8,46 e 8,48 tok/s | 9,07 e 9,04 |
+| Scrittura a 131.072, due domande, una prova | 13,69 e 14,29 tok/s | 13,02 e 14,62 |
+
+A 524.288 token due prove per versione, in ordine prima/ora/ora/prima. La velocità cresce del 7% su una domanda e resta uguale sull'altra. A 131.072 i logits sono identici a quelli del 21 dicembre.
 
 **Limiti.** La prima lettura di mezzo milione di token dura quasi 40 minuti. Le copie larghe restano spente oltre 51.200 token. Oltre 524.288 non è stato provato.
 

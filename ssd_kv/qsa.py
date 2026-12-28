@@ -152,14 +152,103 @@ def each(x, m):
     return y[:, 0, 0] if flat else y[:, 0]
 
 
+class Grown:
+    """The index of a long conversation: `old` parts that nobody touches any
+    more and a short `new` one. One array would be copied whole for every group
+    added, and a pass holds the index before and after it: 320 MiB more at
+    512K tokens, taken from the experts. Read like the array it stands for."""
+
+    START = 16384       # groups up to which one array is kept, 4 MiB a layer
+    STEP = 2048         # groups in the part that grows
+    MOST = 16           # old parts, then they become one
+
+    def __init__(self, old, new):
+        self.old, self.new = tuple(old), new
+
+    def __len__(self):
+        return sum(len(x) for x in self.parts())
+
+    def parts(self):
+        return (*self.old, self.new) if len(self.new) else self.old
+
+    @property
+    def shape(self):
+        return len(self), self.new.shape[1]
+
+    @property
+    def nbytes(self):
+        return sum(x.nbytes for x in self.parts())
+
+    def whole(self):
+        return mx.concatenate(self.parts())
+
+    def __array__(self, dtype=None, copy=None):
+        return np.asarray(self.whole(), dtype=dtype)
+
+    def __getitem__(self, cut):
+        """Slices, sharing what they can: a rewind keeps the first groups."""
+        start, end, step = cut.indices(len(self))
+        if step != 1:
+            raise IndexError("Solo gruppi consecutivi")
+        got, at = [], 0
+        for x in self.parts():
+            a, b = max(start-at, 0), min(end-at, len(x))
+            if a < b:
+                got.append(x if b-a == len(x) else x[a:b])
+            at += len(x)
+        if start or end < self.START:
+            return mx.concatenate(got) if got else self.new[:0]
+        return Grown(got[:-1], got[-1]) if len(got[-1]) <= self.STEP else Grown(got, self.new[:0])
+
+    def scored(self):
+        """The parts as the scores want them: never fewer than STEP columns,
+        or MLX could pick another kernel and round otherwise. The zeros past
+        the end are never chosen."""
+        got = self.parts()
+        room = self.STEP-len(got[-1])
+        if room > 0:
+            got = *got[:-1], mx.concatenate([got[-1], mx.zeros((room, got[-1].shape[1]), got[-1].dtype)])
+        return got
+
+
+def grow(bank, rows):
+    """The index with `rows` added. The one before stays as it was."""
+    if bank is None:
+        return rows
+    if isinstance(bank, mx.array):
+        if len(bank) < Grown.START:
+            return mx.concatenate([bank, rows])
+        bank = Grown([bank], rows[:0])
+    old, new = bank.old, mx.concatenate([bank.new, rows]) if len(bank.new) else rows
+    while len(new) > Grown.STEP:
+        # Copied out: a slice would keep the longer array alive.
+        old, new = (*old, mx.contiguous(new[:Grown.STEP])), mx.contiguous(new[Grown.STEP:])
+    if len(old) > Grown.MOST:
+        old = mx.concatenate(old),
+    return Grown(old, new)
+
+
+def arrays(bank):
+    """The arrays an index is made of."""
+    return bank.parts() if isinstance(bank, Grown) else () if bank is None else (bank,)
+
+
+def copied(bank):
+    """Bytes of the index that adding a group writes again."""
+    return bank.new.nbytes if isinstance(bank, Grown) else 0 if bank is None else bank.nbytes
+
+
 def top_tokens(query, bank, offset, budget=2048, apart=False):
     """Expand selected four-token groups and append only the visible partial
     tail. `apart`: the scores of each row as if it were alone."""
     n = query.shape[0]
     count = mx.arange(offset+1, offset+n+1)[:, None]
     complete = count // 4
-    query, keys = query.astype(mx.float32), bank.astype(mx.float32).T
-    scores = mx.maximum(each(query, keys) if apart else query @ keys, 0).sum(axis=1)
+    query, scores = query.astype(mx.float32), []
+    for part in bank.scored() if isinstance(bank, Grown) else (bank,):
+        keys = part.astype(mx.float32).T
+        scores.append(mx.maximum(each(query, keys) if apart else query @ keys, 0).sum(axis=1))
+    scores = mx.concatenate(scores, axis=1) if len(scores) > 1 else scores[0]
     groups = _top_groups(scores, min(bank.shape[0], budget // 4), mx.minimum(complete[:, 0], bank.shape[0]))
     ids = (groups[..., None]*4 + mx.arange(4)).reshape(n, -1)
     tail = complete*4 + mx.arange(3)
@@ -332,16 +421,23 @@ class SparseLayer:
         return mx.fast.rope(pooled[None], 64, traditional=False, base=1e7,
                             scale=4., offset=offset//4)[0]
 
-    def index(self, x, offset):
+    def index(self, x, offset, whole=False):
+        """Adds the groups of x and gives its queries. `whole`: as one array, for
+        a message read a layer at a time, whose rows all look at it."""
         raw = x @ self.w("indexer.k_proj").T
         if self.tail is not None:
             raw = mx.concatenate([self.tail, raw])
         groups = len(raw)//4
         if groups:
             pooled = self._pool(raw[:groups*4], offset)
-            self.bank = pooled if self.bank is None else mx.concatenate([self.bank, pooled])
+            if whole:
+                self.bank = mx.concatenate([*arrays(self.bank), pooled])
+            else:
+                self.bank = grow(self.bank, pooled)
             if self.cache is None or self.cache.store.mirror is None:
-                mx.eval(self.bank)
+                mx.eval(arrays(self.bank))
+        elif whole and isinstance(self.bank, Grown):
+            self.bank = self.bank.whole()
         self.tail = mx.contiguous(raw[groups*4:]) if len(raw)%4 else None
         if self.tail is not None and (self.cache is None or self.cache.store.mirror is None):
             mx.eval(self.tail)
@@ -439,7 +535,7 @@ class SparseLayer:
             raw = mx.concatenate([self.tail, raw])
         groups = len(raw)//4
         if groups:
-            self.bank = mx.concatenate([self.bank, self._pool(raw[:groups*4], pos)])
+            self.bank = grow(self.bank, self._pool(raw[:groups*4], pos))
         after = []
         for end in range(tail+1, tail+n+1):
             rest = mx.contiguous(raw[end//4*4:end]) if end % 4 else None
@@ -528,7 +624,7 @@ class SparseLayer:
             del host
         out = []
         for x in tiles:
-            query = self.index(x, pos)
+            query = self.index(x, pos, whole=not decode)
             q, gate = self._query(linear("attn_q",x), pos)
             if decode:
                 k, v = kv(x, pos)

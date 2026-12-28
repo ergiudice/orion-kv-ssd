@@ -127,3 +127,40 @@ def test_a_copy_smaller_than_the_conversation_changes_no_bit(monkeypatch, size):
             mirror.rewind(start[4])
         assert (mirror.places[0] is None) == (size == 1000)
         assert size != 70 or 0 < mirror.missed < mirror.asked
+
+
+def test_grown_index_reads_like_one_array(monkeypatch):
+    """The index in parts: same scores and choice, bit for bit, whatever the
+    passes, the rewinds and the parts; and what was there is never copied."""
+    from ssd_kv.qsa import Grown, arrays, copied, grow, top_tokens
+    rng = np.random.default_rng(3)
+    draw = lambda n: mx.array(rng.normal(size=(n, 128)).astype(np.float16))
+    whole = bank = draw(Grown.START + 5)
+    first, seen = bank, []
+    for step, n in enumerate((1, 1, 2, 700, 3, 1400, 1, 2048, 5000, 1)):
+        more = draw(n)
+        whole, bank = mx.concatenate([whole, more]), grow(bank, more)
+        assert bank.shape == whole.shape and bank.nbytes == whole.nbytes
+        assert bank.old[0] is first and copied(bank) <= Grown.STEP * 256
+        seen.append((bank, len(whole)))
+        for rows in (1, 3, 4, 64):
+            q = mx.array(rng.normal(size=(rows, 4, 128)).astype(np.float32))
+            for apart in (True, False) if rows < 5 else (False,):
+                pos = len(whole) * 4 - rows + 2
+                a, b = (np.asarray(top_tokens(q, x, pos, apart=apart)) for x in (whole, bank))
+                np.testing.assert_array_equal(a, b)
+    data = np.asarray(whole)
+    for old, n in seen:         # a later pass leaves the earlier index alone
+        assert np.asarray(old).tobytes() == data[:n].tobytes()
+    for n in (3, 600, Grown.START - 1, Grown.START, Grown.START + 6, len(whole) - 1, len(whole)):
+        cut = bank[:n]
+        assert np.asarray(cut).tobytes() == data[:n].tobytes() and len(cut) == n
+        assert isinstance(cut, mx.array) == (n < Grown.START)
+        after = grow(cut, whole[:9])
+        assert np.asarray(after).tobytes() == np.concatenate([data[:n], data[:9]]).tobytes()
+    assert np.asarray(bank[Grown.START+3:]).tobytes() == data[Grown.START+3:].tobytes()
+    monkeypatch.setattr(Grown, "MOST", 2)
+    for _ in range(4):
+        more = draw(Grown.STEP)
+        whole, bank = mx.concatenate([whole, more]), grow(bank, more)
+    assert len(arrays(bank)) <= 4 and np.asarray(bank).tobytes() == np.asarray(whole).tobytes()

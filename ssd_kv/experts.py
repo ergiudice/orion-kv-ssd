@@ -74,8 +74,8 @@ class ExpertCache:
         self.step = 0
         self.resume_at = 0
         self.trials = self.successes = 0
-        # Bytes of the attention index: a decode step holds it twice while it
-        # adds a group, 320 MiB more at 512K tokens.
+        # Bytes of the attention index that a decode step copies to add a
+        # group: a few MiB, see qsa.Grown.
         self.index = 0
         self.resize(prefill=True)
         if self.banks:

@@ -6,6 +6,8 @@ import zlib
 import mlx.core as mx
 import numpy as np
 
+from .qsa import arrays
+
 RESTING = ("states", "ple", "hot")      # what rest() moves to the disk
 
 
@@ -54,7 +56,7 @@ class SharedPrefix:
             after = newer.index[i][0]
             if bank is not None and after is not bank:
                 self.index[i] = after[:len(bank)], tail
-                mx.eval(self.index[i][0])
+                mx.eval(arrays(self.index[i][0]))
 
     def rest(self):
         """Move the recurrent states and the live KV pages to a private file
