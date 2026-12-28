@@ -152,3 +152,35 @@ Per Qwen4-35B-A3B esistono versioni a **numero fisso** di giri: gli strati 12–
 
 - **Costo in Orion, stima:** 72 passaggi di strato invece di 40, e la conversazione di 4 dei 10 strati QSA salvata tre volte: 18 copie di strato invece di 10.
 - **Decisione:** non integrarlo. Cambia le risposte, dimezza circa la velocità e il guadagno non è confermato. Da riguardare se esce un modello addestrato dall'inizio per ripetere, con prove indipendenti.
+
+### Giri variabili, parola per parola
+
+Esiste già per Qwen4: [Adaptive-Looped-Qwen4-35B-A3B](https://huggingface.co/rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B-4bit-MLX) (Apache 2.0), un adattatore da 24 MB per MLX, derivato da quello di [Jason Titus](https://github.com/jasontitus/loopedqwen). I pesi del modello non cambiano.
+
+- **Come decide:** dopo il primo e il secondo giro negli strati 12–27 confronta i quattro flussi interni del modello. Se vanno nella stessa direzione la parola esce, altrimenti rifà il giro, fino a tre. In media 1,8–1,9 giri. La conversazione salva solo gli stati del primo giro, quindi non cresce.
+- **Cosa dichiara chi lo pubblica:** da −2,0 a +7,8 punti secondo la prova, per esempio LiveCodeBench 44 → 47 giusti su 60. Sono prove singole, e differenze così piccole possono essere caso. Su M3 Ultra scrive a 60 token al secondo invece di 70.
+- **Cosa dice l'autore dell'adattatore dopo aver rifatto le prove:** [nessun guadagno di qualità](https://blog.tiltastech.com/projects/looped-qwen4-35b-recurrent-depth/), 82,6 contro 82,0%. Il +18 iniziale era fortuna. Con tre giri ragiona con il 46–49% di parole in meno su pianificazione e correzione di errori, non su matematica e gare di programmazione.
+- **Cosa dice chi ha controllato da fuori:** [Bojie Li](https://github.com/bojieli/looped-qwen-controlled), con un gemello addestrato senza giri: su Qwen4 nessuna differenza, né di qualità né di lunghezza. L'accorciamento somiglia a quello che Qwen4 fa già con il ragionamento impostato su «low».
+
+**Senza adattatore, provato qui** (`results/looping-28dec/`): otto blocchi di strati, due intensità, 4.825 parole di soluzioni scritte da altri. Su 644 punti incerti Qwen4 sceglie la parola giusta 229 volte, le due varianti migliori 234, la peggiore 222. Un ripasso costa 61 ms, quasi quanto una parola.
+
+## Motori veloci e conversazione su SSD, letti il 28 dicembre 2026
+
+Solo lettura di codice e documenti, nessun programma eseguito. I numeri sono dei loro autori.
+
+| Progetto | Cosa fa | Per noi |
+|---|---|---|
+| [qwen4_fast](https://github.com/chenwainuo/qwen4_fast) | su M2 Pro da 16 GB 19 tok/s senza bozza, 57 con DFlash-2 | la velocità viene soprattutto da pesi a 3 bit: 11,3 GiB di esperti, quasi tutti in RAM. Distanza dal modello pieno in chat 0,054 contro 0,021 del Q4_K_M (KLD). No: perde qualità |
+| La sua bozza ridotta a 98.304 parole | da 8,2 a 5,7 ms per bozza, risposte identiche | **no in italiano**: vedi sotto |
+| [Basalt](https://github.com/jesdga95/basalt), vLLM, SGLang | molte chat insieme su schede NVIDIA | no: una persona, un Mac. L'inizio condiviso fra chat c'è già |
+| [HorizonKV](https://github.com/ashhart/HKV) | conversazione di Qwen4 su SSD fino a 1.048.576 token, anche con MLX | già simile alla nostra. A quella lunghezza occupa 35–36 GiB, perché tiene in RAM tutto il modello. **Da provare** un'idea sull'indice, sotto |
+| Il suo riuso delle pagine per 16–32 parole | 83 tok/s contro 13 rileggendo a ogni parola | no: stessa prima scelta solo nel 90–92% delle parole, 9 risposte giuste contro 10 su 12 |
+| [hybrid-cls-v2](https://github.com/Symbolia-Assurance/hybrid-cls-v2) | la «memoria da 27 MB» è la versione vecchia. Quella nuova deriva da HorizonKV | no: 7–9 tok/s su una scheda da 48 GB. La sua stessa prova di fedeltà risulta non superata (0,976 contro 0,998 richiesto), l'identità è su 24 parole |
+| Il suo aggiornamento di un solo file cambiato | 40 s → 0,3 s | no: il testo dopo la modifica non viene riletto, quindi gli stati di Qwen4 non sono quelli veri. HorizonKV, che lo rilegge, non guadagna nulla (1,01 volte) |
+| [MFlashKV](https://huggingface.co/saladday1/Qwen4-35B-A3B-MFlashKV) | anticipa le pagine tre strati prima, con un indice riaddestrato | no: cambia i pesi. Con la copia compressa in RAM le pagine da leggere sono poche |
+
+**Perché la bozza ridotta non va in italiano.** Nel vocabolario di Qwen le parole italiane sono fra le ultime aggiunte. Oltre la posizione 98.304 cade il 36% di una frase italiana di prova, lo 0% della stessa in inglese. Nelle risposte già registrate: 14–21% nelle prove in italiano e con gli agenti, 0,5–0,7% nelle domande in inglese. Quelle parole la bozza non potrebbe più proporle.
+
+**Sfoltire l'indice: non rifarlo.** HorizonKV ha provato limiti matematici per saltare gruppi senza cambiare la scelta: su indici veri di Qwen4 ne salta lo 0,02–0,04%.
+
+**Da provare: l'indice senza copia.** A ogni passaggio Orion ricrea l'indice intero per aggiungere pochi gruppi (`mx.concatenate` in `qsa.py`): 320 MiB in più a 524.288 token, 640 a un milione, tolti agli esperti. Si può tenere una parte grande ferma e una piccola che cresce, e unire solo i punteggi. Secondo passo, come `exact_select` di HorizonKV: indice a 8 bit in RAM e ricalcolo preciso dei soli candidati, metà memoria e stessa scelta. Guadagno di velocità non misurato. Da verificare bit per bit, perché MLX può arrotondare in modo diverso secondo la forma delle matrici.
