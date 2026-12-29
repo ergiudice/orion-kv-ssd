@@ -12,7 +12,7 @@ import pytest
 
 from ssd_kv.adapter import Session
 from ssd_kv.conversation import Conversation
-from ssd_kv.server import Engine, Stream, make_handler, normalize, parse_tools
+from ssd_kv.server import ENDED, Engine, Stream, make_handler, mark_loops, normalize, parse_tools
 from test_adapter import small
 
 CHARS = "".join(chr(c) for c in range(32, 127))[:126] + "\n"   # 127 printable ids, 127 = eos
@@ -585,6 +585,63 @@ def test_an_agent_that_repeats_itself_is_told_and_reasons(server):
                       f"row {i}{k}" for k in range(50)))],
                   [m for i in range(4) for m in ask + step(i, "pytest", "ok")]):
         assert request(other)[0] == normalize(other)
+
+
+def circle(rounds, result="nothing"):
+    """What Qwen4 did on 29 December 2026: one search three times, a file, and again."""
+    out = [dict(role="user", content="q")]
+    for i in range(rounds):
+        for k, name in enumerate(("search", "search", "search", "read")):
+            # Hermes times every script and counts them: the only things that change.
+            text = json.dumps(dict(output=result, duration_seconds=99.1 + i + k, kernel=dict(execution_count=4*i + k)))
+            out += [dict(role="assistant", content="", tool_calls=[dict(id=f"{i}{k}", type="function", function=dict(
+                        name=name, arguments="{}"))]), dict(role="tool", tool_call_id=f"{i}{k}", content=text)]
+    return out
+
+
+def test_a_circle_that_notes_do_not_break_ends_the_turn():
+    long = circle(5)
+    last = lambda n: mark_loops(normalize(long[:n]))
+    ends = next(n for n in range(1, len(long) + 1) if last(n)[1] == "stop")
+    # Told three times before, each time with a step of reasoning.
+    told = [n for n in range(1, ends) if last(n)[1] == "think" and long[n-1]["role"] == "tool"]
+    assert len(told) >= 3 and "turn ends here" in last(ends)[0][-1]["content"]
+    # The history reads the same later, and a word from the user starts afresh.
+    after = long[:ends] + [dict(role="assistant", content="found nothing"), dict(role="user", content="go on")]
+    assert mark_loops(normalize(after))[0][:ends] == last(ends)[0] and mark_loops(normalize(after))[1] is None
+    # The same test failing after each different change is work: told, never ended.
+    work = [dict(role="user", content="q")]
+    for i in range(12):
+        for name, args, text in (("edit", dict(new="abcdefghijkl"[i] * 9), "done"), ("shell", {}, "2 failed")):
+            work += [dict(role="assistant", content="", tool_calls=[dict(id=f"{name}{i}", type="function", function=dict(
+                        name=name, arguments=json.dumps(args)))]), dict(role="tool", tool_call_id=f"{name}{i}", content=text)]
+    assert {mark_loops(normalize(work[:n]))[1] for n in range(1, len(work) + 1)} == {None, "think"}
+
+
+@pytest.mark.parametrize("answer,shown", [
+    ("found x", "found x"),                                         # its own last message
+    ('so<t>{"name": "search", "arguments": {}}</t>', "so\n\n" + ENDED),      # or one more round, not passed on
+    ('<t>{"name": "search", "arguments": {}}</t>', ENDED),
+])
+def test_the_last_message_of_a_circle_has_no_calls(server, monkeypatch, answer, shown):
+    url, engine = server
+    ids = engine.tok.encode(answer)
+    monkeypatch.setattr(engine, "render", lambda body: (engine.tok.encode("q"), body["tools"], None, None))
+    monkeypatch.setattr(engine, "generate", lambda *a, **k: (t for t in ids))
+    monkeypatch.setattr(engine, "prepare", lambda *a: None)
+    monkeypatch.setattr(engine, "finish", "stop", raising=False)
+    tools = [dict(type="function", function=dict(name="search"))]
+    body = dict(messages=circle(5)[:-2], tools=tools)
+    assert mark_loops(normalize(body["messages"]))[1] == "stop"
+    got = json.loads(call(url, "/v1/chat/completions", body))["choices"][0]
+    assert got["message"] == dict(role="assistant", content=shown) and got["finish_reason"] == "stop"
+    raw = call(url, "/v1/chat/completions", dict(body, stream=True))
+    events = [json.loads(x[6:])["choices"][0] for x in raw.split("\n\n") if x.startswith("data: {")]
+    assert "".join(e["delta"].get("content", "") for e in events) == shown
+    assert events[-1]["finish_reason"] == "stop" and not any("tool_calls" in e["delta"] for e in events)
+    # Without a circle the same call goes to the agent.
+    if "<t>" in answer:
+        assert json.loads(call(url, "/v1/chat/completions", dict(body, messages=circle(1))))["choices"][0]["finish_reason"] == "tool_calls"
 
 
 @pytest.mark.parametrize("project,today", [

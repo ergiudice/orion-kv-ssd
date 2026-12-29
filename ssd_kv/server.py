@@ -179,10 +179,14 @@ def mark_loops(messages):
     it added one method three times. With reasoning the loop is another: it had
     found the fault, then copied that whole reasoning out before each of eleven
     more files, two minutes each. After the first copy the second value is "act"
-    until the user speaks: its conclusions are there already. All depend on the
-    history alone, so a resent conversation still matches the saved one."""
+    until the user speaks: its conclusions are there already. Nor does one step
+    of reasoning always help: Qwen4 wrote the same one 23 times and went back to
+    the same search for four hours. The fourth time the same action is told so,
+    the value is "stop": the turn ends with what it found, without more calls.
+    All depend on the history alone, so a resent conversation still matches the
+    saved one."""
     out, last, times, calls, stuck, checks, news, edits = [], None, 1, {}, False, {}, 0, Counter()
-    thought, copied = [], False
+    thought, copied, told = [], False, []
     for m in messages:
         stuck = False
         for call in m.get("tool_calls") or []:
@@ -191,7 +195,7 @@ def mark_loops(messages):
                 func.get("arguments"), sort_keys=True, ensure_ascii=False).replace("\\n", " ")
         if m["role"] == "user":
             last, checks, edits = None, {}, Counter()
-            thought, copied = [], False
+            thought, copied, told = [], False, []
         elif m["role"] == "assistant":
             words = re.findall(r"\w+", m.get("reasoning_content") or m.get("reasoning") or "")
             if len(words) >= 60:
@@ -199,7 +203,7 @@ def mark_loops(messages):
                 thought = words
         elif m["role"] == "tool" and m.get("tool_call_id") in calls:
             name, args = calls[m["tool_call_id"]]
-            result = _CLIENT.sub("", m["content"])
+            result = _METER.sub("", _CLIENT.sub("", m["content"]))
             # The call without its numbers (dbg1.py, dbg2.py), the result without
             # how long it took. A result where only other numbers change is
             # progress if the call is equal, and the next part of a file if not.
@@ -220,10 +224,20 @@ def mark_loops(messages):
                 again = edits[name, args]
             stuck = times >= 3 or again >= 2 or count >= 3 and (news < seen or bool(_FAILED.search(result)))
             if stuck:
-                m = dict(m, content=m["content"] + (
-                    LOOP.format(times) if times >= 3 else SAME.format(again) if again >= 2 else ROUND.format(count) if news < seen else UNMOVED.format(count)))
+                note = (LOOP.format(times) if times >= 3 else SAME.format(again) if again >= 2 else
+                        ROUND.format(count) if news < seen else UNMOVED.format(count))
+                # A test that keeps failing between different changes is work, not a circle.
+                if times >= 3 or again >= 2 or news < seen:
+                    past = next((p for p in told if p[0] == name and (
+                        p[1] == args or _alike(p[2], now[2]) >= ALIKE)), None)
+                    if past is None:
+                        told.append(past := [name, args, now[2], 0])
+                    past[3] += 1
+                    if past[3] >= ENOUGH_NOTES:
+                        stuck, note = "stop", END.format(past[3])
+                m = dict(m, content=m["content"] + note)
         out.append(m)
-    return out, "think" if stuck else "act" if copied else None
+    return out, "stop" if stuck == "stop" else "think" if stuck else "act" if copied else None
 
 
 def plain_files(text):
@@ -251,6 +265,7 @@ def plain_files(text):
 _NUMBER = re.compile(r"\s*(\d+)(?:\||\t|\u2192|: ?)")
 _VARIES = re.compile(r"\b\d+(?:\.\d+)?\s*m?s\b|0x\w+|/\S+")      # times, addresses, temporary paths
 _CLIENT = re.compile(r"\s*\[(?:hermes note|Tool loop \w+): .*\Z", re.S)     # Hermes counts the repetitions itself
+_METER = re.compile(r'"(?:duration|elapsed)\w*": *[\d.]+,?|"execution_count": *\d+,?')      # as Hermes reports a script
 _FAILED = re.compile(r"\b[1-9]\d* (?:failed|failures?|errors?)\b|\bTraceback\b|\berror(?:\[\w+\])?:"
                      r"|\bexit\w*[ _](?:with )?code\W{0,3}[1-9]", re.I)
 _EDITS = re.compile(r"patch|edit|write|replace", re.I)      # the tools that change a file, by name
@@ -268,6 +283,12 @@ SAME = ("\n\n[Automatic note, not from the user: this very change has now been r
 UNMOVED = ("\n\n[Automatic note, not from the user: this check has now failed {} times with exactly the same result, so the "
            "changes made in between did not touch the cause. Undo them and look elsewhere: follow the failing case line by "
            "line through the code it runs, with its real values, before the next change.]")
+ENOUGH_NOTES = 4    # recorded sessions: at most 3 notes on one action where the agent got out by itself, 5 to 92 in circles
+END = ("\n\n[Automatic note, not from the user: these same actions have now come back {} times after a note like this, with the "
+       "same results. This turn ends here and no other tool call will run. Write your last message to the user now, in the "
+       "user's language: what you were asked, what the results show, what is still missing, and the one thing you would try "
+       "next or need from them. Do not claim anything the results do not show.]")
+ENDED = "Mi sono fermato: stavo ripetendo le stesse azioni con gli stessi risultati. Dimmi come vuoi procedere o dammi un'altra indicazione."
 
 
 class Engine:
@@ -932,6 +953,7 @@ def make_handler(engine, api_key=None, stats=False):
             usage_in_stream = bool((body.get("stream_options") or {}).get("include_usage"))
             rid, created = f"chatcmpl-{uuid.uuid4().hex}", int(time.time())
             parser = engine.stream(engine.tok, reasoning=engine.reasoning_open(ids))
+            over = mark_loops(normalize(body.get("messages") or []))[1] == "stop"
             self.result.update(prompt=len(ids), tools=len(tools or []))
             tokens = engine.generate(ids, int(limit), body, mark, cut, ping=PING)
             content, reasoning, blocks, count = "", "", [], 0
@@ -991,6 +1013,9 @@ def make_handler(engine, api_key=None, stats=False):
                         continue
                     count += 1
                     emit(parser.add(token))
+                    if over and parser.state == "tool":     # it would go round once more
+                        emit([("content", ("\n\n" if content.strip() else "") + ENDED)])
+                        finish = "stop"
                     if finish:
                         break
             finally:

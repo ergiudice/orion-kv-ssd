@@ -50,6 +50,12 @@ Dal 27 dicembre 2026 interviene anche alla seconda volta che la **stessa identic
 
 Con il ragionamento sempre acceso il ciclo è opposto. Qwen4 aveva già trovato la causa giusta, poi ha ricopiato lo stesso ragionamento di 1.446 token prima di ciascuno di altri undici file, quasi due minuti ogni volta. Una nota da sola non lo ferma: lo riscrive uguale. Senza ragionamento sceglie la stessa azione con 61 token. Quando un ragionamento di almeno 60 parole ne ripete l'80% del precedente, Orion lo spegne fino al prossimo messaggio dell'utente. Lo riaccende se poi si ripetono le azioni. Nelle sette sessioni registrate scatta solo in quella col difetto, gli altri ragionamenti arrivano al 59%.
 
+Dal 29 dicembre 2026, **se le note non bastano Orion chiude il turno**. In una sessione vera di Hermes con Qwen4 senza ragionamento, la stessa ricerca è ripartita per quattro ore e mezza: 110 richieste, da 8.000 a 470.000 token. Le note sono scattate 24 volte e il passo di ragionamento ogni volta, ma il ragionamento era sempre lo stesso, parola per parola. Ora, alla quarta segnalazione della stessa azione, la nota chiede di scrivere all'utente cosa si è trovato e cosa manca. Se il modello prova ancora a usare uno strumento, la chiamata non parte e la risposta finisce con una riga che lo spiega. Basta un messaggio dell'utente per ripartire.
+
+- **Perché quattro:** nelle sessioni registrate in cui l'agente ne è uscito da solo le segnalazioni sulla stessa azione sono al massimo tre, nei cicli veri da 5 a 92. Rigiocate tutte, il turno si chiude solo nei quattro cicli veri. In quello del 29 dicembre al messaggio 49 di 247.
+- **Cosa non conta:** un test che continua a fallire mentre l'agente cambia il codice riceve la nota ma non chiude mai il turno.
+- **Durata e numero di esecuzione** che Hermes scrive in ogni risultato ora sono ignorati nel confronto. Prima bastavano a far sembrare nuovo un risultato identico.
+
 Tutto dipende solo dalla cronologia, quindi la conversazione salvata resta riutilizzabile. Le altre richieste non cambiano.
 
 ## Testo già presente
