@@ -52,6 +52,7 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | Sfoltire l'indice | 28 dic | salta lo 0,04% | no |
 | [Token della chat riusati fra i messaggi](server.md#riuso-tra-le-richieste) | 30 dic | integrato, 1,30 → 0,25 s a 483.000 token | |
 | Un solo passaggio per messaggio | 30 dic | in corso, `results/ottimizza-30dec/primo2.py` | |
+| Attesa della prima parola, a pezzi | 30 dic | messaggio da 72 token: 3,0–3,3 s a 131.072 e 4,1–4,3 a 524.288, di cui 0,5–0,6 per l'apertura della risposta. Da 312 token: 5,7 e 12–13 s | si cambia la lettura dei messaggi |
 
 ## Qualità e comportamento di Qwen4
 
@@ -79,6 +80,7 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 
 ## Da provare
 
+- Messaggi da 200 a 600 token oltre 131.072 token: un messaggio da 312 costa 3 volte uno da 72. Capire dove va il tempo.
 - Menu dei modelli dentro l'app di Hermes.
 - Molti più dati da ritrovare in testi lunghi, per sapere quanto spesso sbaglia la KV compressa.
 - Copie da 192 token e copie oltre 51.200 token, solo se arriva il budget dinamico.
