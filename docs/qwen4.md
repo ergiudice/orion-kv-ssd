@@ -619,6 +619,8 @@ Cause e correzioni:
 - **Pagine KV lette dall'SSD.** Restavano vive fino alla fine del gruppo di token. Ora ogni riga parte subito (`SparseLayer.verify`).
 - **Matrice finale, 397 MiB.** Veniva letta e poi copiata. Ora si legge direttamente al suo posto.
 
+**Testo lungo dopo una chat, 30 dicembre 2026.** Nel server la lettura di 262.144 token dopo una chat breve arrivava a 8,42 GiB: a fine risposta gli esperti occupano tutto il budget e facevano posto solo al primo strato, quando i dati del testo erano già in memoria. Ora si fanno da parte prima (`resize(coming=…)` in `Qwen4._pass`). Con 32.768 token dopo una chat breve il picco passa da 8,44 a 7,66–7,67 GiB, logits identici, 101,2 contro 100,1 e 101,5 s. Due conversazioni lunghe non c'entravano: con due chat da 262.144 token aperte insieme il processo resta a 7,55–7,65 GiB. Script in `results/ottimizza-30dec/`.
+
 Il limite inferiore resta: se pesi densi, attivazioni e bozza da soli superano il budget, il motore non può rispettarlo. Script e dati in `results/picco-26dec/`.
 
 Chi usa il motore da uno script deve chiamare `mx.set_cache_limit(128 << 20)`, come fanno chat e server: senza, la riserva di MLX porta il processo a 18 GiB e lascia zero spazio agli esperti.

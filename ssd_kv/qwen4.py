@@ -156,6 +156,7 @@ EXPERT_BATCH, EXPERT_OUTPUT = 32768, 8*2048*2
 # activations take about 24 KiB a token until its last layer. As many tokens as
 # may share a pass over the experts, which each piece reads again.
 PIECE = EXPERT_BATCH
+ACTIVATIONS = 24 << 10       # bytes a token of a prompt keeps from a layer to the next
 # A continuation shorter than this decodes token by token: the prefill path
 # expands nearly every expert of every layer, about 40 s at any length
 # (results/qwen4-chunk-21dec/sizes.log), against about 0.2 s per decode step.
@@ -828,6 +829,12 @@ class Qwen4:
         """One decode step, or a prompt layer by layer. Without `last` more of
         the prompt follows, and nobody asks for the logits."""
         try:
+            if self.bank and not decode:
+                # After an answer the experts fill the budget. They make room
+                # before the prompt takes it: a long text read after a short
+                # chat took the process to 8.4 GiB out of 8.
+                self.bank.resize(prefill=True, coming=ACTIVATIONS*len(tokens))
+                mx.clear_cache()
             self.tokens.extend(tokens)
             tiles = []
             for start in range(0, len(tokens), self.tile):

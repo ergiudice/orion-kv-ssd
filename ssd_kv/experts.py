@@ -81,11 +81,12 @@ class ExpertCache:
         if self.banks:
             self.flow = Flow(self)
 
-    def resize(self, prefill=False, waiting=0, message=0):
+    def resize(self, prefill=False, waiting=0, message=0, coming=0):
         """`waiting`: most bytes of expert outputs a prompt would keep until the
         last expert of a layer. Gives back how many of them the budget allows.
         `message`: tokens about to be read together, whose experts are lent
-        memory of their own (see lend())."""
+        memory of their own (see lend()).
+        `coming`: bytes of a prompt that are about to be allocated."""
         for i in range(self.layers):
             self._land(i)
         if self.wired is not None and pressure_level() > 1:
@@ -94,7 +95,7 @@ class ExpertCache:
         # peak scratch space of a single layer. The dense matrices not read
         # yet will take their room too (results/picco-26dec).
         mine = self.banks.bytes if self.banks else self.held
-        others = footprint()-mine+self.weights.to_come()
+        others = footprint()-mine+self.weights.to_come()+coming
         reserve = others+max(480*MiB, 320*MiB+self.index)+min(8*message, 256)*2*MiB
         if prefill:
             waiting = max(min(waiting, 256*MiB), min(waiting, self.target-others-416*MiB))

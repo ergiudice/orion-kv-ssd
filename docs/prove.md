@@ -26,7 +26,7 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | Margine da 480 a 128 MiB | 26 dic | letture −7%, stessa velocità | no |
 | Più esperti in RAM mentre si legge un testo | 26 dic | lettura più lenta del 3% | no |
 | [Due chat da 262.144 token aperte insieme](server.md) | 30 dic | 7,55–7,65 GiB, nessuna crescita. In lettura 8,39–8,42 | cambia la gestione delle chat |
-| Picco in lettura dopo una chat breve, con correzione | 30 dic | in corso, `results/ottimizza-30dec/picco.py` | |
+| [Picco in lettura dopo una chat breve](qwen4.md#budget-rispettato-a-131072-token-26-dicembre-2026) | 30 dic | corretto, 8,44 → 7,67 GiB con 32.768 token, logits identici, stessa velocità | |
 
 ## Velocità di Qwen4
 
