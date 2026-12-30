@@ -15,6 +15,10 @@ from .qmv import qmm, qmv
 
 MiB = 1 << 20
 GiB = 1 << 30
+# What a layer of a long prompt adds after resize() has measured the process,
+# besides the outputs of its experts: 0.55 GiB, and as much again as the server
+# varied at 262,144 tokens (results/ottimizza-30dec/picco4.py).
+GROWTH = 704*MiB
 BASE_ROWS = 3  # keep space for the common passes even on a small budget
 
 
@@ -98,8 +102,8 @@ class ExpertCache:
         others = footprint()-mine+self.weights.to_come()+coming
         reserve = others+max(480*MiB, 320*MiB+self.index)+min(8*message, 256)*2*MiB
         if prefill:
-            waiting = max(min(waiting, 256*MiB), min(waiting, self.target-others-416*MiB))
-            reserve = max(6750*MiB, others+416*MiB+max(waiting, 256*MiB))
+            waiting = max(min(waiting, 256*MiB), min(waiting, self.target-others-GROWTH))
+            reserve = max(6750*MiB, others+GROWTH+max(waiting, 256*MiB))
             if reserve > self.target:       # no room for idle buffers either
                 mx.set_cache_limit(min(128*MiB, mx.set_cache_limit(0)))
         space = max(0, self.target-reserve)

@@ -27,7 +27,7 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | Più esperti in RAM mentre si legge un testo | 26 dic | lettura più lenta del 3% | no |
 | [Due chat da 262.144 token aperte insieme](server.md) | 30 dic | 7,55–7,65 GiB, nessuna crescita. In lettura 8,39–8,42 | cambia la gestione delle chat |
 | [Picco in lettura dopo una chat breve](qwen4.md#budget-rispettato-a-131072-token-26-dicembre-2026) | 30 dic | corretto, 8,44 → 7,67 GiB con 32.768 token, logits identici, stessa velocità | |
-| Picco leggendo oltre 32.768 token | 30 dic | con la correzione sopra 262.144 token passano da 8,42–8,44 a 8,24–8,27 GiB: non basta. In corso la seconda, `results/ottimizza-30dec/picco3.py`: ogni strato di attenzione rialloca tutta la storia, 2 KiB a token | |
+| Picco leggendo oltre 32.768 token | 30 dic | con la correzione sopra 262.144 token passano da 8,42 a 8,24 GiB. **Scartato:** esperti che fanno posto anche alla storia dell'attenzione, 8,16 (`picco3.py`), e meno memoria di riserva a MLX, nessun effetto. **Causa, misurata con `picco4.py`:** dopo il calcolo del budget uno strato aggiunge 1,55 GiB, il margine ne contava 1,41. **Corretto** con il margine da 416 a 704 MiB: 7,96 GiB, massimo istantaneo 8,03 | |
 
 ## Velocità di Qwen4
 

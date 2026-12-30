@@ -485,10 +485,10 @@ def test_a_prompt_keeps_fewer_expert_outputs_when_the_budget_is_tight(monkeypatc
     from ssd_kv import experts
     bank, whole = _bank(monkeypatch, False), 1 << 30
     try:
-        for used, allowed in ((3 << 30, whole), (7 << 30, 608 << 20), (9 << 30, 256 << 20)):
+        for used, allowed in ((3 << 30, whole), (7 << 30, 320 << 20), (9 << 30, 256 << 20)):
             monkeypatch.setattr(experts, 'footprint', lambda: used)
             assert bank.resize(prefill=True, waiting=whole) == allowed
-            assert used + bank.limit + max(allowed, 256 << 20) + (416 << 20) <= max(bank.target, used + (672 << 20))
+            assert used + bank.limit + max(allowed, 256 << 20) + experts.GROWTH <= max(bank.target, used + (256 << 20) + experts.GROWTH)
         assert bank.resize(prefill=True, waiting=1000) == 1000      # a short message
         # What a prompt is about to allocate counts before it is there.
         monkeypatch.setattr(experts, 'footprint', lambda: 4 << 30)
