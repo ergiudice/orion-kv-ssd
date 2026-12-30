@@ -214,7 +214,7 @@ auth:
 - Llama 8B non usa strumenti, Qwen3 MoE (40.960 token) e Muse-Glimmer (32.768) non arrivano al minimo di Hermes: per questo non compaiono.
 - Hermes conserva l'elenco fino a un'ora: se mancano dei modelli, aggiornalo dal selettore.
 
-Provato con server finti: elenco, cambio, attese, chiusura (`tests/test_hub.py`). Il cambio con i modelli veri non è ancora stato misurato. Senza Hermes: `.venv/bin/python -m ssd_kv.hub`.
+Provato con server finti: elenco, cambio, attese, chiusura (`tests/test_hub.py`). Provato anche con i modelli veri il 30 dicembre 2026, Qwen4 → Defiant → Qwen4 con un testo di circa 550 token: 10–13 s dalla richiesta alla risposta finita, caricamento compreso. Mai due modelli in memoria insieme, e al ritorno la chat riprende con 582 token su 615 già letti. Il selettore dentro l'app di Hermes non è stato provato. Senza Hermes: `.venv/bin/python -m ssd_kv.hub`.
 
 **Installare l'app desktop.** Il pacchetto per Mac con Apple Silicon è su [hermesagent.com/desktop](https://hermesagent.com/desktop): apri il DMG e copia `Hermes Agent.app` in Applicazioni (2,4 GB). Usa la stessa configurazione, le stesse conversazioni e la stessa memoria del Terminale, quindi basta il file qui sopra. La voce «Hermes Agent, app desktop» di `Avvia Orion.command` apre il server sulla porta 8080, imposta il modello scelto e apre l'app. Se Hermes è collegato a un altro fornitore, l'avvio non lo cambia. Provata con l'app 1.1.1 e Qwen4: due domande passate dal servizio condiviso con l'app, compresa la lettura di un file sulla Scrivania. La finestra dell'app non è stata usata a mano.
 
