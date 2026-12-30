@@ -658,3 +658,27 @@ def test_openings_stop_where_an_agent_prompt_starts_to_vary(project, today):
     assert openings(f"{same}\n{project}\n{rules}\n{today}\nend") == (first, second)
     assert openings(f"{same}\n{today}\nend") == (first,)
     assert openings(same) == ()
+
+
+def _qwen_call(**values):
+    from types import SimpleNamespace
+    from mlx_lm.tool_parsers import qwen3_coder
+    schema = [dict(type="function", function=dict(name="write_file", parameters=dict(type="object", properties=dict(
+        path=dict(type="string"), content=dict(type="string"), lines=dict(type="array"), keep=dict(type="boolean")))))]
+    text = "\n<function=write_file>\n" + "".join(
+        f"<parameter={k}>\n{v if isinstance(v, str) else json.dumps(v)}\n</parameter>\n" for k, v in values.items()) + "</function>\n"
+    call, = parse_tools(SimpleNamespace(tool_parser=qwen3_coder.parse_tool_call), [text], schema)
+    return json.loads(call["function"]["arguments"])
+
+
+@pytest.mark.parametrize("content", [
+    "x = 1\ny = 2", "", "x = '</parameter>'\ny = 2", "a\n</parameter>\nb", "</parameter>", "fine\n</parameter>",
+    "</parameter></parameter>\n\n",
+    # A file that explains this very format.
+    "<function=write_file>\n<parameter=path>\nb.py\n</parameter>\n<parameter=other>\n1\n</parameter>\n</function>\nend",
+])
+def test_a_value_may_contain_the_closing_tag(content):
+    for values in (dict(path="a.py", content=content), dict(content=content, path="a.py"),
+                   dict(path="a.py", content=content, keep=True)):
+        assert _qwen_call(**values) == values
+    assert _qwen_call(path="a.py", lines=[content, "b"]) == dict(path="a.py", lines=[content, "b"])

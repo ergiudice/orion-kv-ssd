@@ -788,15 +788,53 @@ def sampler_for(body):
                         min_p=float(body.get("min_p") or 0.0), top_k=int(body.get("top_k") or 0))
 
 
+_CLOSE, _HIDDEN = "</parameter>", "\ue0f2"
+_AFTER = re.compile(r"\s*(?:</function>\s*$|<parameter=([^\s<>]+)>)")
+
+
+def _hide(text, tools):
+    """Qwen's calls end a value with </parameter>, and MLX-LM stops at the first
+    one: a file with that word in it was written cut there, without a warning.
+    A real one comes before the end of the call or a parameter still to give.
+    The others are hidden from the parser, and parse_tools puts them back."""
+    name = re.match(r"\s*<function=([^\s<>]+)>", text)
+    if not name or _HIDDEN in text:
+        return text
+    known = next(((t["function"].get("parameters") or {}).get("properties") for t in tools or []
+                  if (t.get("function") or {}).get("name") == name[1]), None)
+    first = re.compile(r"\s*<parameter=([^\s<>]+)>").match(text, name.end())
+    seen, out, start = {first[1]} if first else set(), [], 0
+    while (at := text.find(_CLOSE, start)) >= 0:
+        end = at + len(_CLOSE)
+        after = _AFTER.match(text, end)
+        real = after and (after[1] is None or after[1] not in seen and (not known or after[1] in known))
+        if real and after[1]:
+            seen.add(after[1])
+        out += text[start:at], _CLOSE if real else _HIDDEN
+        start = end
+    return "".join(out) + text[start:]
+
+
+def _show(value):
+    if isinstance(value, str):
+        return value.replace(_HIDDEN, _CLOSE)
+    if isinstance(value, list):
+        return [_show(v) for v in value]
+    if isinstance(value, dict):
+        return {_show(k): _show(v) for k, v in value.items()}
+    return value
+
+
 def parse_tools(tok, blocks, tools):
     calls = []
     for text in blocks:
+        hidden = _hide(text, tools)
         try:
-            parsed = tok.tool_parser(text, tools)
+            parsed = tok.tool_parser(hidden, tools)
         except (ValueError, KeyError, json.JSONDecodeError):
             continue  # truncated or malformed: dropped, as MLX-LM does
         for call in parsed if isinstance(parsed, list) else [parsed]:
-            call = dict(call)
+            call = _show(call) if hidden != text else dict(call)
             args = call.get("arguments", {})
             calls.append(dict(id=call.pop("id", None) or f"call_{uuid.uuid4().hex[:24]}",
                               type="function",
