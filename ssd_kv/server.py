@@ -330,6 +330,7 @@ class Engine:
     # Seconds without requests before the conversations are saved, and before
     # the finished turn is read as the next request will show it.
     QUIET, SOON = 10.0, 1.0
+    ONE_PASS = 4096     # new tokens read together with the opening of the answer
     # A request without tools this soon after an agent's serves the agent (a
     # title, a summary): it is not a conversation of its own.
     AGENT = 600.0
@@ -700,6 +701,16 @@ class Engine:
         return Brake(limit, encode(end if plain else f"\n{end}\n\n"),
                      [e[0] for e in ends], budget)
 
+    def _stop_at(self, mark, new):
+        """Where the reading of `new` tokens stops to save a point, or None.
+        Qwen4's own format opens an answer as the history will show it, whatever
+        the client does with the reasoning: the end of the prompt is as good a
+        point, and one pass over the model instead of two takes half a second
+        less at 131,072 tokens. A long message keeps its point: a client that
+        left before the answer may go on without that opening."""
+        own = "Reasoning effort is set to" in (getattr(self.tok, "chat_template", None) or "")
+        return None if own and new <= self.ONE_PASS else mark
+
     def check(self, ids):
         """OpenAI's wording and code: clients match them to compact the history."""
         if len(ids) + 1 > self.context:
@@ -750,7 +761,7 @@ class Engine:
                 self.cached = max(0, conv.match(ids))
                 if self.cached < past:
                     conv.prompt(ids[:past])
-                y = conv.prompt(ids, mark)
+                y = conv.prompt(ids, self._stop_at(mark, len(ids) - max(self.cached, past)))
                 if cancel.is_set():
                     return
                 if self.prefix_status not in (None, "chat"):

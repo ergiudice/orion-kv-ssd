@@ -38,6 +38,8 @@ Il server lavora su una richiesta alla volta, in ordine d'arrivo, con un'eccezio
 
 I template riscrivono l'apertura della risposta, per esempio `<think>`, quando la risposta diventa storia. Per questo il server salva un punto di ripresa anche alla fine dei messaggi, prima dell'apertura. Un altro punto sta alla fine dei turni conclusi, così il server può leggerli in anticipo. `usage.prompt_tokens_details.cached_tokens` riporta i token riusati. Restano in memoria solo l'ultimo punto e quello da cui la richiesta dopo riparte di solito, gli altri aspettano in un file temporaneo sul disco.
 
+**Un passaggio per messaggio.** Fino al 30 dicembre 2026 il server attraversava il modello due volte: prima la storia, poi l'apertura della risposta. Con il formato ufficiale di Qwen4 l'apertura resta uguale nella storia, quindi ora legge tutto insieme (`Engine._stop_at`). A 131.072 token, con messaggi da 312 token, l'attesa mediana della prima parola scende da 6,05 a 5,63 s, otto prove alternate. Con messaggi da 72 token il secondo passaggio valeva 0,5 s su 3. I messaggi oltre 4.096 token mantengono il punto prima dell'apertura, perché rileggerli costerebbe molto se il client chiude prima della risposta. Il testo può cambiare in qualche parola rispetto a prima, perché la lettura in un pezzo arrotonda diversamente da quella in due: ora coincide con il riferimento.
+
 **Lavoro fuori dal modello.** Un agente rimanda tutta la storia a ogni passo. Per Qwen4 il server conserva i token dei pezzi già convertiti (`ChatTokenizer`, al massimo 4 milioni di caratteri), i file già ripuliti per le copie e l'ultimo esame dei giri a vuoto. Tempo per messaggio, stessi token:
 
 | Token nella chat | Prima | Ora |

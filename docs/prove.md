@@ -21,7 +21,8 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | Budget automatico da 8 a 12 GiB | 26 dic | letture dimezzate, 12,5 contro 12,2 tok/s | **sì**, la GPU non si ferma più |
 | [12 GiB a 131.072 token](qwen4.md#131072-token-e-12-gib-con-il-motore-del-26-dicembre) | 26 dic | nessun vantaggio in scrittura | **sì**, stesso motivo |
 | 12 GiB senza fermate, chat breve | 27 dic | 13,8 contro 12,7 tok/s, una prova, swap +2 GiB | ripetuta il 30 dic |
-| 8 e 12 GiB a 3.000, 131.072 e 524.288 token | 30 dic | in corso, `results/ottimizza-30dec/budget.py` | |
+| 8 e 12 GiB fissi, due risposte, token identici | 30 dic | 3.000 token: 15,6 → 17,8 tok/s (+15%, la seconda risposta +25%). 131.072: 14,7 → 14,6. 524.288: 9,9 → 10,5 (+6%). Nessuno swap, ma restavano 2,6 GiB liberi e una volta macOS ha segnalato poca memoria. **Regola non superata:** serviva +10% in due lunghezze su tre (`budget.py`) | cambia il motore |
+| Budget dinamico, chat di quattro turni a 3.000 e 49.152 token e con un'altra app che prende 4 GiB | 30 dic | in corso, `results/ottimizza-30dec/dinamica.py` | |
 | Margine da 480 a 128 MiB | 26 dic | letture −7%, stessa velocità | no |
 | Più esperti in RAM mentre si legge un testo | 26 dic | lettura più lenta del 3% | no |
 | [Due chat da 262.144 token aperte insieme](server.md) | 30 dic | 7,55–7,65 GiB, nessuna crescita. In lettura 8,39–8,42 | cambia la gestione delle chat |
@@ -51,7 +52,7 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | [Indice senza copia](qwen4.md#contesti-fino-a-524288-token-28-dicembre-2026) | 28 dic | integrato, 0,5 GiB in più agli esperti a 524.288 | |
 | Sfoltire l'indice | 28 dic | salta lo 0,04% | no |
 | [Token della chat riusati fra i messaggi](server.md#riuso-tra-le-richieste) | 30 dic | integrato, 1,30 → 0,25 s a 483.000 token | |
-| Un solo passaggio per messaggio | 30 dic | in corso, `results/ottimizza-30dec/primo2.py` | |
+| [Un solo passaggio per messaggio](server.md#riuso-tra-le-richieste) | 30 dic | integrato, prima parola 6,05 → 5,63 s a 131.072 token | |
 | Attesa della prima parola, a pezzi | 30 dic | messaggio da 72 token: 3,0–3,3 s a 131.072 e 4,1–4,3 a 524.288, di cui 0,5–0,6 per l'apertura della risposta. Da 312 token: 5,7 e 12–13 s | si cambia la lettura dei messaggi |
 
 ## Qualità e comportamento di Qwen4

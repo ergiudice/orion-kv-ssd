@@ -65,3 +65,25 @@ def test_known_pieces_give_the_same_tokens_and_do_not_grow_without_end(tok, monk
     one = fresh()
     assert one.encode(text) == one.encode(text) == fresh().encode(text)
     assert one._size == sum(len(piece) for _, piece in one._known) <= 12
+
+
+def test_the_opening_of_an_answer_stays_as_it_is_in_the_history(tok):
+    """So one pass reads a message and the opening (Engine._stop_at), whether
+    the client gives the reasoning back or not."""
+    from types import SimpleNamespace
+    from ssd_kv.server import Engine
+    asked = [dict(role="user", content="x")]
+    for effort, cut in (("low", None), ("xhigh", None), ("off", None), ("low", "act"), ("off", "think")):
+        text = tok.apply_chat_template(asked, add_generation_prompt=True, reasoning_effort=effort)
+        text = text+"</think>" if cut == "act" else text.removesuffix("</think>") if cut == "think" else text
+        ids = tok.encode(text)
+        thoughts = ("",) if text.endswith("</think>") else ("", "so it is")
+        for thought in thoughts:
+            said = dict(role="assistant", content="yes", reasoning_content=thought)
+            after = tok.apply_chat_template([*asked, said, *asked], tokenize=True, reasoning_effort=effort)
+            assert after[:len(ids)] == ids
+    engine = SimpleNamespace(tok=tok, ONE_PASS=Engine.ONE_PASS)
+    assert Engine._stop_at(engine, 90, 100) is None
+    assert Engine._stop_at(engine, 90, Engine.ONE_PASS+1) == 90     # a long text keeps its point
+    engine.tok = SimpleNamespace(chat_template="{{ another }}")
+    assert Engine._stop_at(engine, 90, 100) == 90
