@@ -34,7 +34,7 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 - **Bozza Qwen4.** In `Draft.chain` il primo calcolo ridotto richiede una rete causale. Il verificatore decide sempre ogni token. Confrontare gli ID generati e misurare separatamente scrittura di testo nuovo, copie e proposte dirette accettate, indicando anche il totale proposto.
 - **Misure di velocità.** Alternare le versioni nella stessa serie. Differenze dell'1–3% possono essere rumore: contare anche passaggi, proposte e letture. Una sola misura alla volta, la GPU è una.
 - **Memoria.** Guardare il picco dell'intero processo (`footprint` in `ssd_kv/experts.py`), non solo quello contato da MLX. Il budget predefinito di Qwen4 è 8 GiB. Gli script di misura vanno lanciati con `MallocLargeCache=0`, che server e chat impostano da soli (`ssd_kv/budget.py`).
-- **Idee scartate.** Annotarle nella documentazione con i numeri, e leggere quelle già annotate prima di riprovarle.
+- **Registro delle prove.** Prima di ogni misura cercarla in [docs/prove.md](docs/prove.md): se c'è già, si usa il risultato, salvo che valga la colonna «Rifare se». Aggiungere la riga prima di lanciare la prova e completarla alla fine, anche se scartata o interrotta. I numeri completi vanno nella documentazione.
 - **Benchmark lunghi** in `results/<nome>/`, ignorata da Git salvo le prove pubblicate.
 - **Documentazione** in italiano (`README.it.md`, `docs/`) e inglese (`README.md`), allineata.
 - **Interfacce.** Le note per chi tocca Qwen4 sono in [docs/qwen4.md](docs/qwen4.md). Le funzioni in `ssd_kv/` hanno commenti sul perché: aggiornarli con il codice.

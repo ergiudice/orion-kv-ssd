@@ -1,0 +1,84 @@
+# Registro delle prove
+
+Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso rifarla. I numeri completi sono nei documenti collegati.
+
+**Come si usa**
+
+1. Prima di una misura cercare qui. Se la prova c'è e la colonna «Rifare se» non è vera, usare il risultato.
+2. Prima di lanciarla aggiungere la riga con esito «in corso» e la regola di accettazione.
+3. Alla fine scrivere esito, data e motore usato. Vale anche per le prove fallite o interrotte.
+
+**Che cosa rende vecchia una misura di Qwen4:** quelle di velocità precedenti al 27 dicembre 2026 sono state fatte quando la GPU si fermava a ogni strato ([GPU senza fermate](qwen4.md#gpu-senza-fermate-27-dicembre-2026)). Quelle di qualità precedenti al 30 dicembre usavano un altro [formato di chat](qwen4-formato.md).
+
+## Memoria di Qwen4
+
+| Prova | Data | Esito | Rifare se |
+|---|---|---|---|
+| [Quanta RAM coprono gli esperti](prossimi-passi.md#tenere-in-ram-solo-gli-esperti-giusti-27-dicembre-2026) | 27 dic | 2,9–4,1 GiB l'80% delle richieste, 4,3–5,9 il 90%, 7,8–9,9 il 99% | cambia il modello |
+| [8, 12 e 16 GiB, chat brevi](qwen4.md#budget-e-velocità) | 24 dic | 8,7, 7,4–8,3 e 9,8 tok/s. A 16 GiB swap +3,7 GiB | superata dal 27 dic |
+| 8 e 12 GiB con un'altra app che usa 4 GiB | 24 dic | 5,8–5,9 contro 3,0–3,8 tok/s: la RAM presa a forza rallenta | si aggiunge un budget dinamico |
+| 11 e 14 GiB, risposte brevi | 24 dic | 11,2 e 11,4 tok/s, swap +1,5 GiB | no |
+| Budget automatico da 8 a 12 GiB | 26 dic | letture dimezzate, 12,5 contro 12,2 tok/s | **sì**, la GPU non si ferma più |
+| [12 GiB a 131.072 token](qwen4.md#131072-token-e-12-gib-con-il-motore-del-26-dicembre) | 26 dic | nessun vantaggio in scrittura | **sì**, stesso motivo |
+| 12 GiB senza fermate, chat breve | 27 dic | 13,8 contro 12,7 tok/s, una prova, swap +2 GiB | ripetuta il 30 dic |
+| 8 e 12 GiB a 3.000, 131.072 e 524.288 token | 30 dic | in corso, `results/ottimizza-30dec/budget.py` | |
+| Margine da 480 a 128 MiB | 26 dic | letture −7%, stessa velocità | no |
+| Più esperti in RAM mentre si legge un testo | 26 dic | lettura più lenta del 3% | no |
+| [Due chat da 262.144 token aperte insieme](server.md) | 30 dic | 7,55–7,65 GiB, nessuna crescita. In lettura 8,39–8,42 | cambia la gestione delle chat |
+| Picco in lettura dopo una chat breve, con correzione | 30 dic | in corso, `results/ottimizza-30dec/picco.py` | |
+
+## Velocità di Qwen4
+
+| Prova | Data | Esito | Rifare se |
+|---|---|---|---|
+| [Bozza riaddestrata Inco AI](qwen4.md#la-bozza-riaddestrata-da-inco-ai-provata-e-scartata) | 27 dic | pari: 83,7 contro 84,7% | esce una versione nuova |
+| Addestrare una bozza nostra | 27 dic | stima +1–3%, con una perfetta +14% | no |
+| Bozza ridotta (65.536 e 98.304 parole) | 27 e 28 dic | al massimo +3–4%, solo in inglese | no |
+| MTP al posto di DFlash-2 | 26 dic | [studiata, non integrata](qwen4-mtp.md) | esce una bozza MTP migliore |
+| [Quattro token insieme](qwen4.md#verifica-di-quattro-token-28-dicembre-2026) | 28 dic | integrata | |
+| Più di quattro senza fermate | 27 dic | più lento a 6 e 8 | cambia `flow.py` |
+| Copie da 96 token | 27 dic | integrate, 23,0 → 30,4 tok/s | |
+| Copie da 192 | 27 dic | 34 tok/s ma oltre 8 GiB (8,14–8,37) | **sì**, se il budget può crescere |
+| Copie larghe oltre 51.200 token | 27 dic | fermano il testo 19 s a 131.072 | **sì**, se il budget può crescere |
+| Altre regole per la cache degli esperti (circa 40) | 24–27 dic | la migliore legge l'1,5% in meno | no |
+| Prevedere gli esperti da parola o strato precedente | 26 dic | giusti dall'11 al 31% | no |
+| Più lettori, priorità, ordine delle letture | 24–27 dic | SSD già al massimo con 4 | cambia il Mac |
+| Esperti vicini su disco (18 GiB in più) | 27 dic | da −2 a +3% | cambia il Mac |
+| Compressione senza perdita degli esperti | 24 dic | al massimo 6% | no |
+| Più risposte insieme per dividere le letture | 26 dic | letture per token in aumento | no |
+| Esperti dalle pagine del file, senza copia | 24 dic | 57 → 145 ms a token | cambia MLX |
+| GPU tenuta sveglia, strati in anticipo | 27 dic | nessun guadagno | no |
+| [Indice senza copia](qwen4.md#contesti-fino-a-524288-token-28-dicembre-2026) | 28 dic | integrato, 0,5 GiB in più agli esperti a 524.288 | |
+| Sfoltire l'indice | 28 dic | salta lo 0,04% | no |
+| [Token della chat riusati fra i messaggi](server.md#riuso-tra-le-richieste) | 30 dic | integrato, 1,30 → 0,25 s a 483.000 token | |
+| Un solo passaggio per messaggio | 30 dic | in corso, `results/ottimizza-30dec/primo2.py` | |
+
+## Qualità e comportamento di Qwen4
+
+| Prova | Data | Esito | Rifare se |
+|---|---|---|---|
+| [Formato di chat, sei modalità](qwen4-formato.md) | 30 dic | formato ufficiale con «low» predefinito. Con il freno 146 domande su 160 e 22 compiti su 24 | esce un modello nuovo |
+| Server di oggi, 160 domande a temperatura 0 | 30 dic | 148 giuste | cambia il calcolo del modello |
+| [Temperatura 0,3 e 1,0](qwen4-formato.md#temperatura) | 30 dic | 21–23 compiti su 24, tempi +30 e +49%. Resta 0 | no |
+| Temperatura alzata solo durante un giro a vuoto | 30 dic | si ripete in 3–4 prove su 9 | no |
+| [Freno ai ragionamenti](server.md#ragionamenti-che-non-finiscono) | 30 dic | integrato, 133 → 146 con il vecchio formato, nessuna persa | si attiva su altri modelli |
+| [Ripetere gli strati](prossimi-passi.md#ripetere-gli-strati-centrali-looping-28-dicembre-2026), con e senza adattatore | 28 dic | +1,25 punti e tempi più lunghi | esce un modello addestrato apposta |
+| [KV compressa contro esatta a 524.288 token](qwen4.md#contesti-fino-a-524288-token-28-dicembre-2026) | 30 dic | 17 dati su 18 contro 18, 7,6–8,1 contro 2,8 tok/s. Resta compressa | con molti più dati, senza urgenza |
+| Un pezzo o due nella lettura della richiesta | 30 dic | testi diversi 7 volte su 10, entrambi validi | no |
+| Pesi a 3 bit | 28 dic | esclusi, perdono qualità | no |
+| [Cambio di modello dal centralino](server.md#hermes-agent) | 30 dic | 10–13 s, un solo modello in memoria | cambia `hub.py` |
+
+## Altri modelli e parti
+
+| Prova | Data | Esito | Rifare se |
+|---|---|---|---|
+| [Glimmer: più RAM, meno cache dei file, più righe](glimmer.md#uno-strato-una-lettura-26-dicembre-2026) | 26 dic | nessun guadagno utile, allerta di memoria | no |
+| Glimmer: copia ridotta a 3 o 2 bit | 26 dic | accordo 89–90% e 61–68% | no |
+| [MiniLM, terzo addestramento e Setaccio](memoria.md#terzo-addestramento-non-adottato) | 24 dic | non adottati | no |
+| Ricerca dei ricordi con parole vicine | 25 dic | una fonte in più su 57 | no |
+
+## Da provare
+
+- Menu dei modelli dentro l'app di Hermes.
+- Molti più dati da ritrovare in testi lunghi, per sapere quanto spesso sbaglia la KV compressa.
+- Copie da 192 token e copie oltre 51.200 token, solo se arriva il budget dinamico.
