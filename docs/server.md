@@ -18,6 +18,7 @@ Indirizzo predefinito: `http://127.0.0.1:8080/v1` (`--port` per cambiarlo). Mode
   - chiamate di strumenti (`tools`): il formato si riconosce dal template del modello con i parser di MLX-LM. Funziona con Defiant, Qwen3-MoE e Qwen4, non con Llama 8B e SmolLM2;
   - ragionamento separato dalla risposta (`reasoning_content`);
   - `max_tokens`, `stop`, `temperature`, `top_p`, `top_k`, `min_p`, `seed` e `chat_template_kwargs`.
+  - `thinking_token_budget`, come in vLLM: quanti token di ragionamento concedere, poi Orion lo chiude e il modello risponde.
 - Per i modelli che ragionano, `/v1/models` elenca anche `orion-<modello>-nothink`. È lo stesso modello con il ragionamento spento, utile per i compiti brevi come i titoli.
 - Con `temperature` 0, il valore predefinito, la stessa richiesta dà la stessa risposta token per token.
 
@@ -57,6 +58,28 @@ Dal 29 dicembre 2026, **se le note non bastano Orion chiude il turno**. In una s
 - **Durata e numero di esecuzione** che Hermes scrive in ogni risultato ora sono ignorati nel confronto. Prima bastavano a far sembrare nuovo un risultato identico.
 
 Tutto dipende solo dalla cronologia, quindi la conversazione salvata resta riutilizzabile. Le altre richieste non cambiano.
+
+## Ragionamenti che non finiscono
+
+Con il ragionamento acceso Qwen4 a volte ricontrolla la stessa bozza fino al limite di token, e la risposta non arriva. Dal 30 dicembre 2026 Orion chiude il ragionamento (`ssd_kv/brake.py`) in due casi:
+
+- **si ripete:** almeno il 70% degli ultimi 512 token era già stato scritto, in sequenze di 16;
+- **resta solo lo spazio per la risposta:** un quarto del limite, al massimo 4.096 token.
+
+Scrive soltanto `</think>` e il modello risponde con ciò che ha pensato. **Un ragionamento che finisce da solo non viene toccato**: stessi token di prima. `--no-brake` lo spegne. Vale per Qwen4, l'unico modello su cui è stato misurato; con gli altri si usa `thinking_token_budget`.
+
+Prova su 160 domande mai usate prima (40 ciascuna da MMLU-Pro, GSM8K, HumanEval e IFEval), con regole scritte prima dei risultati e lo stesso limite di token con e senza:
+
+| Formato di chat e ragionamento | Giuste senza freno | Giuste con il freno | Perse | Volte in cui scatta |
+|---|---|---|---|---|
+| quello di Orion, predefinito | 133 | 146 | 0 | 25 |
+| ufficiale, «low» | 144 | 146 | 0 | 4 |
+| ufficiale, «high» | 146 | 150 | 0 | 5 |
+| ufficiale, «xhigh» | 145 | 149 | 0 | 7 |
+
+- **Chiusura scelta su altre domande:** il solo `</think>` ne ha recuperate più della frase consigliata da Qwen per Qwen3 («Considering the limited time by the user…»), 25 giuste contro 23 su 35.
+- **Agenti:** nei 24 compiti con strumenti, limite di 8.192 token, con il formato predefinito sarebbe scattato in un ragionamento su 148, che aveva esaurito il limite senza dare una risposta. Con il formato ufficiale mai.
+- **Il formato ufficiale** è in prova e non fa parte del motore, vedi [lo studio](qwen4-formato.md).
 
 ## Testo già presente
 

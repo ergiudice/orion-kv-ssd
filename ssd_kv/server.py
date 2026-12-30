@@ -38,6 +38,7 @@ from pathlib import Path
 
 import mlx.core as mx
 
+from .brake import Brake
 from .conversation import Conversation
 
 PAGES = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32), "qwen3moe": (512, 64)}
@@ -311,7 +312,8 @@ class Engine:
     AGENT = 600.0
 
     def __init__(self, build, tok, context, name, stop=(), slots=2, prefixes=None,
-                 drafts=True, converse=Conversation, stream=Stream, archive=None, memory=None):
+                 drafts=True, converse=Conversation, stream=Stream, archive=None, memory=None,
+                 brake=True):
         """prefixes: dict(directory=, model=, minimum=) to keep the system
         prompt of agents on disk (ssd_kv.persistence), or None.
         drafts: greedy answers propose text already in the conversation and
@@ -319,6 +321,7 @@ class Engine:
         archive: ssd_kv.archive.Archive to resume conversations after a
         restart, or None. Saved when the server is quiet, when a conversation
         makes way for another, and at the end."""
+        self.brake = brake      # close a reasoning that goes round in circles (brake.py)
         # ssd_kv.memory.Memory: what other conversations add to a question, or None
         self.memory, self.recalled = memory, 0
         self.archive, self.timers, self.agent_at = archive, {}, -self.AGENT
@@ -635,6 +638,24 @@ class Engine:
             return max((i for i in range(len(ids) - n + 1) if tuple(ids[i:i+n]) == seq), default=-1)
         return last(a) > last(b)
 
+    def _brake(self, body, ids, limit):
+        """What closes the reasoning of this answer, or None. Only the end mark is
+        written: Qwen's own sentence before it ("Considering the limited time...")
+        gave 23 right answers out of 35, the mark alone 25."""
+        budget = body.get("thinking_token_budget")      # as vLLM calls it
+        if budget is not None and (not isinstance(budget, int) or isinstance(budget, bool) or budget < 0):
+            raise RequestError("thinking_token_budget deve essere un intero positivo")
+        if not (self.brake or budget is not None) or not self.reasoning_open(ids):
+            return None
+        end = self.tok.think_end
+        plain = "Reasoning effort is set to" in (getattr(self.tok, "chat_template", None) or "")
+        encode = lambda text: self.tok.encode(text, add_special_tokens=False)
+        ends = [encode(m) for m in (end, getattr(self.tok, "tool_call_start", None)) if m]
+        if any(len(e) != 1 for e in ends):
+            return None         # a marker of several tokens: not a Qwen
+        return Brake(limit, encode(end if plain else f"\n{end}\n\n"),
+                     [e[0] for e in ends], budget)
+
     def check(self, ids):
         """OpenAI's wording and code: clients match them to compact the history."""
         if len(ids) + 1 > self.context:
@@ -670,6 +691,8 @@ class Engine:
         self.check(ids)
         max_tokens = min(max_tokens, self.context - len(ids))
         past, copies = self._finished(body, ids), self._copies(body)
+        brake = self._brake(body, ids, max_tokens) if self.converse is Conversation else None
+        self.braked = None
         out, cancel = queue.Queue(), threading.Event()
 
         def work():
@@ -690,7 +713,8 @@ class Engine:
                     self.cached -= self.unread  # computed now, only saved for the next time
                 if sampler is None:
                     conv.sources = copies
-                    answer = conv.generate(max_tokens, self.stop, drafts=self.drafts)
+                    answer = conv.generate(max_tokens, self.stop, drafts=self.drafts,
+                                           **(dict(brake=brake) if brake else {}))
                     count = 0
                     try:
                         for token in answer:
@@ -700,14 +724,18 @@ class Engine:
                                 return out.put(("end", "stop"))
                     finally:
                         answer.close()  # record what the session holds
+                        self.braked = brake and brake.why
                     return out.put(("end", "length" if count == max_tokens else "stop"))
+                forced = []
                 for i in range(max_tokens):
-                    token = int(sampler((y - mx.logsumexp(y))[None]).item())
+                    token = forced.pop(0) if forced else int(sampler((y - mx.logsumexp(y))[None]).item())
                     if token in self.stop:
                         return out.put(("end", "stop"))
                     out.put(("token", token))
                     if cancel.is_set():
                         return out.put(("end", "stop"))
+                    if brake and not self.braked and brake.add(token):
+                        self.braked, forced = brake.why, list(brake.closing)
                     if i + 1 < max_tokens:
                         y = conv.step(token)
                 out.put(("end", "length"))
@@ -1033,7 +1061,8 @@ def make_handler(engine, api_key=None, stats=False):
                 engine.remember(asked, content, aside=True)
             self.result.update(cached=getattr(engine, "cached", 0), completion=count,
                                prefix=engine.prefix_status, recalled=engine.recalled,
-                               finish=finish, tool_calls=len(calls))
+                               finish=finish, tool_calls=len(calls),
+                               braked=getattr(engine, "braked", None))
             usage = dict(prompt_tokens=len(ids), completion_tokens=count,
                          total_tokens=len(ids) + count,
                          prompt_tokens_details=dict(cached_tokens=getattr(engine, "cached", 0)))
@@ -1105,7 +1134,7 @@ def load(args):
             live.append(m)
             return m
         return Engine(build, tok, args.context or 1 << 20, "orion-qwen4", stop=(248044, 248046),
-                      slots=args.slots, prefixes=prefixes, drafts=args.drafts,
+                      slots=args.slots, prefixes=prefixes, drafts=args.drafts, brake=args.brake,
                       archive=open_archive(args, path), memory=open_memory(args))
     from .adapter import Session
     from .model import load_local
@@ -1120,7 +1149,8 @@ def load(args):
                                           model=Path(".models") / args.model,
                                           minimum=args.prefix_min)
     return Engine(build, tok, context, f"orion-{args.model}", slots=args.slots,
-                  prefixes=prefixes, drafts=args.drafts and args.model != "qwen3moe",
+                  prefixes=prefixes, brake=False,     # measured on Qwen4 only
+                  drafts=args.drafts and args.model != "qwen3moe",
                   archive=open_archive(args, Path(".models") / args.model), memory=open_memory(args))
 
 
@@ -1161,6 +1191,8 @@ def main():
                         help="token minimi del prompt di sistema da salvare")
     parser.add_argument("--no-drafts", dest="drafts", action="store_false",
                         help="non proporre testo già presente nella conversazione")
+    parser.add_argument("--no-brake", dest="brake", action="store_false",
+                        help="Qwen4: non chiude i ragionamenti che si ripetono o che non lascerebbero posto alla risposta")
     parser.add_argument("--with-parent", action="store_true",
                         help="chiudi il server quando termina il processo che lo ha avviato")
     parser.add_argument("--stats", action="store_true",

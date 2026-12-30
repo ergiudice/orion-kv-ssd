@@ -38,6 +38,7 @@ class Conversation:
         self.tokens = list(start.ids)
         self.logits = start.logits
         self.reused = self.computed = 0
+        self.spec = None        # the speculator at work, for the brake
         self.sources = ()       # more text the next answer may copy (speculative.ExactLookup)
 
     def _point(self, ids, logits):
@@ -117,7 +118,38 @@ class Conversation:
         self.tokens.append(token)
         return self.logits
 
-    def generate(self, limit, stops=(), drafts=True):
+    def generate(self, limit, stops=(), drafts=True, brake=None):
+        """The tokens of the answer, see _generate. With a `brake` (brake.py) a
+        reasoning that would take the whole limit is closed and the answer
+        goes on from there; the closing tokens are yielded like the others."""
+        if brake is None:
+            yield from self._generate(limit, stops, drafts)
+            return
+        start, out, due = len(self.tokens), [], False
+        tokens = self._generate(limit, stops, drafts)
+        try:
+            for token in tokens:
+                out.append(token)
+                yield token
+                due = brake.add(token)
+                # Not in the middle of a pass: the session already holds the
+                # tokens verified together with this one.
+                if due and len(self.spec.fed if drafts else ()) <= len(out):
+                    break
+            else:
+                return
+        finally:
+            tokens.close()
+        left = limit - len(out) - len(brake.closing)
+        if left < 1:
+            return
+        rest = out[len(self.tokens) - start:] + brake.closing
+        self.logits = self._run(rest)
+        self.tokens = self.tokens + rest
+        yield from brake.closing
+        yield from self._generate(left, stops, drafts)
+
+    def _generate(self, limit, stops=(), drafts=True):
         """Greedy tokens after prompt(), drafting from the conversation itself
         and verifying every token (speculative.LookupSpeculator). Closing the
         generator early leaves a valid conversation: tokens the session holds
@@ -135,6 +167,7 @@ class Conversation:
         from .speculative import ExactLookup, LookupSpeculator
         spec = (ExactLookup(self.session, self.tokens, sources=self.sources) if self.qwen
                 else LookupSpeculator(self.session, self.tokens))
+        self.spec = spec
         before, bank = len(self.tokens), getattr(self.session, 'bank', None)
         try:
             if bank is not None:
