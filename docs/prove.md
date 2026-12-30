@@ -27,6 +27,7 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | Più esperti in RAM mentre si legge un testo | 26 dic | lettura più lenta del 3% | no |
 | [Due chat da 262.144 token aperte insieme](server.md) | 30 dic | 7,55–7,65 GiB, nessuna crescita. In lettura 8,39–8,42 | cambia la gestione delle chat |
 | [Picco in lettura dopo una chat breve](qwen4.md#budget-rispettato-a-131072-token-26-dicembre-2026) | 30 dic | corretto, 8,44 → 7,67 GiB con 32.768 token, logits identici, stessa velocità | |
+| Picco leggendo oltre 32.768 token | 30 dic | con la correzione sopra 262.144 token passano da 8,42–8,44 a 8,24–8,27 GiB: non basta. In corso la seconda, `results/ottimizza-30dec/picco3.py`: ogni strato di attenzione rialloca tutta la storia, 2 KiB a token | |
 
 ## Velocità di Qwen4
 
@@ -81,6 +82,6 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 
 ## Da provare
 
-- Messaggi da 200 a 600 token oltre 131.072 token: un messaggio da 312 costa 3 volte uno da 72. Capire dove va il tempo.
+- Messaggi da 192 token in su in chat oltre 131.072: 12–13 s per 312 token a 524.288, contro 4 per 72. Causa probabile: passano dalla lettura dei testi, dove ognuno dei dieci strati di attenzione rilegge e decomprime tutta la storia (1 GiB a strato). Provare la lettura dei messaggi brevi (`Qwen4.read`) oltre i 192 token quando la chat è lunga. Arrotonda in modo diverso: va confrontata come la lettura in un pezzo o due.
 - Menu dei modelli dentro l'app di Hermes.
 - Molti più dati da ritrovare in testi lunghi, per sapere quanto spesso sbaglia la KV compressa.
