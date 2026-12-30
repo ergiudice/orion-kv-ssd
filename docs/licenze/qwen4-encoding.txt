@@ -1,0 +1,3 @@
+ssd_kv/qwen4_chat.py riprende le regole di encoding_qwen4.py, pubblicato da Qwen con Qwen/Qwen4-35B-A3B
+(https://huggingface.co/Qwen/Qwen4-35B-A3B). Versione più breve, riscritta per il testo e gli strumenti, senza
+immagini e audio. Licenza originale: Apache License 2.0, lo stesso testo del file LICENSE di questo progetto.
