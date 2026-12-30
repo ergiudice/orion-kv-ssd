@@ -38,6 +38,16 @@ Il server lavora su una richiesta alla volta, in ordine d'arrivo, con un'eccezio
 
 I template riscrivono l'apertura della risposta, per esempio `<think>`, quando la risposta diventa storia. Per questo il server salva un punto di ripresa anche alla fine dei messaggi, prima dell'apertura. Un altro punto sta alla fine dei turni conclusi, così il server può leggerli in anticipo. `usage.prompt_tokens_details.cached_tokens` riporta i token riusati. Restano in memoria solo l'ultimo punto e quello da cui la richiesta dopo riparte di solito, gli altri aspettano in un file temporaneo sul disco.
 
+**Lavoro fuori dal modello.** Un agente rimanda tutta la storia a ogni passo. Per Qwen4 il server conserva i token dei pezzi già convertiti (`ChatTokenizer`, al massimo 4 milioni di caratteri), i file già ripuliti per le copie e l'ultimo esame dei giri a vuoto. Tempo per messaggio, stessi token:
+
+| Token nella chat | Prima | Ora |
+|---|---|---|
+| 49.000 | 0,12 s | 0,03 s |
+| 137.000 | 0,35 s | 0,08 s |
+| 483.000 | 1,30 s | 0,25 s |
+
+I punti di ripresa ora condividono i numeri dei token, che arrivavano nuovi a ogni richiesta: a 480.000 token circa 70 MiB in meno per una chat con sette punti. Misure in `results/ottimizza-30dec/`.
+
 ## Quando un agente gira a vuoto
 
 Con temperatura 0 un modello che riceve lo stesso risultato può riscrivere la stessa azione all'infinito. In una sessione di OpenCode, Qwen4 senza ragionamento ha eseguito 26 volte lo stesso script di prova, cambiando solo il numero nel nome del file, finché non è scaduto il tempo.

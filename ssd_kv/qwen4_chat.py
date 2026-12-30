@@ -9,8 +9,13 @@ result joins the one the result ends with, or the one before an empty result,
 and a "<think>" in a message becomes the real one.
 
 The rest of the server works on text, so the pieces travel inside it between
-two private characters, which encode() takes out."""
+two private characters, which encode() takes out. A piece always gives the
+same tokens, so those of a long conversation are kept from one request to the
+next: at 480,000 tokens encoding it again took 0.8 s for every message."""
 import json
+import threading
+from array import array
+from collections import OrderedDict
 
 EFFORT = "Reasoning effort is set to "
 A, B = "\ue0f0", "\ue0f1"       # around the text that is not format
@@ -99,6 +104,7 @@ def render(messages, tools=None, reasoning_effort=None, add_generation_prompt=Fa
 class ChatTokenizer:
     """MLX-LM's tokenizer with this format in place of the jinja template."""
     chat_template = EFFORT
+    KEEP = 1 << 22      # characters of pieces kept with their tokens
 
     def __init__(self, tok, path):
         """`path`: tokenizer.json, read again without the signs of the format."""
@@ -107,6 +113,7 @@ class ChatTokenizer:
         whole["added_tokens"] = []
         whole["post_processor"] = None
         self._tok, self._plain = tok, Tokenizer.from_str(json.dumps(whole))
+        self._known, self._size, self._lock = OrderedDict(), 0, threading.Lock()
 
     def __getattr__(self, name):
         return getattr(self._tok, name)
@@ -116,12 +123,29 @@ class ChatTokenizer:
         text = render(messages, tools, reasoning_effort, add_generation_prompt, preserve_thinking)
         return self.encode(text) if tokenize else text
 
+    def _piece(self, text, plain):
+        """The tokens of one piece, from the last time if it is still there."""
+        with self._lock:
+            ids = self._known.get((plain, text))
+            if ids is not None:
+                self._known.move_to_end((plain, text))
+                return ids
+        ids = array("i", self._plain.encode(text, add_special_tokens=False).ids if plain
+                    else self._tok.encode(text, add_special_tokens=False))
+        with self._lock:
+            if (plain, text) not in self._known:
+                self._known[plain, text] = ids
+                self._size += len(text)
+            while self._size > self.KEEP:
+                self._size -= len(self._known.popitem(last=False)[0][1])
+        return ids
+
     def encode(self, text, add_special_tokens=False):
         ids = []
         for n, piece in enumerate(text.split(A)):
             inside, _, after = piece.partition(B) if n else ("", "", piece)
             if inside:
-                ids += self._plain.encode(inside, add_special_tokens=False).ids
+                ids += self._piece(inside, True)
             if after:
-                ids += self._tok.encode(after, add_special_tokens=False)
+                ids += self._piece(after, False)
         return ids

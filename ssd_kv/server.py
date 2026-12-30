@@ -32,6 +32,7 @@ import sys
 import threading
 import time
 import uuid
+from array import array
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -194,7 +195,20 @@ def mark_loops(messages):
     the same search for four hours. The fourth time the same action is told so,
     the value is "stop": the turn ends with what it found, without more calls.
     All depend on the history alone, so a resent conversation still matches the
-    saved one."""
+    saved one.
+
+    A request asks three times: the last answer is kept."""
+    global _judged
+    if _judged is None or _judged[0] != messages:
+        _judged = list(messages), _judge(messages)
+    out, now = _judged[1]
+    return list(out), now
+
+
+_judged = None
+
+
+def _judge(messages):
     out, last, times, calls, stuck, checks, news, edits = [], None, 1, {}, False, {}, 0, Counter()
     thought, copied, told = [], False, []
     for m in messages:
@@ -662,9 +676,10 @@ class Engine:
             return False
         a = tuple(self.tok.encode(start, add_special_tokens=False))
         b = tuple(self.tok.encode(end, add_special_tokens=False))
-        def last(seq):
+        def last(seq):      # from the end, where it usually is
             n = len(seq)
-            return max((i for i in range(len(ids) - n + 1) if tuple(ids[i:i+n]) == seq), default=-1)
+            return next((i for i in range(len(ids) - n, -1, -1)
+                         if ids[i] == seq[0] and tuple(ids[i:i+n]) == seq), -1)
         return last(a) > last(b)
 
     def _brake(self, body, ids, limit):
@@ -695,7 +710,7 @@ class Engine:
 
     def _copies(self, body):
         """Tokens of the files the agent was shown (plain_files), the last one
-        last. Kept from one request to the next, up to 128 results."""
+        last. Kept from one request to the next."""
         if not (self.drafts and body.get("tools")):
             return ()
         kept, out = {}, []
@@ -706,10 +721,10 @@ class Engine:
                     plain = self.plain.get(text)
                     if plain is None:
                         plain = plain_files(text)
-                        plain = self.tok.encode(plain, add_special_tokens=False) if plain else []
+                        plain = array("i", self.tok.encode(plain, add_special_tokens=False) if plain else ())
                     kept[text] = plain
                     out += plain
-        self.plain = dict(list(kept.items())[-128:])
+        self.plain = kept
         return out
 
     def generate(self, ids, max_tokens, body, mark=None, cut=None, ping=None):

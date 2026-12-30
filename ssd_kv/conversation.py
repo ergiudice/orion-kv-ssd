@@ -87,6 +87,9 @@ class Conversation:
             start = len(point.ids)
             # Later points are gone with the pages the rewind truncated.
             self.points = [p for p in self.points if len(p.ids) <= start]
+        # Every request brings new numbers for the same tokens: 13 MiB for each
+        # resume point at 480,000. Keep those of the conversation.
+        ids[:start] = self.tokens[:start]
         self.reused += start
         marked = False
         if mark is not None and start < mark < len(ids):

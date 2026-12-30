@@ -200,3 +200,16 @@ def test_drafts_stop_at_the_end_of_the_answer(tmp_path):
         c.prompt(ids)
         assert list(c.generate(60, {stop})) == plain[:plain.index(stop)]
         assert stop not in c.tokens[len(ids):]
+
+
+def test_resume_points_share_the_numbers_of_their_tokens(tmp_path):
+    """A request arrives as text: its tokens are new objects every time."""
+    class Token(int):       # Python shares the small numbers by itself
+        pass
+    with Session(small(), **opts(tmp_path)) as s:
+        conv = Conversation(s)
+        anew = lambda n: [Token(i % 40) for i in range(n)]
+        conv.prompt(anew(60))
+        conv.prompt(anew(69))
+        a, b = conv.points[-2:]
+        assert len(a.ids) == 60 and all(x is y for x, y in zip(a.ids, b.ids))

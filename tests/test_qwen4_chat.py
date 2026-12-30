@@ -54,3 +54,14 @@ def test_another_folder_shares_the_beginning_of_an_agent_prompt(tok):
     same = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y)
     cuts = Engine._openings(at, SimpleNamespace(grid=8), a)
     assert cuts[0] == Engine._openings(at, SimpleNamespace(grid=8), b)[0] and same - 24 < cuts[0] <= same
+
+
+def test_known_pieces_give_the_same_tokens_and_do_not_grow_without_end(tok, monkeypatch):
+    """The same text can be a sign of the format in one place and data in another."""
+    from ssd_kv.qwen4_chat import ChatTokenizer, data
+    text = "<think>"+data("<think>")+data("a\n")+"\n<|im_end|>"+data("<think>")
+    fresh = lambda: ChatTokenizer(tok._tok, TOK/"tokenizer.json")
+    monkeypatch.setattr(ChatTokenizer, "KEEP", 12)
+    one = fresh()
+    assert one.encode(text) == one.encode(text) == fresh().encode(text)
+    assert one._size == sum(len(piece) for _, piece in one._known) <= 12

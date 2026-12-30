@@ -719,3 +719,12 @@ def test_reasoning_effort_in_the_words_of_the_template(server, monkeypatch):
     off = dict(model=engine.name + "-nothink")
     assert ask("think", **off) == ask(**off).removesuffix("</think>")
     assert ask("act") == ask() + "</think>"
+
+
+def test_the_kept_answer_on_loops_is_not_shared():
+    from ssd_kv.server import mark_loops
+    said = [dict(role="user", content="ciao")]
+    first, now = mark_loops(said)
+    first.append(dict(role="assistant", content="x"))   # as prepare() does
+    assert mark_loops(said) == (said, None) and now is None
+    assert mark_loops(said + [dict(role="user", content="e poi?")])[0][-1]["content"] == "e poi?"
