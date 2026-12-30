@@ -96,7 +96,20 @@ Un blocco vuoto nella storia rende più probabile il successivo. [Un'altra prova
 
 ### Temperatura
 
-Qwen consiglia 1,0 con ragionamento e 0,7 senza. Orion usa 0, per avere sempre la stessa risposta. [Diversi autori](https://www.artificialignorance.net/qwen4-looping-fix-repetition-endless-thinking/) collegano lo zero ai giri a vuoto, senza una prova diretta su Qwen4. Nella prova delle sette funzioni 0 e 1,0 danno 37 e 35 su 50, e la temperatura 1,0 non ha evitato i ragionamenti troppo lunghi. **Nessun motivo per cambiare il predefinito**. Il server accetta già la temperatura chiesta dal programma.
+Qwen consiglia 1,0 con ragionamento e 0,7 senza. Orion usa 0, per avere sempre la stessa risposta. [Diversi autori](https://www.artificialignorance.net/qwen4-looping-fix-repetition-endless-thinking/) collegano lo zero ai giri a vuoto, senza una prova diretta su Qwen4. Nella prova delle sette funzioni 0 e 1,0 danno 37 e 35 su 50, e la temperatura 1,0 non ha evitato i ragionamenti troppo lunghi. Il server accetta già la temperatura chiesta dal programma.
+
+**Rimisurata il 30 dicembre con il formato ufficiale e «low», il predefinito resta 0.** A 1,0 con `top_p` 0,95 e `top_k` 20, come consiglia Qwen.
+
+| | 0 | 0,3 | 1,0 |
+|---|---|---|---|
+| Compiti da agente giusti su 24, due semi | 22 | 22 e 21 | 21 e 23 |
+| Tempo dei 24 compiti | 724 s | 955 e 930 s | 1.091 e 1.074 s |
+| Domande giuste su 160, un seme | 144 | non provata | 147 |
+
+- **Regola scritta prima:** almeno 2 compiti in più di media, non più di 2 punti persi sulle domande, tempo degli agenti entro il 10%. Falliscono la prima e la terza.
+- **Domande:** 9 guadagnate e 6 perse, p = 0,61: nessuna differenza dimostrata. Il riferimento a 0 è stato generato senza server.
+- **Tempo:** sopra 0 non lavorano né la bozza né le copie.
+- **Alzarla solo durante un giro a vuoto: scartato.** Un giro vero ripreso in tre punti, con le note di Orion: a 0 l'azione è nuova in 2 punti su 3. A 0,3, 0,5 e 0,7 si ripete in 4, 3 e 4 prove su 9.
 
 ## Il lettore delle risposte
 

@@ -452,7 +452,20 @@ Una lettura per lunghezza. La scrittura a 131.072 e 524.288 è l'ultima di più 
 
 «Prima» a 262.144 e 524.288 è la versione con la sola lettura a pezzi.
 
-**Risposte.** A 131.072 token stessi token e stessi logits delle risposte salvate il 21 dicembre, 178/178 e 166/166. A 262.144 e 524.288 non esiste un riferimento: le versioni provate danno lo stesso testo fra loro. A 262.144 i dati chiesti sono tutti corretti. **A 524.288 c'è un errore su 18 dati:** la chiave del deposito OR42 è azzurra, la seconda risposta la dice verde come la OR24. La prima risposta, sullo stesso testo, l'aveva detta giusta. Resta da capire se dipende dal modello o dalla KV compressa. Il testo è ripetitivo: non garantisce lo stesso esito su documenti veri.
+**Risposte.** A 131.072 token stessi token e stessi logits delle risposte salvate il 21 dicembre, 178/178 e 166/166. A 262.144 e 524.288 non esiste un riferimento: le versioni provate danno lo stesso testo fra loro. A 262.144 i dati chiesti sono tutti corretti. **A 524.288 c'è un errore su 18 dati:** la chiave del deposito OR42 è azzurra, la seconda risposta la dice verde come la OR24. La prima risposta, sullo stesso testo, l'aveva detta giusta. Il testo è ripetitivo: non garantisce lo stesso esito su documenti veri.
+
+**L'errore viene dalla KV compressa** (30 dicembre). Stesso testo e stesse domande con la conversazione in FP16 (`bits=16`): 18 dati giusti su 18. È una sola prova, su un solo testo.
+
+| 524.288 token, 8 GiB | KV mista, predefinita | KV esatta |
+|---|---|---|
+| Dati giusti | 17 su 18 | 18 su 18 |
+| Prima lettura | 37 min 51 s | 37 min 20 s |
+| Prima parola di una domanda | 7,3–10,2 s | 31 s |
+| Scrittura | 7,6–8,1 tok/s | 2,8 tok/s |
+| KV letta dal disco per token | 5,8–6,6 MiB | 189–192 MiB |
+| Picco del processo | 7,96 GiB | 7,98 GiB |
+
+La copia della KV in RAM oggi lavora solo con il formato misto, quindi quella esatta rilegge tutto dal disco. Il formato misto resta il predefinito. Manca un confronto con più dati e con 8 bit.
 
 **Cosa è cambiato**
 
