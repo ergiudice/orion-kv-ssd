@@ -20,6 +20,7 @@ folders on this Mac (ssd_kv/archive.py, ssd_kv/memory.py) unless --no-chats and
 MLX-LM's server (mlx_lm/server.py) and the OpenAI chat completions API.
 """
 import argparse
+import bisect
 import json
 import os
 import queue
@@ -128,6 +129,14 @@ class Stream:
         if self.state == "tool" and self.tool:
             events.append(("tool", self.tool))  # truncated call: parser decides
         return events
+
+
+# What clients ask for, in the words Qwen4 knows. It has nothing between low and
+# high: "medium" is what Hermes sends when nobody chose, and gets our default.
+# On 160 questions and 24 agent tasks low was as good as high and faster.
+EFFORT = "low"
+EFFORTS = dict(off="off", low="low", high="high", xhigh="xhigh",
+               none="off", minimal="low", medium=EFFORT, max="xhigh")
 
 
 def normalize(messages):
@@ -545,6 +554,19 @@ class Engine:
             kwargs.setdefault("reasoning_effort", body["reasoning_effort"])
         if body.get("model") == self.name + "-nothink":
             kwargs["enable_thinking"] = False
+        if "Reasoning effort is set to" in (getattr(self.tok, "chat_template", None) or ""):
+            # Qwen4 writes how much to reason in its first line: one of four
+            # words, and no other value. Changing it would have the whole
+            # conversation read again, so a loop changes only how the next
+            # answer opens (render).
+            effort = kwargs.pop("reasoning_effort", None) or EFFORT
+            if kwargs.pop("enable_thinking", None) is False:
+                effort = "off"
+            kwargs["reasoning_effort"] = effort = EFFORTS.get(effort, EFFORT)
+            kwargs["enable_thinking"] = effort != "off"     # or MLX-LM says true
+            if now:
+                kwargs["opening"] = now
+            return messages, tools, kwargs
         if now == "think":      # the note alone did not stop Qwen4, one step with reasoning did
             kwargs.pop("enable_thinking", None)
         elif now == "act":      # nor did a note this: it wrote the same 1,446 tokens again
@@ -560,6 +582,11 @@ class Engine:
                                                 add_generation_prompt=False, **kwargs)
         except Exception as exc:  # template errors are the client's input
             raise RequestError(f"Template chat: {exc}")
+        opening = kwargs.get("opening")
+        if opening == "think":
+            text = text.removesuffix("</think>")
+        elif opening == "act" and text.endswith("<think>"):
+            text += "</think>"
         ids = self.tok.encode(text, add_special_tokens=False)
         cut = self._system_end(messages, tools, kwargs, ids)
         # Where the messages end and the opening of the answer begins: the
@@ -599,8 +626,10 @@ class Engine:
         text, out = self.tok.decode(ids), []
         for line in (self.PROJECT, self.TODAY):
             found = line.search(text)
-            head = self.tok.encode(text[:found.start()].rstrip(), add_special_tokens=False) if found else []
-            n = next((i for i, (a, b) in enumerate(zip(head, ids)) if a != b), min(len(head), len(ids)))
+            # Counted on the tokens themselves: Qwen4's are encoded in pieces,
+            # and the same text encoded again in one go gives others.
+            end = len(text[:found.start()].rstrip()) if found else 0
+            n = bisect.bisect_right(range(len(ids)+1), end, key=lambda i: len(self.tok.decode(ids[:i]))) - 1
             n = min(n, len(ids) - 1) // session.grid * session.grid
             if n > (out[-1] if out else 0):
                 out.append(n)
@@ -1152,9 +1181,11 @@ def load(args):
         return engine
     from mlx_lm.utils import load_tokenizer
     if args.model == "qwen4":
-        from .qwen4_run import Qwen4, find_local
-        tok = load_tokenizer(Path(".models/qwen-tokenizer"))
-        path = find_local()
+        from .qwen4_run import Qwen4, chat_template, find_local
+        tok, path = load_tokenizer(Path(".models/qwen-tokenizer")), find_local()
+        from . import qwen4_chat
+        if qwen4_chat.EFFORT in (chat_template(path) or ""):
+            tok = qwen4_chat.ChatTokenizer(tok, ".models/qwen-tokenizer/tokenizer.json")
         live = []
         prefixes = args.prefix_cache and dict(directory=args.prefix_cache, model=path,
                                                minimum=args.prefix_min)

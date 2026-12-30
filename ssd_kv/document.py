@@ -107,10 +107,11 @@ def main():
     if qwen:
         from .qwen4_run import Qwen4, Tokenizer, find_local
         tok = Tokenizer.from_file(".models/qwen-tokenizer/tokenizer.json")
-        # Chat template of chat_template.jinja, thinking off, as for the other models.
-        prefix = tok.encode("<|im_start|>user\n"+text, add_special_tokens=False).ids
+        # The chat format inside the GGUF, thinking off, as for the other models.
+        prefix = tok.encode("<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n"+text,
+                            add_special_tokens=False).ids
         def encode(t):
-            return tok.encode(t+"<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+            return tok.encode(t+"<|im_end|>\n<|im_start|>assistant\n<think></think>",
                               add_special_tokens=False).ids
         # After an answer: close it and open the next user message.
         between = "<|im_end|>\n<|im_start|>user\n"

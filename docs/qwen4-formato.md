@@ -1,6 +1,6 @@
 # Come parlare a Qwen4: formato di chat, ragionamento e strumenti
 
-Studio del 28 dicembre 2026 su documenti ufficiali, GitHub, prove altrui e pubblicazioni. Nessuna modifica al motore. I numeri degli altri vengono da altri computer e spesso da poche prove. Script in `results/formato-studio-28dec/`.
+Studio del 28 dicembre 2026 su documenti ufficiali, GitHub, prove altrui e pubblicazioni. I punti 1 e 2 di «Cosa fare» sono nel motore dal 30 dicembre 2026, vedi [l'esito](#esito-del-30-dicembre-2026). «Orion oggi» nel testo è quello del 28. I numeri degli altri vengono da altri computer e spesso da poche prove. Script in `results/formato-studio-28dec/`.
 
 ## In breve
 
@@ -10,6 +10,27 @@ Studio del 28 dicembre 2026 su documenti ufficiali, GitHub, prove altrui e pubbl
 4. **Rendere più robusto il lettore delle chiamate di strumenti:** in casi rari perde testo senza avvisare.
 
 I punti 2 e 3 sono raccomandazioni da provare su Orion, non risultati nostri.
+
+## Esito del 30 dicembre 2026
+
+Prove su Orion, regole scritte prima. 24 compiti da agente con strumenti veri e 160 domande nuove, fino a 4.096 token in più per chi ragiona.
+
+| | Compiti | Tempo dei compiti | Domande | Con il [freno](server.md#ragionamenti-che-non-finiscono) | Secondi per risposta |
+|---|---:|---:|---:|---:|---:|
+| Vecchio, senza ragionamento | 22 | 994 s | 137 | 137 | 17 |
+| Ufficiale, `off` | 23 | 700 s | 145 | 145 | 21 |
+| Vecchio, con ragionamento | 23 | 2.629 s | 133 | 146 | 99 |
+| **Ufficiale, `low`** | 22 | 724 s | 144 | 146 | 33 |
+| Ufficiale, `high` | 22 | 743 s | 146 | 150 | 44 |
+| Ufficiale, `xhigh` | 23 | 1.504 s | 145 | 149 | 52 |
+
+I secondi per risposta sono senza freno e comprendono l'attesa della prima parola.
+
+- **Scelto il formato ufficiale**, con `low` quando ragiona. A parità di risposte giuste impiega circa un terzo del tempo.
+- **Non supera la regola scritta prima per un compito** (22 contro 23). La scelta è dell'utente, per la velocità e perché è il formato di addestramento. Un compito su 24 non distingue i due formati.
+- **Senza ragionamento** su 320 domande in tutto è pari: 285 contro 282.
+- **Non è vero che sia sempre migliore.** Qwen lo indica come riferimento e i [template corretti dalla comunità](https://huggingface.co/froggeric/Qwen-Fixed-Chat-Templates) lo seguono. Però in [5.535 passaggi di telefonate](https://dasha.ai/blog/qwen4-35b-a3b-test-calls), senza ragionamento, un template riscritto fa 65,0% contro 61,5%. Non abbiamo trovato confronti pubblici con il formato di Qwen3.5.
+- **`low` contro `high`:** la raccomandazione iniziale di questo studio, evitare `low` con gli agenti, nei nostri 24 compiti non trova conferma: 22 e 22, stesso tempo.
 
 ## Il formato ufficiale
 

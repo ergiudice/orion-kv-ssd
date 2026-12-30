@@ -682,3 +682,40 @@ def test_a_value_may_contain_the_closing_tag(content):
                    dict(path="a.py", content=content, keep=True)):
         assert _qwen_call(**values) == values
     assert _qwen_call(path="a.py", lines=[content, "b"]) == dict(path="a.py", lines=[content, "b"])
+
+
+QWEN4 = """{%- set effort = 'off' if enable_thinking is defined and not enable_thinking else reasoning_effort|default('high') -%}
+{{- '<|im_start|>system\\nReasoning effort is set to ' + effort + '.<|im_end|>\\n' -}}
+{%- for m in messages -%}{{- '<|im_start|>' + m.role + '\\n' + ('<think></think>' if m.role == 'assistant' else '') + m.content + '<|im_end|>\\n' -}}{%- endfor -%}
+{%- if add_generation_prompt -%}{{- '<|im_start|>assistant\\n<think>' + ('</think>' if effort == 'off' else '') -}}{%- endif -%}"""
+
+
+def test_reasoning_effort_in_the_words_of_the_template(server, monkeypatch):
+    """Qwen4 refuses other values, and a loop must not change its first line."""
+    from jinja2 import Template
+    import ssd_kv.server as S
+    _, engine = server
+    seen = []
+    monkeypatch.setattr(engine.tok, "chat_template", QWEN4, raising=False)
+    def apply(messages, tools=None, tokenize=False, add_generation_prompt=True, **kwargs):
+        seen.append(Template(QWEN4).render(messages=messages, add_generation_prompt=add_generation_prompt, **kwargs))
+        return seen[-1]
+    texts = []
+    monkeypatch.setattr(engine.tok, "apply_chat_template", apply, raising=False)
+    monkeypatch.setattr(engine.tok, "encode", lambda text, add_special_tokens=False: texts.append(text) or list(text.encode()), raising=False)
+    def ask(now=None, **body):
+        monkeypatch.setattr(S, "mark_loops", lambda messages: (messages, now))
+        texts.clear()
+        engine.render(dict(messages=[dict(role="user", content="ciao")], **body))
+        return texts[0]
+    for body, effort in (({}, "low"), (dict(reasoning_effort="medium"), "low"), (dict(reasoning_effort="high"), "high"), (dict(reasoning_effort="none"), "off"),
+                         (dict(reasoning_effort="minimal"), "low"), (dict(reasoning_effort="max"), "xhigh"),
+                         (dict(model=engine.name + "-nothink", reasoning_effort="high"), "off"),
+                         (dict(chat_template_kwargs=dict(enable_thinking=False)), "off"),
+                         (dict(chat_template_kwargs=dict(enable_thinking=True)), "low")):
+        text = ask(**body)
+        assert f"effort is set to {effort}." in text and text.endswith("<think></think>" if effort == "off" else "<think>")
+    # Out of a loop with one step of reasoning, or with none: only the opening changes.
+    off = dict(model=engine.name + "-nothink")
+    assert ask("think", **off) == ask(**off).removesuffix("</think>")
+    assert ask("act") == ask() + "</think>"

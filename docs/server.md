@@ -59,6 +59,23 @@ Dal 29 dicembre 2026, **se le note non bastano Orion chiude il turno**. In una s
 
 Tutto dipende solo dalla cronologia, quindi la conversazione salvata resta riutilizzabile. Le altre richieste non cambiano.
 
+## Qwen4: formato di chat e quanto ragiona
+
+Dal 30 dicembre 2026 Qwen4 riceve i messaggi nel formato con cui è stato addestrato (`ssd_kv/qwen4_chat.py`, regole di `encoding_qwen4.py` di Qwen). Prima Orion usava quello di Qwen3.5. [Confronto e fonti](qwen4-formato.md#esito-del-30-dicembre-2026).
+
+| Il programma chiede (`reasoning_effort`) | Qwen4 riceve |
+|---|---|
+| niente, `low`, `minimal`, `medium` | `low`, il predefinito di Orion |
+| `high` | `high` |
+| `xhigh`, `max` | `xhigh` |
+| `off`, `none`, oppure `orion-qwen4-nothink` | `off` |
+
+Qwen4 non ha un livello intermedio. `medium` è il valore che Hermes manda se nessuno lo cambia, per questo segue il predefinito di Orion. Il predefinito di Qwen è `high`.
+
+I ragionamenti dei turni passati restano nella conversazione se il programma li rimanda, come fanno Hermes e OpenCode. Un nuovo messaggio quindi non fa più rileggere il turno prima. Le conversazioni salvate con il vecchio formato si rileggono una volta.
+
+Un file che contiene `</parameter>` ora viene scritto intero. Prima il testo si fermava lì, senza avviso.
+
 ## Ragionamenti che non finiscono
 
 Con il ragionamento acceso Qwen4 a volte ricontrolla la stessa bozza fino al limite di token, e la risposta non arriva. Dal 30 dicembre 2026 Orion chiude il ragionamento (`ssd_kv/brake.py`) in due casi:
@@ -72,14 +89,14 @@ Prova su 160 domande mai usate prima (40 ciascuna da MMLU-Pro, GSM8K, HumanEval 
 
 | Formato di chat e ragionamento | Giuste senza freno | Giuste con il freno | Perse | Volte in cui scatta |
 |---|---|---|---|---|
-| quello di Orion, predefinito | 133 | 146 | 0 | 25 |
-| ufficiale, «low» | 144 | 146 | 0 | 4 |
+| di Qwen3.5, usato fino al 30 dicembre | 133 | 146 | 0 | 25 |
+| **ufficiale, «low», predefinito** | 144 | 146 | 0 | 4 |
 | ufficiale, «high» | 146 | 150 | 0 | 5 |
 | ufficiale, «xhigh» | 145 | 149 | 0 | 7 |
 
 - **Chiusura scelta su altre domande:** il solo `</think>` ne ha recuperate più della frase consigliata da Qwen per Qwen3 («Considering the limited time by the user…»), 25 giuste contro 23 su 35.
-- **Agenti:** nei 24 compiti con strumenti, limite di 8.192 token, con il formato predefinito sarebbe scattato in un ragionamento su 148, che aveva esaurito il limite senza dare una risposta. Con il formato ufficiale mai.
-- **Il formato ufficiale** è in prova e non fa parte del motore, vedi [lo studio](qwen4-formato.md).
+- **Agenti:** nei 24 compiti con strumenti, limite di 8.192 token, con il vecchio formato sarebbe scattato in un ragionamento su 148, che aveva esaurito il limite senza dare una risposta. Con il formato ufficiale mai.
+- **Risposte incomplete:** nessuna delle 41 ottenute con il freno si ferma a metà. Con «low» 2 delle 4 sono giuste, con il vecchio formato 20 su 25. Le altre sono complete ma sbagliate, e senza freno erano sbagliate comunque.
 
 ## Testo già presente
 
@@ -354,6 +371,6 @@ Defiant 9B con OpenCode 2.2, M4 24 GiB, 10,8 GB di swap già in uso alla fine de
 
 - Una richiesta alla volta: le altre aspettano in coda.
 - Qwen4 legge un messaggio sotto i 192 token uno strato alla volta, [in due gruppi sfalsati](qwen4.md#disco-e-gpu-insieme-26-dicembre-2026) (150 token: circa 4 s), quelli più lunghi [come un file](qwen4.md#file-letti-in-una-chat-aperta) (400 token: circa 5 s). Defiant resta il più rapido per gli agenti.
-- Con Qwen4 ogni nuovo messaggio dell'utente fa rileggere il lavoro del turno precedente (risposte e risultati degli strumenti): il template ufficiale toglie il ragionamento dai turni passati, anche quando è vuoto, quindi il testo cambia davvero. Nelle prove 38–129 s. Dal 24 dicembre 2026 lo fa subito dopo aver risposto, mentre leggi: se rispondi prima che finisca, aspetti il resto. Dentro lo stesso turno il riuso è completo.
+- Con Qwen4 fino al 30 dicembre 2026 ogni nuovo messaggio dell'utente faceva rileggere il turno precedente (38–129 s nelle prove), perché il formato di Qwen3.5 toglieva i ragionamenti passati. Con il formato ufficiale restano. Succede ancora se il programma non li rimanda.
 - Il primo prompt di un agente viene letto per intero solo la prima volta (per OpenCode circa 9.480 token: 50 s con Defiant, 70 s con Qwen4). Poi arriva dal disco, e nelle [cartelle nuove](#cartelle-nuove) si legge solo ciò che cambia.
 - Solo contenuti di testo, niente immagini.

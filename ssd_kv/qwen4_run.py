@@ -12,6 +12,14 @@ from tokenizers import Tokenizer
 from .qwen4 import Qwen4
 
 
+def chat_template(path):
+    """The chat template inside the GGUF, or None. The tokenizer files come from
+    Qwen3.5, whose vocabulary Qwen4 shares and whose chat format it does not."""
+    from .gguf_weights import read_header
+    key = "tokenizer.chat_template"
+    return read_header(path, lambda k: k == key)[0].get(key)
+
+
 def make_prompt(tok, n):
     def enc(text):
         return tok.encode(text, add_special_tokens=False).ids

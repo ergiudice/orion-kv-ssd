@@ -498,7 +498,7 @@ Logits identici in 28 confronti su 28, dopo ogni messaggio e dopo gli 8 token se
 
 **La soglia `CHUNK_MIN` resta a 192, provato.** Leggere a righe anche i messaggi più lunghi conviene solo fino a circa 600 token, per 1–2 s l'uno: tra lo 0,3 e l'1,3% del tempo stimato in sei sessioni registrate. Le risposte però cambiano: 4 su 4 diverse dal prefill entro 100 token, due già dal primo (`soglia.py`, `risposte.py`). Diverse non vuol dire peggiori, ma l'utente le vuole identiche.
 
-**Non si elimina:** quando un turno finisce, il formato di chat toglie i segnaposto del ragionamento dai messaggi passati, e il turno va riletto (fino a 18.600 token in una sessione di OpenCode). Orion lo fa in anticipo dopo la risposta, quindi si aspetta solo se la domanda successiva arriva subito.
+**Superato dal 30 dicembre 2026** con il [formato ufficiale](server.md#qwen4-formato-di-chat-e-quanto-ragiona). Con il vecchio, quando un turno finiva, il formato di chat toglieva i segnaposto del ragionamento dai messaggi passati, e il turno andava riletto (fino a 18.600 token in una sessione di OpenCode). Orion lo faceva in anticipo dopo la risposta, quindi si aspettava solo se la domanda successiva arrivava subito.
 
 ## File letti in una chat aperta
 
