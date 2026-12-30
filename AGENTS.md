@@ -8,7 +8,7 @@ Regole tecniche del progetto, per chiunque ci lavori con un agente. Codex legge 
 
 Rendere utilizzabili in locale modelli e contesti che non entrerebbero nella VRAM o memoria unificata disponibile, sfruttando lo spazio su SSD. A parità di memoria disponibile deve crescere ciò che si può fare. La KV completa e, dove supportato, i pesi e gli esperti restano accessibili su SSD. La memoria veloce serve alla parte attiva e a strutture compatte con un limite esplicito.
 
-**La qualità della risposta viene prima della velocità.** A parità di modello, input e budget di memoria, verificare prima correttezza, completezza, uso dei dettagli lontani e rispetto delle istruzioni. Misurare separatamente la fedeltà a `exact`. Una risposta identica al riferimento può contenere gli stessi errori. Solo fra soluzioni che preservano la qualità scegliere la più veloce. Indagare regressioni e divergenze prima di cambiare i default.
+**La qualità della risposta viene prima della velocità.** A parità di modello, input e budget di memoria, verificare prima correttezza, completezza, uso dei dettagli lontani e rispetto delle istruzioni. Misurare separatamente la fedeltà a `exact`. Una risposta identica al riferimento può contenere gli stessi errori. Fra soluzioni che preservano la qualità scegliere la più veloce. Per i piccoli compromessi vale la regola «Compromessi ammessi». Indagare regressioni e divergenze prima di cambiare i default.
 
 Per ogni innovazione indicare quale limite sposta, cosa risiede su SSD, quanto resta in memoria e come si comporta quando lo spazio finisce. Distinguere il budget KV dal picco del processo, dal workspace e dallo swap. Valutare fedeltà, latenza iniziale, fluidità della risposta e traffico SSD su un uso concreto. Le misure servono a scegliere lo sviluppo. Un guadagno ottenuto semplicemente concedendo più memoria non dimostra progressi verso l’obiettivo.
 
@@ -25,7 +25,8 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 
 ## Regole tecniche
 
-- **Risposte identiche.** A temperatura 0 il testo finale resta identico token per token al percorso con RAM (il predefinito `auto`), anche per codice e testi strutturati. Le approssimazioni sono facoltative e spente.
+- **Risposte identiche.** A temperatura 0 il testo finale resta identico token per token al percorso con RAM (il predefinito `auto`), anche per codice e testi strutturati. Le nuove approssimazioni sono facoltative e spente, salvo la regola seguente.
+- **Compromessi ammessi.** Una piccola perdita di precisione è accettabile solo in cambio di un aumento importante di velocità, misurato e documentato con gli errori che introduce. Un sistema troppo lento non è usabile. Per questo restano predefinite la KV compressa di Qwen4 (`mixed`: a 524.288 token 7,6–8,1 contro 2,8 tok/s, 17 dati giusti su 18 contro 18) e la temperatura 0. L'identità token per token si misura a parità di formato della KV.
 - **SSD solo quando serve.** Preferire metodi validi per più modelli.
 - **Prima di aggiungere una funzione** cercare riferimenti su GitHub e nelle pubblicazioni. Se si prende del codice, indicarne l'origine e aggiungere la licenza in `docs/licenze/`.
 - **Verifica Qwen4.** Quattro righe da otto esperti occupano tutte le 32 parole di ciascuna sezione in `flow.py`. Per usarle servono 32 posti per strato. Le letture anticipate devono lasciare spazio alle scelte effettive. Prima di aumentare `ROWS` rivedere la disposizione della memoria e verificare anche gli scarti parziali.
