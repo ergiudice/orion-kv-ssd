@@ -16,13 +16,13 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 |---|---|---|---|
 | [Quanta RAM coprono gli esperti](prossimi-passi.md#tenere-in-ram-solo-gli-esperti-giusti-27-dicembre-2026) | 27 dic | 2,9–4,1 GiB l'80% delle richieste, 4,3–5,9 il 90%, 7,8–9,9 il 99% | cambia il modello |
 | [8, 12 e 16 GiB, chat brevi](qwen4.md#budget-e-velocità) | 24 dic | 8,7, 7,4–8,3 e 9,8 tok/s. A 16 GiB swap +3,7 GiB | superata dal 27 dic |
-| 8 e 12 GiB con un'altra app che usa 4 GiB | 24 dic | 5,8–5,9 contro 3,0–3,8 tok/s: la RAM presa a forza rallenta | si aggiunge un budget dinamico |
+| 8 e 12 GiB con un'altra app che usa 4 GiB | 24 dic | 5,8–5,9 contro 3,0–3,8 tok/s: la RAM presa a forza rallenta | rifatto il 30 dic |
 | 11 e 14 GiB, risposte brevi | 24 dic | 11,2 e 11,4 tok/s, swap +1,5 GiB | no |
-| Budget automatico da 8 a 12 GiB | 26 dic | letture dimezzate, 12,5 contro 12,2 tok/s | **sì**, la GPU non si ferma più |
-| [12 GiB a 131.072 token](qwen4.md#131072-token-e-12-gib-con-il-motore-del-26-dicembre) | 26 dic | nessun vantaggio in scrittura | **sì**, stesso motivo |
+| Budget automatico da 8 a 12 GiB | 26 dic | letture dimezzate, 12,5 contro 12,2 tok/s | rifatto il 30 dic |
+| [12 GiB a 131.072 token](qwen4.md#131072-token-e-12-gib-con-il-motore-del-26-dicembre) | 26 dic | nessun vantaggio in scrittura | rifatto il 30 dic |
 | 12 GiB senza fermate, chat breve | 27 dic | 13,8 contro 12,7 tok/s, una prova, swap +2 GiB | ripetuta il 30 dic |
 | 8 e 12 GiB fissi, due risposte, token identici | 30 dic | 3.000 token: 15,6 → 17,8 tok/s (+15%, la seconda risposta +25%). 131.072: 14,7 → 14,6. 524.288: 9,9 → 10,5 (+6%). Nessuno swap, ma restavano 2,6 GiB liberi e una volta macOS ha segnalato poca memoria. **Regola non superata:** serviva +10% in due lunghezze su tre (`budget.py`) | cambia il motore |
-| Budget dinamico, chat di quattro turni a 3.000 e 49.152 token e con un'altra app che prende 4 GiB | 30 dic | in corso, `results/ottimizza-30dec/dinamica.py` | |
+| [Budget dinamico da 8 a 12 GiB](qwen4.md#budget-dinamico-provato-il-30-dicembre-2026), chat di quattro turni | 30 dic | token identici, +7% a 3.000 token e +6% a 49.152 con 2–4 GiB in più. Con un'altra app +6% ma 1,1–1,6 GiB di swap. **Regola non superata** (+10%), non integrato | si trova un uso migliore di quella RAM |
 | Margine da 480 a 128 MiB | 26 dic | letture −7%, stessa velocità | no |
 | Più esperti in RAM mentre si legge un testo | 26 dic | lettura più lenta del 3% | no |
 | [Due chat da 262.144 token aperte insieme](server.md) | 30 dic | 7,55–7,65 GiB, nessuna crescita. In lettura 8,39–8,42 | cambia la gestione delle chat |
@@ -39,8 +39,8 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | [Quattro token insieme](qwen4.md#verifica-di-quattro-token-28-dicembre-2026) | 28 dic | integrata | |
 | Più di quattro senza fermate | 27 dic | più lento a 6 e 8 | cambia `flow.py` |
 | Copie da 96 token | 27 dic | integrate, 23,0 → 30,4 tok/s | |
-| Copie da 192 | 27 dic | 34 tok/s ma oltre 8 GiB (8,14–8,37) | **sì**, se il budget può crescere |
-| Copie larghe oltre 51.200 token | 27 dic | fermano il testo 19 s a 131.072 | **sì**, se il budget può crescere |
+| Copie da 192 | 27 dic | 34 tok/s ma oltre 8 GiB (8,14–8,37) | il budget può crescere |
+| Copie larghe oltre 51.200 token | 27 dic | fermano il testo 19 s a 131.072 | il budget può crescere |
 | Altre regole per la cache degli esperti (circa 40) | 24–27 dic | la migliore legge l'1,5% in meno | no |
 | Prevedere gli esperti da parola o strato precedente | 26 dic | giusti dall'11 al 31% | no |
 | Più lettori, priorità, ordine delle letture | 24–27 dic | SSD già al massimo con 4 | cambia il Mac |
@@ -84,4 +84,3 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 - Messaggi da 200 a 600 token oltre 131.072 token: un messaggio da 312 costa 3 volte uno da 72. Capire dove va il tempo.
 - Menu dei modelli dentro l'app di Hermes.
 - Molti più dati da ritrovare in testi lunghi, per sapere quanto spesso sbaglia la KV compressa.
-- Copie da 192 token e copie oltre 51.200 token, solo se arriva il budget dinamico.

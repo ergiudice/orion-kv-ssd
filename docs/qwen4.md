@@ -624,3 +624,17 @@ Cause e correzioni:
 Il limite inferiore resta: se pesi densi, attivazioni e bozza da soli superano il budget, il motore non può rispettarlo. Script e dati in `results/picco-26dec/`.
 
 Chi usa il motore da uno script deve chiamare `mx.set_cache_limit(128 << 20)`, come fanno chat e server: senza, la riserva di MLX porta il processo a 18 GiB e lascia zero spazio agli esperti.
+
+### Budget dinamico, provato il 30 dicembre 2026
+
+Idea: chiedere più RAM solo quando serve e restituirla. Il processo parte da 8 GiB e sale fino a 12, aggiunge posti solo per esperti che mancavano, lascia 3,5 GiB agli altri programmi e torna a 8 per un minuto quando macOS segnala poca memoria. Quattro risposte da 320 token per chat, token identici, velocità mediana di due prove alternate:
+
+| Chat | 8 GiB | Dinamico | Esperti mancati |
+|---|---:|---:|---:|
+| 3.000 token | 15,5 tok/s | 16,6 (+7%) | da 10 a 6% |
+| 49.152 token | 16,4 tok/s | 17,4 (+6%) | da 11 a 5% |
+| 3.000 token, un'altra app prende 4 GiB dopo la prima risposta | 14,5 tok/s | 15,4 (+6%), swap +1,1 e +1,6 GiB | 10% |
+
+**Non integrato.** La regola, scritta prima, chiedeva il 10% in entrambe le lunghezze e meno di 0,5 GiB di swap. Dimezzare gli esperti mancati rende poco perché il disco è ormai una parte piccola del tempo. A budget fisso di 12 GiB: +15% a 3.000 token su due risposte, niente a 131.072, +6% a 524.288, con 2,6 GiB liberi. Chi vuole può usare `--memory-gib 12`. Codice in `results/ottimizza-30dec/ram-dinamica.patch`, prove in `dinamica.py` e `budget.py`.
+
+Sotto gli 8 GiB il budget è già dinamico: a ogni passaggio Orion guarda la RAM disponibile e, se manca, restituisce esperti.
