@@ -62,13 +62,13 @@ Il numero di giri vale per tutto il server: una chat iniziata con 2 giri non pu�
 
 ## Confronto pubblicato con Qwen4
 
-NVIDIA confronta Dory con Qwen3.6 35B-A3B, non con Qwen4. L'unica prova presente sia nella [scheda di Dory](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) sia in quella di [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B) è GPQA. Terminal-Bench c'è in entrambe, ma in versioni diverse (2.1 e 4.1).
+NVIDIA confronta Dory con Qwen3.6 35B-A3B, non con Qwen4. L'unica prova presente sia nella [scheda di Dory](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) sia in quella di [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B) è GPQA. Un terzo, il gruppo di [Agent-Venus](https://huggingface.co/inclusionAI/Agent-Venus-35BA3B), dà a Qwen4 85,4 in Terminal-Bench 2.1: autori e condizioni diversi, quindi solo indicativo.
 
 | Prova, letta il 31 dicembre 2026 | Dory 2 giri | Dory 4 giri | Qwen3.6 35B | Qwen4 35B |
 |---|---|---|---|---|
 | GPQA, scienze | 72,5 | 75,6 | 85,4 | 86,9 |
 | SWE-bench Verified, codice | 61,5 | 65,5 | 69,9 | non pubblicato |
-| Terminal-Bench 2.1, agenti | 25,8 | 30,1 | 43,4 | non pubblicato |
+| Terminal-Bench 2.1, agenti | 25,8 | 30,1 | 43,4 | 85,4, misurato da altri |
 | LiveCodeBench v6, codice | 72,8 | 77,4 | 79,3 | non pubblicato |
 | AIME25, matematica | 91,4 | 94,6 | 92,0 | non pubblicato |
 | IFBench, istruzioni | 72,7 | 76,0 | 57,4 | non pubblicato |

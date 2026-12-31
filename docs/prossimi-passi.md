@@ -210,3 +210,14 @@ Solo lettura di codice e documenti, nessun programma eseguito. I numeri sono dei
 **Sfoltire l'indice: non rifarlo.** HorizonKV ha provato limiti matematici per saltare gruppi senza cambiare la scelta: su indici veri di Qwen4 ne salta lo 0,02–0,04%.
 
 **Fatto lo stesso giorno: [l'indice senza copia](qwen4.md#contesti-fino-a-524288-token-28-dicembre-2026).** L'idea di partenza: a ogni passaggio Orion ricreava l'indice intero per aggiungere pochi gruppi (`mx.concatenate` in `qsa.py`): 320 MiB in più a 524.288 token, 640 a un milione, tolti agli esperti. Si può tenere una parte grande ferma e una piccola che cresce, e unire solo i punteggi. Secondo passo, come `exact_select` di HorizonKV: indice a 8 bit in RAM e ricalcolo preciso dei soli candidati, metà memoria e stessa scelta. Guadagno di velocità non misurato. Da verificare bit per bit, perché MLX può arrotondare in modo diverso secondo la forma delle matrici.
+
+## Modelli con la struttura di Qwen4, visti il 31 dicembre 2026
+
+Solo schede e intestazioni dei file, niente scaricato. Numeri dei produttori.
+
+| Modello | Che cos'è | Per Orion |
+|---|---|---|
+| [Agent-Venus-35BA3B](https://huggingface.co/inclusionAI/Agent-Venus-35BA3B), Apache 2.0 | Qwen4-35B-A3B riaddestrato per agenti. Media di 20 prove per agenti 64,3 contro 57,3 di Qwen4, Terminal-Bench 2.1 86,7 contro 85,4 | **il candidato migliore.** `config.json` identico, stesso vocabolario. Il [Q4_K_M di bartowski](https://huggingface.co/bartowski/Agent-Venus-35BA3B-GGUF) (36,1 GB) ha tutti i tensori del nostro file più lo strato 40 (MTP), ma parti dense in Q8_0 e alcuni esperti in Q5_K: il lettore va esteso |
+| [Uni-Merge-Qwen4-35B-A3B-General-10in1](https://huggingface.co/inclusionAI/Uni-Merge-Qwen4-35B-A3B-General-10in1), Apache 2.0 | fusione di dieci varianti, fra cui Agent-Venus | codice +3, chiamate di strumenti +2, matematica +3,4 punti su Qwen4: meno mirato |
+
+Da verificare prima di adottarne uno: se la bozza DFlash-2, addestrata su Qwen4, indovina altrettanto, e i nostri 24 compiti.
