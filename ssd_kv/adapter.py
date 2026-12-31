@@ -361,7 +361,7 @@ class Session:
             # the floor when critical), taken from the experts first.
             used = held + experts.cached
             pool = min(pool, EXPERT_FLOOR if level >= 4 else used - max(GIB, used // 4))
-        want = self.cache.cold_count(self.cache.positions[0]) * self.pipeline.row
+        want = max(held, self.cache.cold_count(self.cache.positions[0]) * self.pipeline.row)
         kv = max(0, min(want, pool - EXPERT_FLOOR))
         experts.resize(max(0, pool - kv))
         # held never exceeds the pages written so far (want), so letting

@@ -47,6 +47,7 @@ class Speculator:
         # step, per verification pass and per plain exact step.
         self.rate, self.t_draft, self.t_verify, self.t_plain = 0.8, None, None, None
         self.probe = 0
+        self.kind = 0   # where the last draft came from
         self.fed = []   # generated tokens the session holds, in order
         self.stats = dict(cycles=0, drafted=0, accepted=0, plain=0,
                           draft_s=0.0, verify_s=0.0, replay=0, guarded=0, guard_prefix_steps=0,
@@ -104,6 +105,9 @@ class Speculator:
         self.t_plain = self._ema(self.t_plain, time.perf_counter()-tick)
         return choice
 
+    def _learn(self, seconds, tokens):
+        """What a whole cycle took and gave."""
+
     def _draft(self, token, width, stops):
         cache = self.s.cache
         old, cache.fraction = cache.fraction, self.draft
@@ -140,6 +144,9 @@ class Speculator:
 
     def _verify(self, pos, states, token, drafts, anchor, history):
         inputs = [token, *drafts]
+        cut = getattr(getattr(self.s, "model", None), "cut", None) if self.s.recurrent else None
+        if cut:
+            self.s.model.watch()
         scores = self._exact(inputs, readout="all", pipelined=True, native_logits=True)
         choices = mx.argmax(scores, axis=-1).tolist()
         accepted = 0
@@ -148,8 +155,10 @@ class Speculator:
         # Rows beyond the first disagreement have a hypothetical prefix.
         close = self._close_call(scores[:accepted+1])
         following = choices[accepted]
+        if cut:
+            cut(accepted+1 if accepted < len(drafts) and not close else None)
         if accepted < len(drafts) and not close:
-            if self.s.recurrent:
+            if self.s.recurrent and not cut:
                 # Restore both recurrent history and the matching next logits.
                 self._rewind(pos, states)
                 y = self._exact(inputs[:accepted+1], pipelined=True, native_logits=True)
@@ -205,13 +214,14 @@ class Speculator:
             states = self._states()
             if anchor is None:
                 anchor = (pos, states)
-            tick = time.perf_counter()
+            tick = begun = time.perf_counter()
             drafts = self._draft(token, width, stops)
             self._rewind(pos, states)
             spent = time.perf_counter()-tick
             st["draft_s"] += spent
             attempts = min(width, len(drafts)+1)
-            self.t_draft = self._ema(self.t_draft, spent/attempts)
+            if self.kind != 2:      # a model's draft has its own accounts
+                self.t_draft = self._ema(self.t_draft, spent/attempts)
             if not drafts:
                 history.append(token)
                 self.fed.append(token)
@@ -234,6 +244,7 @@ class Speculator:
             # No observations after the first rejection.
             tested = min(accepted+1, len(drafts))
             self.rate = self._ema(self.rate, accepted/tested)
+            self._learn(time.perf_counter()-begun, accepted+1)
             st["cycles"] += 1
             st["drafted"] += len(drafts)
             st["accepted"] += accepted
@@ -327,10 +338,17 @@ class LookupSpeculator(Speculator):
     selective = False
 
     def __init__(self, session, text, width=15, ngram=3, **options):
+        self.model = getattr(getattr(session, "model", None), "draft", None)
+        if self.model:
+            # With a proposal at every cycle a near tie would write up to 64
+            # tokens again one by one: 6 s with four loops of Dory.
+            options.setdefault("history", 16)
         super().__init__(session, width=width, **options)
         self.repeats = Repeats(text, ngram)
-        # Acceptance of short and long matches differs: one estimate each.
-        self.rates, self.kind = [0.5, 0.8], 0
+        # Acceptance of short and long matches differs: one estimate each. The
+        # third is for the proposals of a draft model.
+        self.rates, self.kind = [0.5, 0.8, 0.8], 0
+        self.spent, self.given, self.pause = 0.0, 0.0, 0    # seconds and tokens of the model's drafts
 
     @property
     def rate(self):
@@ -346,11 +364,31 @@ class LookupSpeculator(Speculator):
 
     def _draft(self, token, width, stops):
         at, size = self.repeats.find(self.fed, token)
+        if self.model and (at is None or size < 6):     # it does better than a short match
+            return self._propose(token, width, stops)
         if at is None:
             return []
         self.kind = int(size >= 8)
         drafts = self.repeats.text[at:at+super()._choose(width)]
         return drafts[:next((i for i, t in enumerate(drafts) if t in stops), len(drafts))]
+
+
+    def _propose(self, token, width, stops):
+        self.kind = 2
+        if self.pause:
+            self.pause -= 1
+            return []
+        if self.t_plain is None:
+            return []           # one plain step first, to know what it costs
+        if self.given > 24 and self.spent > self.given*self.t_plain:
+            # Does not pay here: again in a while, from a fresh estimate.
+            self.spent, self.given, self.pause = 0.0, 0.0, 64
+            return []
+        return self.model.propose(self.s, token, width, stops)
+
+    def _learn(self, seconds, tokens):
+        if self.kind == 2:
+            self.spent, self.given = .95*self.spent + seconds, .95*self.given + tokens
 
 
 class Pace:

@@ -230,3 +230,48 @@ def test_the_server_leaves_room_for_every_number_of_loops(loops):
     from ssd_kv.server import PAGES
     page, ram = PAGES["dory"]
     PagedKV(3 + 3*loops, 8, 128, context=262144, page_tokens=page, ram_bytes=ram << 20, disk_bytes=1 << 40).close()
+
+
+def test_states_cut_back_to_the_right_tokens(tensors):
+    model = build(tensors, 2)
+    with session(model) as a, session(model) as b:
+        for s in (a, b):
+            s.prefill(IDS[:40])
+        model.watch()
+        a.step(IDS[40:48], readout="all", pipelined=True)
+        model.cut(3)
+        # The same three tokens in a pass of the same length: only what is beyond differs.
+        model.watch()
+        b.step(IDS[40:43] + IDS[90:95], readout="all", pipelined=True)
+        model.cut(3)
+        for i, state in a.recurrent.items():
+            for x, y in zip(state.cache, b.recurrent[i].cache):
+                assert np.array_equal(np.asarray(x), np.asarray(y))
+        assert model.w.trace is None
+
+
+@pytest.mark.parametrize("loops", (2, 4))
+def test_draft_from_the_states_of_the_model_changes_no_token(tensors, monkeypatch, loops):
+    """The draft here is the model with one loop, sure of everything."""
+    from ssd_kv.conversation import Conversation
+    from ssd_kv.dory import Draft
+    from ssd_kv.speculative import LookupSpeculator
+    monkeypatch.setattr(LookupSpeculator, "_learn", lambda *a: None)     # it never pays on a model this small
+    out = {}
+    for name in ("alone", "drafted"):
+        model = build(tensors, loops)
+        if name == "drafted":
+            model.draft = Draft.__new__(Draft)
+            model.draft.model, model.draft.ENOUGH = build(tensors, 1), 0.
+        with session(model, workspace_bytes=1 << 26, reuse_bytes="auto", lookahead=True) as s:
+            s.pipeline.slack = 0
+            monkeypatch.setattr(s, "headroom", lambda incoming=1: (1 << 30) - s.pipeline.held())
+            c, got = Conversation(s), []
+            for prompt in (IDS[:90], IDS[:90] + IDS[200:230], IDS[:90]):
+                c.prompt(prompt)
+                got.append(list(c.generate(60, drafts=name == "drafted")))
+            out[name] = got
+            if name == "drafted":
+                assert c.speculation["drafted"] > 20
+                assert c.speculation["replay"] == 0
+    assert out["alone"] == out["drafted"]

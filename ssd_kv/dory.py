@@ -45,6 +45,7 @@ class Weights:
 
     def __init__(self, tensors, bits):
         self.t, self.bits = tensors, bits
+        self.trace = None       # what the recurrent layers read, for Dory.cut
 
     def linear(self, name, x):
         w, scales = self.t[name + ".weight"], self.t.get(name + ".scales")
@@ -108,7 +109,7 @@ class Part:
         if before is None:
             before = mx.zeros((1, CONV - 1, mixed.shape[-1]), mixed.dtype)
         mixed = mx.concatenate([before, mixed], axis=1)
-        state[0] = mx.contiguous(mixed[:, -(CONV - 1):])
+        inputs, state[0] = mixed, mx.contiguous(mixed[:, -(CONV - 1):])
         mixed = nn.silu(mx.conv1d(mixed, w.t[at + "conv1d.weight"], groups=mixed.shape[-1]))
         v, k, q = mx.split(mixed, [m * vd, m * (vd + kd)], axis=-1)
         q, k = normalize_qk(q.reshape(1, n, 1, KEYS, KEY), k.reshape(1, n * m, KEYS, KEY),
@@ -122,9 +123,11 @@ class Part:
         matrix = state[1]
         if matrix is None:
             matrix = mx.zeros((1, VALUES, VALUE, KEY))
-        out, state[1] = gated_delta_kernel(
-            q.reshape(1, n * m, KEYS, KEY), k, v.reshape(1, n * m, VALUES, VALUE),
-            keep.reshape(1, n * m, VALUES), beta, matrix)
+        read = (q.reshape(1, n * m, KEYS, KEY), k, v.reshape(1, n * m, VALUES, VALUE),
+                keep.reshape(1, n * m, VALUES), beta)
+        if w.trace is not None:
+            w.trace.append((state, inputs, read, matrix))
+        out, state[1] = gated_delta_kernel(*read, matrix)
         out = out.reshape(1, n, m, vd)[:, :, -1].astype(mx.float32)
         out = out * nn.silu(w.linear(at + "z_proj", x).astype(mx.float32))
         out = mx.fast.rms_norm(out.reshape(1, n, KEYS, -1), None, EPS).reshape(1, n, vd)
@@ -216,6 +219,7 @@ class Seams:
 class Dory:
     """The interface of an MLX-LM model that Session uses, with the loops
     unrolled in `layers`."""
+    draft = None            # a Draft, if its weights are there
 
     def __init__(self, tensors, spec, loops=LOOPS):
         if not 1 <= loops <= 4:
@@ -237,6 +241,8 @@ class Dory:
             if parts and (i == seams.open or not callable(i) and kinds[i] != "mlp" and parts != [seams.open]):
                 self._layer(parts)
                 parts = []
+            if i == seams.open:
+                self.opening = len(self.layers)     # layers before the loops
             if callable(i):
                 parts.append(i)
                 continue
@@ -261,6 +267,22 @@ class Dory:
     def lm_head(self, hidden):
         return self.w.linear("lm_head", hidden)
 
+    def watch(self):
+        """From now on remember what the recurrent layers read, for cut()."""
+        self.w.trace = []
+
+    def cut(self, rows=None):
+        """Put the recurrent states where they were after the first `rows` tokens
+        of the pass being watched: only the states are computed again, not the
+        layers. None: all the tokens were right."""
+        trace, self.w.trace = self.w.trace, None
+        if rows is None:
+            return
+        for state, inputs, read, matrix in trace:
+            state[0] = mx.contiguous(inputs[:, rows:rows + CONV - 1])
+            state[1] = gated_delta_kernel(*(x[:, :rows * STEPS] for x in read), matrix)[1]
+        mx.eval([s for state, *_ in trace for s in (state[0], state[1])])
+
     def _layer(self, parts):
         """One layer of the unrolled model: a mixer and what goes with it."""
         kinds = [self.w.kinds[p.at] for p in parts if isinstance(p, Part)]
@@ -282,6 +304,63 @@ class Dory:
     def _vectors(self, i, condition):
         head = lambda name: self.w.linear(f"model.layers.{i}.loop_conditioning.{name}", condition).astype(mx.float16)
         return 1 + head("gamma_head"), head("beta_head"), head("adapter_gate"), 1 + head("gate_head")
+
+
+class _Row:
+    """Keys and values of one layer of the session, with the draft's own rows
+    written after them. The session overwrites those rows at its next pass."""
+
+    def __init__(self, whole, at):
+        self.whole, self.at = whole, at
+
+    def update_and_fetch(self, k, v):
+        end = self.at + k.shape[2]
+        for a, x in zip(self.whole, (k[0], v[0])):
+            a[:, self.at:end] = x
+        self.at = end
+        return tuple(a[None, :, :end] for a in self.whole[:2])
+
+
+class Draft:
+    """One loop with coarser weights proposes the next tokens, the whole model
+    checks them all in one pass. The idea is SelfDraft's (jayyun98 on Hugging
+    Face, docs/licenze/dory2.txt).
+
+    Here the draft has no memory of its own: at every proposal it starts from the
+    states and from the keys and values of the last loop of the whole model. It
+    never reads the prompt, takes no RAM for the conversation, and is right
+    more often than with states of its own (results/dory-31dec/sincrona.py)."""
+    ENOUGH = .5             # stop when all the proposals together are less likely
+
+    def __init__(self, path):
+        self.model = _build(Path(path), 1)[0]
+
+    def propose(self, session, token, width, stops=()):
+        whole = session.pipeline.lend(width) if session.pipeline and width else None
+        if whole is None:
+            return []
+        model, layers = self.model, session.model.layers
+        skip, row, caches = len(layers) - len(model.layers), 0, []
+        place = {n: i for i, n in enumerate(n for n in range(len(layers)) if n not in session.recurrent)}
+        for i in range(len(model.layers)):
+            n = i if i < model.opening else i + skip
+            caches.append(list(session.recurrent[n].cache) if n in session.recurrent
+                          else _Row(whole[place[n]], session.cache.positions[0]))
+        out, sure = [], 1.
+        while len(out) < width:
+            hidden = model.model.embed_tokens(mx.array([[token]]))
+            for layer, cache in zip(model.layers, caches):
+                hidden = layer(hidden, cache=cache)
+            y = mx.softmax(model.lm_head(model.model.norm(hidden))[0, 0].astype(mx.float32))
+            best = mx.argmax(y)
+            token, chance = mx.stack([best.astype(mx.float32), y[best]]).tolist()
+            token, sure = int(token), sure * chance
+            if token in stops:
+                break
+            out.append(token)
+            if sure < self.ENOUGH:
+                break
+        return out
 
 
 def convert(source, dest, bits=8):
@@ -331,8 +410,19 @@ def convert(source, dest, bits=8):
 
 
 def load(path, loops=LOOPS):
+    """With the weights at 4 bits next to `path`, in a folder with the same name
+    and "-4bit", the model gets its Draft."""
     from mlx_lm.utils import load_tokenizer
     path = Path(path)
+    model = _build(path, loops)[0]
+    beside = path.with_name(path.name + "-4bit")
+    if loops > 1 and (beside / "config.json").is_file():
+        model.draft = Draft(beside)
+    tok = load_tokenizer(path, tokenizer_config_extra={"trust_remote_code": False}, eos_token_ids=list(EOS))
+    return model, tok
+
+
+def _build(path, loops):
     spec = json.loads((path / "config.json").read_text())
     if spec.get("model_type") != KIND:
         raise ValueError("Serve un Dory convertito con python -m ssd_kv.dory")
@@ -341,8 +431,7 @@ def load(path, loops=LOOPS):
         tensors.update(mx.load(str(shard)))
     model = Dory(tensors, spec, loops)
     mx.eval(list(model.w.t.values()))
-    tok = load_tokenizer(path, tokenizer_config_extra={"trust_remote_code": False}, eos_token_ids=list(EOS))
-    return model, tok
+    return model, spec
 
 
 if __name__ == "__main__":

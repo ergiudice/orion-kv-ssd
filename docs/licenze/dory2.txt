@@ -1,7 +1,9 @@
 ssd_kv/dory.py segue la struttura pubblicata da NVIDIA (vLLM, pull request 69214, Apache-2.0; llama.cpp, pull request
 32766, MIT) e, per il nucleo ricorrente su MLX, il file dory2.py di NetProjects
 (https://huggingface.co/netprojects/Nemotron-Labs-Dory2.0-4B-MLX-8bit). Codice riscritto per Orion, con i giri
-trasformati in strati. I pesi non sono in questo repository e hanno la licenza OpenMDW-1.1
+trasformati in strati. La bozza a un giro riprende l'idea di SelfDraft
+(https://huggingface.co/jayyun98/Nemotron-Labs-Dory2.0-4B-SelfDraft, OpenMDW-1.1), senza codice preso da lì.
+I pesi non sono in questo repository e hanno la licenza OpenMDW-1.1
 (https://openmdw.ai/license/1-1/). Licenza di dory2.py:
 
 MIT License

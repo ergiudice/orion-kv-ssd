@@ -95,7 +95,7 @@ Il testo a 8 bit coincideva con il riferimento in questa prova. Il percorso velo
 
 ## Conversazione in un blocco unico
 
-Con lettura completa e RAM sufficiente, Orion tiene tutte le pagine di uno strato in un solo blocco e a ogni token scrive solo le righe recenti. Prima le riuniva ogni volta, quindi copiava l'intera conversazione: 1,2 GB per token con Dory a 32.768 token.
+Con lettura completa e RAM sufficiente, Orion tiene tutta la conversazione di uno strato in un solo blocco e a ogni token scrive solo le righe nuove. Prima le riuniva ogni volta, quindi copiava l'intera conversazione: 1,2 GB per token con Dory a 32.768 token.
 
 | Dory2.0, 2 giri, 32.768 token, 31 dicembre 2026 | Scrittura | Picco |
 |---|---|---|

@@ -23,6 +23,8 @@ class PagedKV:
         self.context = context
         self.page = page_tokens
         self.positions = [0] * layers
+        # First row written since DecodePipeline.glued last looked, for each layer.
+        self.touched = [0] * layers
         self.store = PageStore(layers, heads, self.page, dim, disk_bytes, directory, nocache, ssd_bits)
         try:
             # Small single-page reads need several in flight to use the SSD
@@ -146,6 +148,7 @@ class PagedKV:
         pos = self.positions[layer]
         if pos+n > self.context:
             raise ValueError("Finestra nativa superata")
+        self.touched[layer] = min(self.touched[layer], pos)
         i = 0
         while i < n:
             page, start = divmod(pos+i, p)

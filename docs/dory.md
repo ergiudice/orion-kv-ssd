@@ -4,14 +4,30 @@
 
 **Stato, 31 dicembre 2026:** calcoli verificati con i pesi veri contro un'altra implementazione. Velocità e memoria misurate, qualità e uso come agente in corso di misura.
 
-| Conversazione | 1 giro | 2 giri |
+| Scrittura, media di sei testi | Un token alla volta | Con la bozza |
 |---|---|---|
-| 1.024 token, scrittura | 22,4 tok/s | 16,3 tok/s |
-| 8.192 token, scrittura | 18,6 tok/s | 13,0 tok/s |
-| 32.768 token, scrittura | non misurato | 13,1 tok/s |
-| Lettura fino a 8.192 token | circa 400 tok/s | circa 280 tok/s |
+| 2 giri, chat breve | 17,0 tok/s | **26,2 tok/s** |
+| 4 giri, chat breve | 10,9 tok/s | **20,5 tok/s** |
+| 2 giri, 8.150 token di conversazione, un testo | 16,0 tok/s | **29,4 tok/s** |
 
-M4 24 GiB, pesi a 8 bit, picco dell'intero processo 4,9–5,8 GiB. A 8.192 token la misura è precedente al [blocco unico](velocita.md#conversazione-in-un-blocco-unico), quindi oggi può essere più alta.
+M4 24 GiB, pesi a 8 bit, temperatura 0, versioni alternate. Lettura circa 280 token al secondo a 2 giri. Picco dell'intero processo 6,7–7,5 GiB con la bozza, circa 5–6 senza.
+
+## Bozza a un giro
+
+Dory con un giro solo e pesi a 4 bit propone le parole successive, Dory intero le verifica tutte in un passaggio: 8 parole insieme costano circa 81 ms, una sola 62. L'idea è di [SelfDraft](https://huggingface.co/jayyun98/Nemotron-Labs-Dory2.0-4B-SelfDraft). In Orion la bozza non ha memoria propria: a ogni proposta parte dagli stati e dalla KV dell'ultimo giro del modello intero. Così non rilegge la chat, non occupa RAM per la conversazione e indovina di più che con stati suoi.
+
+| Parole indovinate, 2 giri | Stati propri | Stati dell'ultimo giro |
+|---|---|---|
+| Ragionamento, matematica | 95% | 96% |
+| Ragionamento, codice | 89% | 93% |
+| Codice | 98% | 99% |
+| Pagina HTML | 96% | 98% |
+| Italiano | 79% | 81% |
+| Inglese | 83% | 86% |
+
+Si ferma quando la probabilità complessiva delle proposte scende sotto 0,5 (0,35 e 0,65 danno lo stesso risultato). Se una parola è sbagliata si ricalcolano solo gli stati ricorrenti (`Dory.cut`), non il passaggio. Se non conviene va in pausa da sola.
+
+**Differenze di testo.** Più parole insieme arrotondano in modo un po' diverso da una alla volta. A 2 giri cinque testi su sei sono identici, il sesto cambia in un pareggio esatto fra due colori (distacco 0,0000 fra i primi due punteggi). `--no-drafts` scrive un token alla volta.
 
 ## Come funziona in Orion
 
@@ -31,7 +47,11 @@ Sono valori calcolati dalle dimensioni del modello. In RAM resta la parte che ci
 .venv/bin/python -m ssd_kv.dory CARTELLA_DEI_PESI --dest .models/dory --bits 8
 ```
 
-La cartella deve contenere i pesi in formato safetensors con i nomi di NVIDIA. A 8 bit occupano 4,2 GB, a 4 bit 2,3 GB.
+La cartella deve contenere i pesi in formato safetensors con i nomi di NVIDIA. A 8 bit occupano 4,2 GB, a 4 bit 2,3 GB. Per la bozza serve anche la versione a 4 bit accanto, con lo stesso nome più `-4bit`. Orion la usa da solo se la trova:
+
+```bash
+.venv/bin/python -m ssd_kv.dory CARTELLA_DEI_PESI --dest .models/dory-4bit --bits 4
+```
 
 ```bash
 .venv/bin/python -m ssd_kv.server --model dory --loops 2

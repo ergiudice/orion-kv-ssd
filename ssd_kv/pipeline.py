@@ -33,10 +33,10 @@ class DecodePipeline:
         self.hints = {}
         self.hinted = 0
         self.requests = self.hits = self.prefetched = self.useful = self.ready = 0
-        # One array for each layer with all its cold pages, when RAM has room for
-        # them all: [keys, values, pages held]. See glued.
+        # One array for each layer with the whole conversation, when RAM has room
+        # for it: [keys, values, whole pages held, rows held]. See glued.
         self.whole = [None] * len(cache.positions)
-        self.joined = 0
+        self.joined = self.room = 0
         self.reset_history()
 
     @property
@@ -70,6 +70,14 @@ class DecodePipeline:
             slots = max(self.slots, (held + headroom - slack) // self.row)
         else:
             return
+        # Whole pages of the conversation that fit, recent ones included.
+        self.room = min(slots, -(-self.cache.context // self.cache.page))
+        self.budget = self.room * self.row
+        for layer, whole in enumerate(self.whole):
+            if whole and whole[0].shape[1] // self.cache.page > slots:
+                # Not a part of it: the pages are on the file.
+                self.whole[layer] = None
+                self.evicted += whole[2]
         slots = min(cap, slots)
         if slots == self.slots:
             return
@@ -78,11 +86,6 @@ class DecodePipeline:
         else:
             self.shrunk += 1
             for layer, pages in enumerate(self.resident):
-                whole = self.whole[layer]
-                if whole and whole[0].shape[1] // self.cache.page > slots:
-                    # Not a part of it: the pages are on the file.
-                    self.whole[layer] = None
-                    self.evicted += whole[2]
                 if len(pages) > slots:
                     counts = self.counts[layer]
                     keep = sorted(pages, key=lambda p: (p != 0, -counts[p], p))[:slots]
@@ -91,7 +94,6 @@ class DecodePipeline:
             # Return the freed buffers to the system, not to MLX's pool.
             mx.clear_cache()
         self.slots = slots
-        self.budget = slots * self.row
 
     def reset_history(self, keep=0):
         """Forget access history. Resident pages below `keep` stay: a rewind
@@ -100,6 +102,7 @@ class DecodePipeline:
         self.resident = [{p: x for p, x in pages.items() if p < keep} for pages in old]
         for whole in filter(None, self.whole):
             whole[2] = min(whole[2], keep)
+            whole[3] = min(whole[3], keep * self.cache.page)
         self.counts = [Counter() for _ in self.cache.positions]
         self.previous = [() for _ in self.cache.positions]
         self.stable = [() for _ in self.cache.positions]
@@ -211,37 +214,60 @@ class DecodePipeline:
 
         Attention wants one array. Joining the pages at every token copied the
         conversation each time, 1.2 GB at 32,768 tokens with Dory. Here the
-        cold pages stay joined and only the recent rows are written, after
+        rows stay where they are and only the new ones are written after
         them. Same values in the same shape: the same bits."""
         cache, p = self.cache, self.cache.page
         pos = cache.positions[layer]
-        cold, end = cache.cold_count(pos), pos + k.shape[1]
-        pages = -(-end // p)
-        whole = self.whole[layer]
-        if not self.auto or self.packed or cache.fraction != 1 or not cold:
+        end = pos + k.shape[1]
+        if not self.auto or self.packed or cache.fraction != 1:
             return None
-        if whole is None or whole[0].shape[1] < end:
+        whole = self.whole[layer]
+        if whole is None or whole[0].shape[1] < min(end + self.SPARE, cache.context):
             # Room for what comes, so that growing is rare.
+            pages = -(-(end + self.SPARE) // p)
             pages = min(pages + max(4, pages // 8), -(-cache.context // p))
-            if pages > self.slots:
+            if pages > self.room:
                 self.whole[layer] = None
                 return None
             self.joined += 1
             _, h, _, d = self.store.shape
             new = [mx.zeros((h, pages * p, d), mx.float16) for _ in range(2)]
-            have = whole[2] if whole else 0
+            have = min(whole[3], pos) if whole else 0
             if have:
                 for a, b in zip(new, whole):
-                    a[:, :have * p] = b[:, :have * p]
-            self.whole[layer] = whole = [*new, have]
+                    a[:, :have] = b[:, :have]
+            self.whole[layer] = whole = [*new, whole[2] if whole else 0, have]
             mx.eval(whole[:2])
+        self._sync(layer)
+        for a, x in zip(whole, (k, v)):
+            a[:, pos:end] = x
+        whole[3] = end
+        self.peak = max(self.peak, self.held())
+        self.predict(layer + 1)
+        return whole[0][:, :end], whole[1][:, :end]
+
+    # Rows kept free after the last token, for the proposals of a draft.
+    SPARE = 32
+
+    def _sync(self, layer):
+        """Bring the piece of a layer up to the last token of the cache."""
+        cache, p, whole = self.cache, self.cache.page, self.whole[layer]
+        pos = cache.positions[layer]
+        cold = cache.cold_count(pos)
+        # Rows from here on were written again, or never seen.
+        good = min(whole[3], cache.touched[layer], pos)
+        if self.store.codec is None:
+            # A page that leaves the hot ring comes back equal from the file.
+            whole[2] = good // p
+        held = min(whole[2], cold)
         predicted = self._receive(layer, set(range(cold)))
         old = self.resident[layer]
         self.requests += cold
-        self.hits += whole[2] + sum(1 for i in range(whole[2], cold) if i in old)
-        missing = [i for i in range(whole[2], cold) if i not in old and i not in predicted]
-        source = self.cache.blocks(layer, pages=missing, lazy=True)
-        for i in range(whole[2], cold):
+        self.hits += held + sum(1 for i in range(held, cold) if i in old)
+        missing = [i for i in range(held, cold) if i not in old and i not in predicted]
+        source = cache.blocks(layer, pages=missing, lazy=True) if missing else ()
+        source = iter(source)
+        for i in range(held, cold):
             kv = old.pop(i, None)
             if kv is None:
                 kv = predicted.pop(i, None)
@@ -252,13 +278,30 @@ class DecodePipeline:
             if i % 16 == 15:
                 mx.eval(whole[:2])      # let go of the pages already joined
         old.clear()
-        whole[2] = cold
-        recent = [mx.array(x) for x in source]      # the hot ring changes later: a copy
-        for n, (a, x) in enumerate(zip(whole, (k, v))):
-            a[:, cold * p:end] = mx.concatenate([*(r[n] for r in recent), x], axis=1)
-        self.peak = max(self.peak, self.held())
-        self.predict(layer + 1)
-        return whole[0][:, :end], whole[1][:, :end]
+        whole[2] = max(whole[2], cold)
+        start = max(good, cold * p)
+        while start < pos:
+            page, first = divmod(start, p)
+            stop = min(pos, (page + 1) * p)
+            # The hot ring changes later: a copy.
+            rows = mx.array(cache.hot[layer, page % cache.slots, :, :, first:first + stop - start])
+            for a, x in zip(whole, rows):
+                a[:, start:stop] = x
+            start = stop
+        whole[3] = pos
+        cache.touched[layer] = cache.context
+
+    def lend(self, rows):
+        """The pieces of all the layers up to the last token, for a draft that
+        writes at most `rows` rows after them. None if some are not there."""
+        cache = self.cache
+        end = cache.positions[0] + rows
+        if (self.pending is not None or cache.fraction != 1 or rows > self.SPARE or
+                not all(w and w[0].shape[1] >= end for w in self.whole)):
+            return None
+        for layer in range(len(self.whole)):
+            self._sync(layer)
+        return self.whole
 
     def _part(self, layer, page):
         """One page of the joined ones, for who wants only some."""
