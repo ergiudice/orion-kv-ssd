@@ -21,6 +21,7 @@ Indirizzo predefinito: `http://127.0.0.1:8080/v1` (`--port` per cambiarlo). Mode
   - `thinking_token_budget`, come in vLLM: quanti token di ragionamento concedere, poi Orion lo chiude e il modello risponde.
 - Per i modelli che ragionano, `/v1/models` elenca anche `orion-<modello>-nothink`. È lo stesso modello con il ragionamento spento, utile per i compiti brevi come i titoli.
 - Con `temperature` 0, il valore predefinito, la stessa richiesta dà la stessa risposta token per token.
+- Sopra 0 bozza e copie restano accese: ogni token è estratto dalle probabilità del modello intero, con un caso che dipende solo dal seme e dalla posizione, e una proposta vale solo se è il token estratto (`speculative.Drawn`). Con lo stesso `seed` Qwen4 dà la stessa risposta con e senza proposte. Con gli altri modelli un arrotondamento può cambiare un'estrazione quasi pari.
 
 ## Contesto e chat piena
 

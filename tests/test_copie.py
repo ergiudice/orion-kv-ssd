@@ -135,3 +135,29 @@ def test_a_long_conversation_takes_no_wide_copy():
     # After a very long history they come back, shorter: no stop of 5 s.
     assert at(COPY_AGAIN - 1, 1 << 20) == 0 and at(COPY_AGAIN, 1 << 20) == COPY_LATE >= ExactLookup.NARROW
     assert at(1000, 1010) == 10 and at(1000, room=0) == 0
+
+
+def test_a_draw_depends_on_seed_and_place_not_on_the_copies():
+    """The same drawn answer whether tokens come one by one or many are checked."""
+    from mlx_lm.sample_utils import make_sampler
+    from ssd_kv.speculative import Drawn
+    V = 40
+
+    def logits(held):
+        y = mx.random.normal((V,), key=mx.random.key(sum((i + 1)*t for i, t in enumerate(held[-3:]))))
+        return 2*y
+
+    class Any(Session):
+        def __init__(self):
+            super().__init__([0]*400)
+        def _after(self, held):
+            return logits(held)
+    pick, one, held = Drawn(make_sampler(.7), 5), [], []
+    for i in range(60):
+        one.append(pick(logits(held), i))
+        held.append(one[-1])
+    s = Any()
+    spec = ExactLookup(s, one + [39, 38, 37])       # what it will draw is there to copy
+    spec.pace, spec.pick = Flat(), pick
+    assert list(spec.iter_tokens(s._after([]), 60)) == one
+    assert spec.stats["accepted"] > 15 and not spec.stats["wide"]

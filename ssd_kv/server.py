@@ -10,7 +10,8 @@ of the conversation already in the session (ssd_kv.conversation), so an
 agent that resends its whole history only pays for the new messages.
 
 Greedy by default (temperature 0): the same request gives the same answer,
-token for token. A temperature above 0 samples with MLX-LM's sampler.
+token for token. A temperature above 0 samples with MLX-LM's sampler, with the
+same proposals and copies (speculative.Drawn).
 A conversation grows up to the model's window (or --context, or the SSD). Past
 it the request fails with OpenAI's context_length_exceeded, on which agents
 compact their own history: Orion never drops messages by itself.
@@ -817,6 +818,7 @@ class Engine:
             if cancel.is_set():
                 return
             try:
+                from .speculative import Drawn
                 sampler = sampler_for(body)
                 slot = self._pick(ids, cut)
                 conv = slot["conv"]
@@ -828,10 +830,11 @@ class Engine:
                     return
                 if self.prefix_status not in (None, "chat"):
                     self.cached -= self.unread  # computed now, only saved for the next time
-                if sampler is None:
+                if sampler is None or getattr(conv, "draws", False):
                     conv.sources = copies
                     answer = conv.generate(max_tokens, self.stop, drafts=self.drafts,
-                                           **(dict(brake=brake) if brake else {}))
+                                           **(dict(brake=brake) if brake else {}),
+                                           **(dict(pick=Drawn(sampler, body.get("seed"))) if sampler else {}))
                     count = 0
                     try:
                         for token in answer:

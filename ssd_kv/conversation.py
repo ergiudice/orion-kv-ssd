@@ -16,9 +16,12 @@ in the last bits, as for SharedPrefix.
 import mlx.core as mx
 
 from .prefix import SharedPrefix
+from .speculative import greedy
 
 
 class Conversation:
+    draws = True            # generate() takes a `pick`
+
     def __init__(self, session, *, start=None, keep=6):
         """start: a SharedPrefix (for example a document restored from disk)
         already loaded in the session. Without it the session must be fresh
@@ -121,15 +124,15 @@ class Conversation:
         self.tokens.append(token)
         return self.logits
 
-    def generate(self, limit, stops=(), drafts=True, brake=None):
+    def generate(self, limit, stops=(), drafts=True, brake=None, pick=greedy):
         """The tokens of the answer, see _generate. With a `brake` (brake.py) a
         reasoning that would take the whole limit is closed and the answer
         goes on from there; the closing tokens are yielded like the others."""
         if brake is None:
-            yield from self._generate(limit, stops, drafts)
+            yield from self._generate(limit, stops, drafts, pick)
             return
         start, out, due = len(self.tokens), [], False
-        tokens = self._generate(limit, stops, drafts)
+        tokens = self._generate(limit, stops, drafts, pick)
         try:
             for token in tokens:
                 out.append(token)
@@ -150,17 +153,18 @@ class Conversation:
         self.logits = self._run(rest)
         self.tokens = self.tokens + rest
         yield from brake.closing
-        yield from self._generate(left, stops, drafts)
+        done = limit - left
+        yield from self._generate(left, stops, drafts, pick if pick is greedy else lambda y, n: pick(y, n + done))
 
-    def _generate(self, limit, stops=(), drafts=True):
-        """Greedy tokens after prompt(), drafting from the conversation itself
+    def _generate(self, limit, stops=(), drafts=True, pick=greedy):
+        """Tokens after prompt(), the best or those drawn by `pick`, drafting from the conversation itself
         and verifying every token (speculative.LookupSpeculator). Closing the
         generator early leaves a valid conversation: tokens the session holds
         beyond the ones taken are simply not part of the next prompt.
         Without `drafts`, one token at a time."""
         if not drafts:
             for i in range(limit):
-                token = mx.argmax(self.logits).item()
+                token = pick(self.logits, i)
                 if token in stops:
                     return
                 yield token
@@ -170,7 +174,7 @@ class Conversation:
         from .speculative import ExactLookup, LookupSpeculator
         spec = (ExactLookup(self.session, self.tokens, sources=self.sources) if self.qwen
                 else LookupSpeculator(self.session, self.tokens))
-        self.spec = spec
+        self.spec, spec.pick = spec, pick
         before, bank = len(self.tokens), getattr(self.session, 'bank', None)
         try:
             if bank is not None:

@@ -335,26 +335,29 @@ class Draft:
     def __init__(self, path):
         self.model = _build(Path(path), 1)[0]
 
-    def propose(self, session, token, width, stops=()):
+    def propose(self, session, token, width, stops=(), pick=None, place=0):
+        """`pick`, `place`: as in speculative.py. A draw uses for each token the
+        noise the check will use, so that the two agree far more often."""
         whole = session.pipeline.lend(width) if session.pipeline and width else None
         if whole is None:
             return []
         model, layers = self.model, session.model.layers
         skip, row, caches = len(layers) - len(model.layers), 0, []
-        place = {n: i for i, n in enumerate(n for n in range(len(layers)) if n not in session.recurrent)}
+        number = {n: i for i, n in enumerate(n for n in range(len(layers)) if n not in session.recurrent)}
         for i in range(len(model.layers)):
             n = i if i < model.opening else i + skip
             caches.append(list(session.recurrent[n].cache) if n in session.recurrent
-                          else _Row(whole[place[n]], session.cache.positions[0]))
+                          else _Row(whole[number[n]], session.cache.positions[0]))
         out, sure = [], 1.
         while len(out) < width:
             hidden = model.model.embed_tokens(mx.array([[token]]))
             for layer, cache in zip(model.layers, caches):
                 hidden = layer(hidden, cache=cache)
-            y = mx.softmax(model.lm_head(model.model.norm(hidden))[0, 0].astype(mx.float32))
-            best = mx.argmax(y)
-            token, chance = mx.stack([best.astype(mx.float32), y[best]]).tolist()
-            token, sure = int(token), sure * chance
+            y = model.lm_head(model.model.norm(hidden))[0, 0].astype(mx.float32)
+            best, p = mx.argmax(y), mx.softmax(y)
+            chosen, chance = mx.stack([best.astype(mx.float32), p[best]]).tolist()
+            token = pick(y, place + len(out)) if pick else int(chosen)
+            sure *= chance
             if token in stops:
                 break
             out.append(token)

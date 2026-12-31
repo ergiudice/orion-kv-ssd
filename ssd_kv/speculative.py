@@ -3,6 +3,7 @@
 Drafts never evict a page. Only the verified prefix enters subsequent steps.
 Multi-token MLX kernels can round differently from single-token decoding.
 """
+import random
 import time
 from array import array
 
@@ -11,9 +12,33 @@ import mlx.core as mx
 from .sight import IMAGE
 
 
+def greedy(y, place):
+    """The next token from its logits. `place`: how many tokens of the answer
+    come before it."""
+    return mx.argmax(y).item()
+
+
+class Drawn:
+    """Temperature above 0: every token of the answer is drawn from the logits
+    of the whole model with a noise of its own, which depends on the seed and
+    on its place only. Proposals are accepted when they are the token drawn:
+    they change how fast the answer comes, not its distribution. Where a check
+    gives the bits of single steps (Qwen4) a seed gives the same answer too."""
+
+    def __init__(self, sampler, seed=None):
+        self.sampler = sampler
+        self.seed = random.getrandbits(62) if seed is None else int(seed)
+
+    def __call__(self, y, place):
+        mx.random.seed((self.seed * 1000003 + place) % (1 << 63))
+        y = y.astype(mx.float32)
+        return int(self.sampler((y - mx.logsumexp(y))[None]).item())
+
+
 class Speculator:
     """width: maximum draft length. adaptive=True picks 0..width per cycle from
     measured acceptance and timings. Zero means a single full step."""
+    pick = staticmethod(greedy)
     selective = True   # drafts skip KV pages: pointless before any page is cold
 
     def __init__(self, session, draft=None, width=4, adaptive=True, margin=0.02, history=64,
@@ -101,7 +126,7 @@ class Speculator:
     def _plain(self, token):
         self.stats["plain"] += 1
         tick = time.perf_counter()
-        choice = mx.argmax(self._exact([token], decode=True)).item()
+        choice = self.pick(self._exact([token], decode=True), len(self.fed))
         self.t_plain = self._ema(self.t_plain, time.perf_counter()-tick)
         return choice
 
@@ -124,7 +149,7 @@ class Speculator:
         return drafts
 
     def _close_call(self, scores):
-        if not self.margin and not self.ulps:
+        if not self.margin and not self.ulps or self.pick is not greedy:     # no ties to settle in a draw
             return False
         pair = mx.topk(scores, 2, axis=-1).astype(mx.float32)
         gap = mx.abs(pair[..., 0]-pair[..., 1])
@@ -148,9 +173,14 @@ class Speculator:
         if cut:
             self.s.model.watch()
         scores = self._exact(inputs, readout="all", pipelined=True, native_logits=True)
-        choices = mx.argmax(scores, axis=-1).tolist()
+        drawn = self.pick is not greedy
+        choices = [] if drawn else mx.argmax(scores, axis=-1).tolist()
         accepted = 0
-        while accepted < len(drafts) and choices[accepted] == drafts[accepted]:
+        while True:
+            if drawn:
+                choices.append(self.pick(scores[accepted], len(self.fed)+1+accepted))
+            if accepted == len(drafts) or choices[accepted] != drafts[accepted]:
+                break
             accepted += 1
         # Rows beyond the first disagreement have a hypothetical prefix.
         close = self._close_call(scores[:accepted+1])
@@ -163,7 +193,7 @@ class Speculator:
                 self._rewind(pos, states)
                 y = self._exact(inputs[:accepted+1], pipelined=True, native_logits=True)
                 self.stats["replay"] += 1
-                following = mx.argmax(y).item()
+                following = following if drawn else mx.argmax(y).item()
                 close = self._close_call(y)
             else:
                 self.s.cache.positions[:] = [pos+1+accepted]*len(self.s.cache.positions)
@@ -187,7 +217,7 @@ class Speculator:
     def iter_tokens(self, logits, limit, stops=()):
         """Yield only verified tokens. Keep the final emitted token pending at limit."""
         cache, st = self.s.cache, self.stats
-        token = mx.argmax(logits).item()
+        token = self.pick(logits, 0)
         remaining = limit
         anchor, history = None, []
         batched = False   # a multi-token pass happened since the anchor
@@ -384,7 +414,7 @@ class LookupSpeculator(Speculator):
             # Does not pay here: again in a while, from a fresh estimate.
             self.spent, self.given, self.pause = 0.0, 0.0, 64
             return []
-        return self.model.propose(self.s, token, width, stops)
+        return self.model.propose(self.s, token, width, stops, self.pick, len(self.fed)+1)
 
     def _learn(self, seconds, tokens):
         if self.kind == 2:
@@ -450,6 +480,7 @@ class ExactLookup:
     # second pass, so not for less than NARROW, and only after `trust` right
     # ones in a row (results/copia-27dec/medio.txt).
     WIDE, NARROW = 96, 64
+    pick = staticmethod(greedy)
 
     def __init__(self, session, text, width=31, ngram=3, sources=()):
         self.s, self.width = session, width
@@ -577,7 +608,7 @@ class ExactLookup:
 
     def iter_tokens(self, logits, limit, stops=()):
         s, st = self.s, self.stats
-        token = mx.argmax(logits).item()
+        token = self.pick(logits, 0)
         while limit > 0 and token not in stops:
             yield token
             limit -= 1
@@ -587,7 +618,8 @@ class ExactLookup:
             kind = int(size >= 8)
             room = 0 if at is None else min(self.width, limit - 1, s.verify_room() - 1,
                                             len(text) - at)
-            wide = self._wide(at, text, limit, stops) if kind else []
+            # A wide pass gives back the best tokens, not the logits to draw from.
+            wide = self._wide(at, text, limit, stops) if kind and self.pick is greedy else []
             width = self._width(room, kind) if room > 0 else 0
             drafts = wide or (text[at:at+width] if width else [])
             spent, asked = 0.0, False
@@ -604,7 +636,7 @@ class ExactLookup:
             tick = time.perf_counter()
             if not drafts:
                 y = s.forward([token])
-                token, held = mx.argmax(y).item(), [token]
+                token, held = self.pick(y, len(self.fed)+1), [token]
                 self.pace.add(1, time.perf_counter() - tick)
                 st["plain"] += 1
                 if asked:
@@ -618,7 +650,7 @@ class ExactLookup:
             if wide:
                 best = s.copy([token, *drafts])
             else:
-                best = [mx.argmax(y).item() for y in s.verify([token, *drafts])]
+                best = [self.pick(y, len(self.fed)+1+i) for i, y in enumerate(s.verify([token, *drafts]))]
             accepted = 0
             while accepted < len(drafts) and best[accepted] == drafts[accepted]:
                 accepted += 1

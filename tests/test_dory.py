@@ -275,3 +275,31 @@ def test_draft_from_the_states_of_the_model_changes_no_token(tensors, monkeypatc
                 assert c.speculation["drafted"] > 20
                 assert c.speculation["replay"] == 0
     assert out["alone"] == out["drafted"]
+
+
+def test_drawn_answers_do_not_depend_on_the_proposals(tensors, monkeypatch):
+    """Temperature above 0: each token has its own noise, so for a seed the
+    answer is the same with and without the draft, unless the rounding of a
+    pass over many tokens tips a draw that was nearly even."""
+    from mlx_lm.sample_utils import make_sampler
+    from ssd_kv.dory import Draft
+    from ssd_kv.speculative import Drawn, LookupSpeculator
+    monkeypatch.setattr(LookupSpeculator, "_learn", lambda *a: None)
+    out = {}
+    for drafts in (False, True):
+        model = build(tensors, 2)
+        model.draft = Draft.__new__(Draft)
+        model.draft.model, model.draft.ENOUGH = build(tensors, 1), 0.
+        with session(model, workspace_bytes=1 << 26, reuse_bytes="auto", lookahead=True) as s:
+            s.pipeline.slack = 0
+            monkeypatch.setattr(s, "headroom", lambda incoming=1: (1 << 30) - s.pipeline.held())
+            c, got = Conversation(s), []
+            for seed in (1, 2, 3, 4, 5, 1):
+                c.prompt(IDS[:90])
+                got.append(list(c.generate(60, drafts=drafts, pick=Drawn(make_sampler(.8), seed))))
+            out[drafts] = got
+            if drafts:
+                assert c.speculation["accepted"] > 5
+    assert sum(a == b for a, b in zip(out[False], out[True])) >= 4
+    for answers in out.values():
+        assert answers[0] == answers[-1] != answers[1]
