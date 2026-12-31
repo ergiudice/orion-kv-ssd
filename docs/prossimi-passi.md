@@ -221,3 +221,17 @@ Numeri dei produttori. Di Agent-Venus è in prova la versione [Heretic-max](http
 | [Uni-Merge-Qwen4-35B-A3B-General-10in1](https://huggingface.co/inclusionAI/Uni-Merge-Qwen4-35B-A3B-General-10in1), Apache 2.0 | fusione di dieci varianti, fra cui Agent-Venus | codice +3, chiamate di strumenti +2, matematica +3,4 punti su Qwen4: meno mirato |
 
 Da verificare prima di adottarne uno: se la bozza DFlash-2, addestrata su Qwen4, indovina altrettanto, e i nostri 24 compiti.
+
+## Seppia e Qwen4 su una scheda da 8 GB, letti il 31 dicembre 2026
+
+[Seppia](https://github.com/sfumato-ai/seppia) è un motore C++ e CUDA solo per schede NVIDIA. Una [variante](https://github.com/aacruzgon/seppia/tree/consumer-pc) fa girare Qwen4-35B-A3B su una RTX 3070 da 8 GB con 64 GB di RAM: 136 tok/s in prosa, 176 nel codice, 72–96 fra 256.000 token e un milione, con un [registro di 50 esperimenti](https://aacruzgon.github.io/qwen4-rtx3070-bench/). Numeri dell'autore. Lì tutti gli esperti stanno in RAM. Su Orion stanno sull'SSD, molto più lento: i suoi numeri non sono raggiungibili con lo stesso metodo. Licenza Business Source: si leggono le idee, **non si copia il codice**.
+
+| Idea | Risultato loro | Per Orion |
+|---|---|---|
+| [SealKV](https://arxiv.org/abs/2612.02036): togliere da ogni blocco di token la media di ciascun canale, poi comprimere | 2 bit con poca perdita | **in prova.** Le nostre pagine da 32 token si comprimono già una volta sola. A pari spazio l'errore cala del 54% nelle chiavi e del 39% nei valori |
+| Uso degli esperti contato per token e non per passaggio | −6% di letture mancate in un caso, −0,4% in un altro, da solo neutro in velocità | da simulare sulle tracce, costa poco |
+| Posti diversi per ogni strato, tabella fissa | −2–3% di letture mancate | da simulare insieme al precedente |
+| Saltare la bozza quando conviene (`c0`, costo di un passaggio senza proposte) | +5% in prosa | da confrontare con la nostra regola di arresto |
+| Esperti mancanti calcolati dalla CPU | da 66 a 85 tok/s | no: evita la copia da RAM a scheda, che su Mac non esiste |
+| Un esperto previsto per lo strato dopo | +6% | no: provato il 26 dicembre, la previsione costava quanto rendeva |
+| Conversazioni ferme parcheggiate, copie larghe secondo la lunghezza trovata | sì | ci sono già |
