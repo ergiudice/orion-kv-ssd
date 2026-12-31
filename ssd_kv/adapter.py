@@ -260,9 +260,13 @@ class Session:
                 available = self.workspace - (self.pipeline.inside + self.pipeline.lookahead_bytes
                                               if self.pipeline else 0)
                 fast = needed <= available
-                pages = (pipeline.blocks(i, selected, fast) if pipeline else
+                whole = pipeline.glued(i, k, v) if pipeline and fast else None
+                pages = (() if whole else pipeline.blocks(i, selected, fast) if pipeline else
                          self.cache.blocks(i, pages=selected, lazy=fast))
-                if fast:
+                if whole:
+                    out = fused(q, *whole, (), a.scale, wait=False, extra=(k, v))
+                    self.fused_calls += 1
+                elif fast:
                     out = fused(q, k, v, pages, a.scale, wait=False, extra=(k, v))
                     self.fused_calls += 1
                 else:

@@ -310,7 +310,8 @@ def test_shared_prefix_keeps_resident_prefix_pages(tmp_path):
         first = s.cache.store.read_bytes
         doc.start(prefix)
         # Only the pages of the shared prefix survive the rewind.
-        assert all(pages and max(pages) < doc.cold for pages in s.pipeline.resident)
+        assert all(whole[2] == doc.cold for whole in s.pipeline.whole)
+        assert not any(s.pipeline.resident)
         np.testing.assert_array_equal(run(doc, s, [9, 4]), run(other, ref, [9, 4]))
         assert s.cache.store.read_bytes - first < first
 

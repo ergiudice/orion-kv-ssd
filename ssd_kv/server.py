@@ -45,7 +45,7 @@ from .brake import Brake
 from .conversation import Conversation
 from .sight import MARK, Sight
 
-PAGES = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32), "dory": (512, 32), "qwen3moe": (512, 64)}
+PAGES = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32), "dory": (512, 64), "qwen3moe": (512, 64)}
 
 PING = 5.0  # seconds of silence before an SSE comment
 

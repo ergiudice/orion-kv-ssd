@@ -92,3 +92,14 @@ Per ripetere il caso a 8 bit usa il comando seguente. Per il riferimento ometti 
 ```
 
 Il testo a 8 bit coincideva con il riferimento in questa prova. Il percorso veloce FP16 e quello a 4 bit hanno prodotto continuazioni diverse. Per valutare la qualità su un’applicazione reale servono esempi più vari e contesti rappresentativi.
+
+## Conversazione in un blocco unico
+
+Con lettura completa e RAM sufficiente, Orion tiene tutte le pagine di uno strato in un solo blocco e a ogni token scrive solo le righe recenti. Prima le riuniva ogni volta, quindi copiava l'intera conversazione: 1,2 GB per token con Dory a 32.768 token.
+
+| Dory2.0, 2 giri, 32.768 token, 31 dicembre 2026 | Scrittura | Picco |
+|---|---|---|
+| Pagine riunite a ogni token | 7,65 tok/s | 5,82 GiB |
+| Blocco unico | **13,1 tok/s** | 5,66 GiB |
+
+Stessi valori nella stessa forma, quindi stessi bit. Vale per Dory, Defiant e Llama con `reuse_bytes="auto"`, il predefinito del server. Se la RAM non basta per tutte le pagine, o viene ripresa dal sistema, si torna al metodo precedente. Codice in `DecodePipeline.glued` (`ssd_kv/pipeline.py`).

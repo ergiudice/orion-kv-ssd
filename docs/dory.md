@@ -2,7 +2,16 @@
 
 [Nemotron-Labs-Dory2.0](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) di NVIDIA è un modello da 4 miliardi di parametri che ripassa i suoi 24 strati centrali da 1 a 4 volte per ogni token. Più giri danno risposte migliori e richiedono più tempo. È addestrato soprattutto per inglese e codice.
 
-**Stato, 31 dicembre 2026:** codice integrato e verificato con pesi casuali. Con i pesi veri mancano ancora il confronto dei calcoli e le misure di qualità, velocità e memoria.
+**Stato, 31 dicembre 2026:** calcoli verificati con i pesi veri contro un'altra implementazione. Velocità e memoria misurate, qualità e uso come agente in corso di misura.
+
+| Conversazione | 1 giro | 2 giri |
+|---|---|---|
+| 1.024 token, scrittura | 22,4 tok/s | 16,3 tok/s |
+| 8.192 token, scrittura | 18,6 tok/s | 13,0 tok/s |
+| 32.768 token, scrittura | non misurato | 13,1 tok/s |
+| Lettura fino a 8.192 token | circa 400 tok/s | circa 280 tok/s |
+
+M4 24 GiB, pesi a 8 bit, picco dell'intero processo 4,9–5,8 GiB. A 8.192 token la misura è precedente al [blocco unico](velocita.md#conversazione-in-un-blocco-unico), quindi oggi può essere più alta.
 
 ## Come funziona in Orion
 

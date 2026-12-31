@@ -176,7 +176,8 @@ def test_the_unrolled_layers_follow_the_published_graph(tensors, loops):
 
 
 def session(model, **options):
-    return Session(model, page_tokens=16, ram_bytes=1 << 20, disk_bytes=1 << 26, **options)
+    # Little RAM: the pages have to go through the file.
+    return Session(model, **{**dict(page_tokens=16, ram_bytes=48 << 10, disk_bytes=1 << 26), **options})
 
 
 def test_words_one_by_one_and_together(tensors):
@@ -221,3 +222,11 @@ def test_only_the_published_shape_is_converted(tmp_path):
     with pytest.raises(ValueError, match="Dory2.0"):
         dory.convert(tmp_path, tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("loops", (1, 2, 3, 4))
+def test_the_server_leaves_room_for_every_number_of_loops(loops):
+    from ssd_kv.cache import PagedKV
+    from ssd_kv.server import PAGES
+    page, ram = PAGES["dory"]
+    PagedKV(3 + 3*loops, 8, 128, context=262144, page_tokens=page, ram_bytes=ram << 20, disk_bytes=1 << 40).close()
