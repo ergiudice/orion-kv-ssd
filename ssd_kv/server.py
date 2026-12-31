@@ -45,7 +45,7 @@ from .brake import Brake
 from .conversation import Conversation
 from .sight import MARK, Sight
 
-PAGES = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32), "qwen3moe": (512, 64)}
+PAGES = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32), "dory": (512, 32), "qwen3moe": (512, 64)}
 
 PING = 5.0  # seconds of silence before an SSE comment
 
@@ -1301,7 +1301,7 @@ def load(args):
                       archive=open_archive(args, path), memory=open_memory(args))
     from .adapter import Session
     from .model import load_local
-    model, tok = load_local(Path(".models") / args.model)
+    model, tok = load_local(Path(".models") / args.model, loops=args.loops)
     page, ram = PAGES[args.model]
     window = model.args.max_position_embeddings
     context = window if args.context is None else min(args.context, window)
@@ -1319,7 +1319,7 @@ def load(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--model", choices=("smol", "llama8", "defiant", "qwen3moe", "qwen4", "glimmer"),
+    parser.add_argument("--model", choices=("smol", "llama8", "defiant", "dory", "qwen3moe", "qwen4", "glimmer"),
                         default="defiant")
     parser.add_argument("--context", type=int,
                         help="token massimi per conversazione (predefinito: cresce fino alla "
@@ -1329,6 +1329,8 @@ def main():
     parser.add_argument("--api-key", help="richiedi 'Authorization: Bearer CHIAVE'")
     parser.add_argument("--memory-gib", type=int, default=8,
                         help="budget Qwen4 (8 predefinito: docs/qwen4.md, Budget e velocità)")
+    parser.add_argument("--loops", type=int, choices=(1, 2, 3, 4),
+                        help="Dory: giri degli strati centrali per ogni token (2 predefinito, 4 il più accurato)")
     parser.add_argument("--global-experts", action="store_true", help="LRU globale Qwen4 sperimentale")
     parser.add_argument("--packed-reuse", action="store_true",
                         help="Qwen4, riuso delle pagine miste compresse fuori dal mirror")
@@ -1363,6 +1365,8 @@ def main():
     args = parser.parse_args()
     if args.global_experts and (args.model != "qwen4" or not args.memory_gib):
         parser.error("--global-experts richiede Qwen4 con --memory-gib")
+    if args.loops and args.model != "dory":
+        parser.error("--loops richiede --model dory")
     if args.packed_reuse and args.model != "qwen4":
         parser.error("--packed-reuse richiede --model qwen4")
     if args.context is not None and args.context < 256:

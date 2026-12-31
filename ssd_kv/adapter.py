@@ -233,7 +233,7 @@ class Session:
                 k = a.k_proj(x).reshape(1, n, kv, -1)
                 v = a.v_proj(x).reshape(1, n, kv, -1).transpose(0, 2, 1, 3)[0]
                 gate = None
-                if self.recurrent:
+                if self.recurrent and getattr(a, "gated", True):    # Qwen3.5
                     q, gate = mx.split(q, 2, axis=-1)
                     q, k = a.q_norm(q), a.k_norm(k)
                 elif hasattr(a, "q_norm"):  # Qwen3: per-head RMSNorm, no gate
@@ -373,7 +373,7 @@ class Session:
         b = self.model.layers[following].self_attn
         x = self.model.layers[following].input_layernorm(hidden)
         q = b.q_proj(x).reshape(1, hidden.shape[1], self.model.args.num_attention_heads, -1)
-        if self.recurrent:
+        if self.recurrent and getattr(b, "gated", True):
             q = b.q_norm(mx.split(q, 2, axis=-1)[0])
         elif hasattr(b, "q_norm"):
             q = b.q_norm(q)

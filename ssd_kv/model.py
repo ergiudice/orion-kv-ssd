@@ -20,11 +20,15 @@ def expert_budget(available=None):
     return max(0, (available - 4 * GIB) // 2)
 
 
-def load_local(path, expert_bytes="auto"):
-    """expert_bytes: RAM cache for streamed MoE experts, "auto", or None to
+def load_local(path, expert_bytes="auto", loops=None):
+    """loops: how many times Dory runs its middle layers.
+    expert_bytes: RAM cache for streamed MoE experts, "auto", or None to
     keep every expert in memory."""
     path = Path(path).resolve(strict=True)
     spec = json.loads((path / "config.json").read_text())
+    if spec["model_type"] == "orion_dory2":
+        from . import dory
+        return dory.load(path, loops or dory.LOOPS)
     if spec["model_type"] == "qwen3_5" and spec.get("source_gguf"):
         from .qwen import load_converted
         return load_converted(path, spec)
@@ -51,6 +55,9 @@ def full_layers(model):
 
 
 def validate(model):
+    from .dory import Dory
+    if type(model) is Dory:
+        return      # checked when it was converted
     if type(model) is TextModel:
         if (model.args.num_experts or not full_layers(model)
                 or model.args.num_attention_heads % model.args.num_key_value_heads):

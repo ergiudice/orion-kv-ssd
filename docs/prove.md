@@ -43,6 +43,12 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | Copie da 192 | 27 dic | 34 tok/s ma oltre 8 GiB (8,14–8,37) | il budget può crescere |
 | Copie larghe oltre 51.200 token | 27 dic | fermano il testo 19 s a 131.072 | il budget può crescere |
 | Copie larghe oltre 51.200, con la copia della KV in RAM | 31 dic | **restano spente** per la regola scritta prima (almeno +15%, picco entro 8,0 GiB, nessuna pausa sopra 5 s). A 131.072 22,5 → 24,9 tok/s, +10%. A 524.288 14,0 → 17,7, +26%, picco 7,98, ma una pausa di 5,1 s. Token identici (`copie.txt`) | passate più corte, che accorcino la pausa |
+| Le stesse con passate più corte, a 524.288 | 31 dic | **integrate da 80 token, da 393.216 in su** (`COPY_AGAIN`): 14,1 → 17,6 tok/s, +24%, pausa 4,2 s, picco 7,86 GiB, token identici (`copie3.txt`). Da 64: +14%, 3,8 s. Da 48: +8%, 3,1 s. La soglia 393.216 è interpolata | |
+| Nota dopo 8 verifiche superate senza modifiche, chiusura a 24 (`CHECKS`) | 31 dic | integrata. Rigiocata su 171 sessioni registrate scatta solo nella prova del sito. Prima di una nuova modifica si erano viste al massimo 5 verifiche superate di fila (`results/criterio-31dec/`) | |
+| Controllo delle pagine a parole, `ssd_kv/look.py` | 31 dic | in circa 3 s trova i 6 difetti del primo sito, 2 piccoli nella versione di confronto. **Scritto conoscendo quei difetti:** la prova vera è un sito nuovo, `piano-terzo.md` | |
+| Sito da zero con queste novità | 31 dic | **Migliore ma non più rapido.** Difetti visibili 6 → 3 (link illeggibile sul tema scuro, pulsante attaccato all'elenco, nome in maiuscole), fatti tutti giusti. Tempo 2.433 → 2.882 s, verifiche dopo l'ultima modifica 48 → 30: le soglie erano 2.433 e 24. `look.py` usato 13 volte. Una prova sola | Se cambia il riconoscimento delle verifiche |
+| Vista per Qwen4 (`ssd_kv/sight.py`), 12 domande su immagini con risposta certa | 31 dic | **Integrata.** 12 contenuti giusti su 12. Il correttore ne segna 11 perché una risposta è in francese («Cercle rouge»). Stessi token con e senza proposte (200), sole parole: logits identici a prima. Picco 7,44 GiB, immagine da 1.496 pezzi letta in 12,3 s. [Numeri](server.md#immagini) | Se cambiano posizioni o lettura |
+| Dory2.0 4B (`ssd_kv/dory.py`): logits contro un'altra implementazione, poi qualità, velocità e memoria | 31 dic | in corso. Superato con pesi casuali contro un calcolo di controllo a 1, 2 e 4 giri. **Con i pesi veri non ancora provato**, script da fare in `results/dory-31dec/` | |
 | Altre regole per la cache degli esperti (circa 40) | 24–27 dic | la migliore legge l'1,5% in meno | no |
 | Prevedere gli esperti da parola o strato precedente | 26 dic | giusti dall'11 al 31% | no |
 | Più lettori, priorità, ordine delle letture | 24–27 dic | SSD già al massimo con 4 | cambia il Mac |
@@ -92,6 +98,5 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 
 ## Da provare
 
-- Verifiche ripetute degli agenti: nella prova del sito quasi metà del tempo è andata in controlli quasi uguali, non abbastanza identici per `mark_loops`. Serve un riconoscimento che non fermi le verifiche utili.
 - Menu dei modelli dentro l'app di Hermes.
 - Molti più dati da ritrovare in testi lunghi, per sapere quanto spesso sbaglia la KV compressa.

@@ -26,7 +26,7 @@ from pathlib import Path
 # Models that can drive an agent: tool calls and at least 64,000 tokens of
 # context, which Hermes requires. Llama has no tool calls here, Qwen3 MoE stops
 # at 40,960 tokens and Glimmer at 32,768. Name -> context told to the client.
-AGENTS = {"qwen4": 1 << 20, "defiant": 262144}
+AGENTS = {"qwen4": 1 << 20, "defiant": 262144, "dory": 262144}
 OFF = "-nothink"            # same model, no reasoning (ssd_kv/server.py)
 
 
@@ -44,8 +44,7 @@ def installed(root="."):
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=root)
         if probe.returncode == 0:
             found.append("qwen4")
-    if (models / "defiant/config.json").is_file():
-        found.append("defiant")
+    found += [m for m in ("defiant", "dory") if (models / m / "config.json").is_file()]
     return found
 
 

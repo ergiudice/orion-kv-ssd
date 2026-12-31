@@ -9,8 +9,7 @@ import numpy as np
 class HiddenTiles:
     def __init__(self, directory, tile, width):
         self.file = tempfile.TemporaryFile(dir=directory, buffering=0)
-        self.stride = tile * width * 2
-        self.width = width
+        self.stride = tile * width * 2      # the widest; a layer may give less
         self.records = {}
         self.read = self.written = 0
 
@@ -19,7 +18,7 @@ class HiddenTiles:
         if hidden.dtype != mx.float16 or len(data) > self.stride:
             raise ValueError("Blocco di attivazioni non valido")
         self.file.seek(i * self.stride)
-        self.records[i] = len(data), zlib.crc32(data)
+        self.records[i] = len(data), zlib.crc32(data), hidden.shape
         while data:
             n = self.file.write(data)
             if not n:
@@ -29,9 +28,9 @@ class HiddenTiles:
 
     def get(self, i):
         self.file.seek(i * self.stride)
-        size, crc = self.records[i]
+        size, crc, shape = self.records[i]
         data = self.file.read(size)
         self.read += len(data)
         if len(data) != size or zlib.crc32(data) != crc:
             raise OSError("Blocco di attivazioni corrotto")
-        return mx.array(np.frombuffer(data, np.float16).reshape(1, -1, self.width))
+        return mx.array(np.frombuffer(data, np.float16).reshape(shape))
