@@ -229,9 +229,9 @@ Da verificare prima di adottarne uno: se la bozza DFlash-2, addestrata su Qwen4,
 | Idea | Risultato loro | Per Orion |
 |---|---|---|
 | [SealKV](https://arxiv.org/abs/2612.02036): togliere da ogni blocco di token la media di ciascun canale, poi comprimere | 2 bit con poca perdita | **in prova.** Le nostre pagine da 32 token si comprimono già una volta sola. A pari spazio l'errore cala del 54% nelle chiavi e del 39% nei valori |
-| Uso degli esperti contato per token e non per passaggio | −6% di letture mancate in un caso, −0,4% in un altro, da solo neutro in velocità | da simulare sulle tracce, costa poco |
-| Posti diversi per ogni strato, tabella fissa | −2–3% di letture mancate | da simulare insieme al precedente |
-| Saltare la bozza quando conviene (`c0`, costo di un passaggio senza proposte) | +5% in prosa | da confrontare con la nostra regola di arresto |
+| Uso degli esperti contato per token e non per passaggio | −6% di letture mancate in un caso, −0,4% in un altro, da solo neutro in velocità | **già fatto** in `active_rows`. Contatori che dimezzano: −0,7% su testi nuovi, scartati |
+| Posti diversi per ogni strato, tabella fissa | −2–3% di letture mancate | **scartati**: −0,2 e −1,5% su testi diversi da quelli usati per la tabella |
+| Saltare la bozza quando conviene (`c0`, costo di un passaggio senza proposte) | +5% in prosa | **già coperto** da `ExactLookup._model` |
 | Esperti mancanti calcolati dalla CPU | da 66 a 85 tok/s | no: evita la copia da RAM a scheda, che su Mac non esiste |
 | Un esperto previsto per lo strato dopo | +6% | no: provato il 26 dicembre, la previsione costava quanto rendeva |
 | Conversazioni ferme parcheggiate, copie larghe secondo la lunghezza trovata | sì | ci sono già |
