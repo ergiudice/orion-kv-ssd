@@ -1285,7 +1285,7 @@ def load(args):
     from mlx_lm.utils import load_tokenizer
     if args.model == "qwen4":
         from .qwen4_run import Qwen4, chat_template, find_local
-        tok, path = load_tokenizer(Path(".models/qwen-tokenizer")), find_local()
+        tok, path = load_tokenizer(Path(".models/qwen-tokenizer")), args.gguf or find_local()
         from . import qwen4_chat
         if qwen4_chat.EFFORT in (chat_template(path) or ""):
             tok = qwen4_chat.ChatTokenizer(tok, ".models/qwen-tokenizer/tokenizer.json")
@@ -1340,6 +1340,7 @@ def main():
     parser.add_argument("--api-key", help="richiedi 'Authorization: Bearer CHIAVE'")
     parser.add_argument("--memory-gib", type=int, default=8,
                         help="budget Qwen4 (8 predefinito: docs/qwen4.md, Budget e velocità)")
+    parser.add_argument("--gguf", type=Path, help="Qwen4: un altro file con la stessa struttura, Q4_K_M")
     parser.add_argument("--loops", type=int, choices=(1, 2, 3, 4),
                         help="Dory: giri degli strati centrali per ogni token (2 predefinito, 4 il più accurato)")
     parser.add_argument("--global-experts", action="store_true", help="LRU globale Qwen4 sperimentale")
@@ -1378,6 +1379,8 @@ def main():
         parser.error("--global-experts richiede Qwen4 con --memory-gib")
     if args.loops and args.model != "dory":
         parser.error("--loops richiede --model dory")
+    if args.gguf and (args.model != "qwen4" or not args.gguf.is_file()):
+        parser.error("--gguf richiede --model qwen4 e un file che esiste")
     if args.packed_reuse and args.model != "qwen4":
         parser.error("--packed-reuse richiede --model qwen4")
     if args.context is not None and args.context < 256:

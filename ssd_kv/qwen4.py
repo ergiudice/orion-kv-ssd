@@ -310,6 +310,11 @@ class Qwen4:
 
     def _setup(self, context, page, bits, scratch, reuse, ram, disk):
         self.meta = {k.removeprefix('qwen4exp.'): v for k, v in self.weights.meta.items()}
+        extra = self.meta.pop('nextn_predict_layers', 0)
+        if extra:       # declared draft layers, left out by Weights
+            self.meta['block_count'] -= extra
+            for k in ('attention.recurrent_layers', 'attention.compress_ratios'):
+                self.meta[k] = self.meta[k][:self.meta['block_count']]
         expected = {'general.architecture': 'qwen4exp', 'general.file_type': 15,
                     'block_count': 40, 'expert_feed_forward_length': 512,
                     'expert_shared_feed_forward_length': 512, 'ssm.conv_kernel': 4,

@@ -79,7 +79,11 @@ def read_header(path, wanted):
         table = []
         for _ in range(tensors):
             name = text().decode("utf-8")
-            shape = take("Q", take("I")[0])[::-1]
+            shape = take("Q", take("I")[0])
+            if len(shape) == 4:     # some writers fill every shape with ones
+                while len(shape) > 1 and shape[-1] == 1:
+                    shape = shape[:-1]
+            shape = shape[::-1]
             (kind,), (offset,) = take("I"), take("Q")
             table.append((name, shape, gguf.GGMLQuantizationType(kind), offset))
         start, out, size = -(-at // align) * align, {}, len(data)
@@ -98,7 +102,12 @@ class Weights:
     def __init__(self, path):
         self.meta, tensors = read_header(path, lambda k: k.startswith("qwen4exp.") or
                                          k in ("general.architecture", "general.file_type"))
-        self.tensors = {k.removesuffix(".weight"): v for k, v in tensors.items()}
+        # The layers after the last one are a draft (MTP) Orion does not use.
+        # Some files declare it without its tensors.
+        extra = self.meta.get("qwen4exp.nextn_predict_layers", 0)
+        layers = self.meta.get("qwen4exp.block_count", 0) - extra
+        self.tensors = {k.removesuffix(".weight"): v for k, v in tensors.items()
+                        if not (extra and k.startswith("blk.") and int(k.split(".")[1]) >= layers)}
         self.file = Path(path).open("rb", buffering=0)
         self.readers = ThreadPoolExecutor(max_workers=4)
         self.scatter = ThreadPoolExecutor(max_workers=16)

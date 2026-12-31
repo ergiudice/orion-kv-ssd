@@ -213,7 +213,7 @@ Solo lettura di codice e documenti, nessun programma eseguito. I numeri sono dei
 
 ## Modelli con la struttura di Qwen4, visti il 31 dicembre 2026
 
-Solo schede e intestazioni dei file, niente scaricato. Numeri dei produttori.
+Numeri dei produttori. Di Agent-Venus è in prova la versione [Heretic-max](https://huggingface.co/T1BS/Agent-Venus-35BA3B-Heretic-max-GGUF), che Orion legge con `--model qwen4 --gguf FILE`.
 
 | Modello | Che cos'è | Per Orion |
 |---|---|---|

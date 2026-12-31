@@ -169,6 +169,23 @@ def test_header_matches_the_official_reader(tmp_path):
         read_header(path, lambda k: False)
 
 
+def test_shapes_filled_with_ones_and_declared_draft_layers(tmp_path):
+    from ssd_kv import gguf_weights
+    path = tmp_path / "x.gguf"
+    w = gguf.GGUFWriter(str(path), "qwen4exp")
+    w.add_uint32("qwen4exp.block_count", 3), w.add_uint32("qwen4exp.nextn_predict_layers", 1)
+    for name, shape in (("blk.1.a.weight", (1, 1, 3, 5)), ("blk.1.n.weight", (1, 1, 1, 7)),
+                        ("blk.1.e.weight", (1, 4, 3, 5)), ("blk.2.a.weight", (1, 1, 3, 5)), ("one.weight", (1, 5))):
+        w.add_tensor(name, np.ones(shape, np.float32))
+    w.write_header_to_file(), w.write_kv_data_to_file(), w.write_tensors_to_file(), w.close()
+    weights = gguf_weights.Weights(path)
+    try:
+        assert {k: v[0] for k, v in weights.tensors.items()} == {
+            "blk.1.a": (3, 5), "blk.1.n": (7,), "blk.1.e": (4, 3, 5), "one": (1, 5)}
+    finally:
+        weights.close()
+
+
 @pytest.mark.parametrize("early", [False, True])
 def test_the_reader_brings_resident_layers_once_and_streamed_ones_at_every_pass(monkeypatch, early):
     m, state = _glimmer(monkeypatch, layers=6, resident=0, free=0)
