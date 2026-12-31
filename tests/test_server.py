@@ -315,12 +315,13 @@ def test_a_client_without_a_limit_gets_room_for_a_whole_file(server, monkeypatch
         return generate(ids, min(limit, 3), body, *rest, **more)
     monkeypatch.setattr(engine, "generate", watch)
     hi = dict(messages=[dict(role="user", content="hi")])
-    for brake, extra in ((True, {}), (False, {}), (True, dict(max_tokens=700)), (True, dict(thinking_token_budget=9))):
+    for brake, extra in ((True, {}), (False, {}), (True, dict(max_tokens=700)), (True, dict(thinking_token_budget=9)),
+                         (True, dict(reasoning_effort="high"))):
         monkeypatch.setattr(engine, "brake", brake)
         call(url, "/v1/chat/completions", dict(hi, **extra))
-    assert seen == [(module.ANSWER, module.REASONING), (module.ANSWER, None), (700, None), (module.ANSWER, 9)]
+    assert seen == [(module.ANSWER, 2048), (module.ANSWER, None), (700, None), (module.ANSWER, 9), (module.ANSWER, 4096)]
     # A file of 30 KB and its reasoning fit.
-    assert module.ANSWER - module.REASONING >= 10000
+    assert module.ANSWER - max(module.REASONING.values()) >= 10000
 
 
 def test_long_prompt_pings_and_a_closed_client_frees_the_server(server, monkeypatch):

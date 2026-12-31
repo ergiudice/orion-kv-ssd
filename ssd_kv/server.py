@@ -138,8 +138,10 @@ class Stream:
 EFFORT = "low"
 # For a client that names no limit, like Hermes. With 4096 for everything no file
 # above some 12 KB could be written, and an answer of four minutes was thrown
-# away half done (results/sito-31dec/). The reasoning keeps a limit of its own.
-ANSWER, REASONING = 16384, 4096
+# away half done (results/sito-31dec/). The reasoning keeps a limit of its own:
+# at low none of 98 agent steps needed 2048 tokens, and 160 questions lost one
+# right answer out of 144. Reviewing a page it took 4096 three times in a row.
+ANSWER, REASONING = 16384, dict(low=2048, high=4096, xhigh=4096)
 EFFORTS = dict(off="off", low="low", high="high", xhigh="xhigh",
                none="off", minimal="low", medium=EFFORT, max="xhigh")
 
@@ -1073,7 +1075,8 @@ def make_handler(engine, api_key=None, stats=False):
             asked_for = body.get("max_completion_tokens") or body.get("max_tokens")
             limit = asked_for or ANSWER
             if not asked_for and engine.brake and body.get("thinking_token_budget") is None:
-                body = dict(body, thinking_token_budget=REASONING)
+                effort = body.get("reasoning_effort") or (body.get("chat_template_kwargs") or {}).get("reasoning_effort")
+                body = dict(body, thinking_token_budget=REASONING.get(EFFORTS.get(effort, EFFORT), REASONING["low"]))
             if int(limit) < 1:
                 raise RequestError("max_tokens deve essere positivo")
             stops = body.get("stop") or []

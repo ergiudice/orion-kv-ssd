@@ -42,6 +42,7 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | Copie da 96 token | 27 dic | integrate, 23,0 → 30,4 tok/s | |
 | Copie da 192 | 27 dic | 34 tok/s ma oltre 8 GiB (8,14–8,37) | il budget può crescere |
 | Copie larghe oltre 51.200 token | 27 dic | fermano il testo 19 s a 131.072 | il budget può crescere |
+| Copie larghe oltre 51.200, con la copia della KV in RAM | 31 dic | **restano spente** per la regola scritta prima (almeno +15%, picco entro 8,0 GiB, nessuna pausa sopra 5 s). A 131.072 22,5 → 24,9 tok/s, +10%. A 524.288 14,0 → 17,7, +26%, picco 7,98, ma una pausa di 5,1 s. Token identici (`copie.txt`) | passate più corte, che accorcino la pausa |
 | Altre regole per la cache degli esperti (circa 40) | 24–27 dic | la migliore legge l'1,5% in meno | no |
 | Prevedere gli esperti da parola o strato precedente | 26 dic | giusti dall'11 al 31% | no |
 | Più lettori, priorità, ordine delle letture | 24–27 dic | SSD già al massimo con 4 | cambia il Mac |
@@ -60,7 +61,9 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | Solo le pagine di storia che il messaggio chiede (`SparseLayer._message`), in media il 35% | 31 dic | integrato, logits identici. A 524.288 token, messaggio da 380: 6,3 → 6,0 s, picco 7,1 → 6,1 GiB (`fasi2.txt`) | |
 | Pagine mancanti lette quattro alla volta, dritte in memoria (`read_into`) | 31 dic | integrato, token identici. A 524.288: scrittura 8,2 → 8,9 e 11,2 → 11,5 tok/s, messaggio da 130 token 6,0 → 5,5 s. Legge più byte dal disco, 4,5 → 7,5 MiB a token (`scrive.txt`) | |
 | Da quanti token un messaggio si legge come un testo | 31 dic | integrato (`short`): 192 sotto 131.072 token, 160 da lì, 128 da 393.216. Con 130 token a 524.288: 5,1 → 4,2 s. A 6.000 e 131.072 sotto i 160 è pari (`soglia.txt`). La soglia a 393.216 è interpolata, non misurata | |
-| Limite di una risposta quando il programma non lo dice | 31 dic | da 4.096 a 16.384 token, di cui al massimo 4.096 di ragionamento. Hermes non manda un limite: nella prova del sito una risposta da 238 s è stata buttata e nessun file poteva superare circa 12 KB | |
+| Limite di una risposta quando il programma non lo dice | 31 dic | da 4.096 a 16.384 token, di cui al massimo 2.048 di ragionamento (4.096 con «high»): con «low» nessuno dei 98 passi dei 24 compiti superava 2.048, e le 160 domande passano da 144 a 143. Hermes non manda un limite: nella prova del sito una risposta da 238 s è stata buttata e nessun file poteva superare circa 12 KB | |
+| Picco con un messaggio da 760 token a 524.288 | 31 dic | 8,45 → 7,07 GiB, attesa da circa 15 a 8 s (`fasi2.py`) | |
+| Compito reale: un sito intero con Hermes, poi le correzioni | 31 dic | 40 min e 41 min, `results/sito-31dec/`. Primo giro: fatti giusti, 6 difetti visibili. Secondo: 6 cause trovate e corrette su 6, disegno nuovo debole. 3 ragionamenti fermati al limite di 4.096 token, circa 15 min: da qui il limite di 2.048, **non ancora riprovato su un compito lungo** | cambia il modello o il limite |
 
 ## Qualità e comportamento di Qwen4
 
@@ -89,6 +92,6 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 
 ## Da provare
 
-- Messaggi da 192 token in su in chat oltre 131.072: 12–13 s per 312 token a 524.288, contro 4 per 72. Causa probabile: passano dalla lettura dei testi, dove ognuno dei dieci strati di attenzione rilegge e decomprime tutta la storia (1 GiB a strato). Provare la lettura dei messaggi brevi (`Qwen4.read`) oltre i 192 token quando la chat è lunga. Arrotonda in modo diverso: va confrontata come la lettura in un pezzo o due.
+- Verifiche ripetute degli agenti: nella prova del sito quasi metà del tempo è andata in controlli quasi uguali, non abbastanza identici per `mark_loops`. Serve un riconoscimento che non fermi le verifiche utili.
 - Menu dei modelli dentro l'app di Hermes.
 - Molti più dati da ritrovare in testi lunghi, per sapere quanto spesso sbaglia la KV compressa.

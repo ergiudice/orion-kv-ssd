@@ -95,7 +95,7 @@ Con il ragionamento acceso Qwen4 a volte ricontrolla la stessa bozza fino al lim
 - **si ripete:** almeno il 70% degli ultimi 512 token era già stato scritto, in sequenze di 16;
 - **resta solo lo spazio per la risposta:** un quarto del limite, al massimo 4.096 token.
 
-**Se il programma non indica un limite**, come fa Hermes, la risposta può arrivare a 16.384 token, di cui al massimo 4.096 di ragionamento. Fino al 30 dicembre 2026 erano 4.096 in tutto: un file oltre circa 12 KB restava a metà. `max_tokens` e `thinking_token_budget` valgono come prima.
+**Se il programma non indica un limite**, come fa Hermes, la risposta può arrivare a 16.384 token, di cui al massimo 2.048 di ragionamento, 4.096 se chiede «high» o «xhigh». Fino al 30 dicembre 2026 erano 4.096 in tutto: un file oltre circa 12 KB restava a metà. `max_tokens` e `thinking_token_budget` valgono come prima.
 
 Scrive soltanto `</think>` e il modello risponde con ciò che ha pensato. **Un ragionamento che finisce da solo non viene toccato**: stessi token di prima. `--no-brake` lo spegne. Vale per Qwen4, l'unico modello su cui è stato misurato; con gli altri si usa `thinking_token_budget`.
 

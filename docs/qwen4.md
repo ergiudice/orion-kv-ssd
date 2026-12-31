@@ -366,7 +366,9 @@ M4 da 24 GiB, budget di 8 GiB, messaggi sempre nuovi, script in `results/medi-31
 | 380 token in una chat da 524.288 | 11,8 s | 6,0 s |
 | 380 token in una chat da 131.072 | 6,0 s | 4,6 s |
 | 130 token in una chat da 524.288 | 6,1 s | 4,2 s |
+| 760 token in una chat da 524.288 | 15 s | 8 s |
 | Picco del processo, 380 token a 524.288 | 7,1 GiB | 6,1 GiB |
+| Picco del processo, 760 token a 524.288 | 8,45 GiB | 7,07 GiB |
 
 A 131.072 token la misura «ora» è quella con la sola lettura a blocchi.
 
