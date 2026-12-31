@@ -128,8 +128,10 @@ def test_short_matches_propose_only_what_they_agree_on():
 
 def test_a_long_conversation_takes_no_wide_copy():
     from types import SimpleNamespace
-    from ssd_kv.qwen4 import COPY_MAX, Qwen4
+    from ssd_kv.qwen4 import COPY_AGAIN, COPY_LATE, COPY_MAX, Qwen4
     at = lambda pos, context=131072, room=5: Qwen4.copy_room(SimpleNamespace(
         cache=SimpleNamespace(positions=[pos], context=context), verify_room=lambda: room))
     assert at(COPY_MAX) >= ExactLookup.WIDE and at(COPY_MAX + 1) == 0
+    # After a very long history they come back, shorter: no stop of 5 s.
+    assert at(COPY_AGAIN - 1, 1 << 20) == 0 and at(COPY_AGAIN, 1 << 20) == COPY_LATE >= ExactLookup.NARROW
     assert at(1000, 1010) == 10 and at(1000, room=0) == 0

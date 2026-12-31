@@ -739,6 +739,34 @@ def test_reasoning_effort_in_the_words_of_the_template(server, monkeypatch):
     assert ask("act") == ask() + "</think>"
 
 
+def test_checks_that_all_pass_do_not_go_on_for_ever():
+    from ssd_kv.server import CHECKS, LOOK, RequestError, mark_loops, normalize
+    def step(i, name, args, result):
+        return [dict(role="assistant", content="", tool_calls=[dict(id=str(i), function=dict(name=name, arguments=args))]),
+                dict(role="tool", tool_call_id=str(i), content=result)]
+    words = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega one two".split()
+    def run(first, results, command="look at {0} {0}{0}"):
+        talk = [dict(role="user", content="make a page"), *step("e", *first, "ok")]
+        for i, result in enumerate(results):
+            talk += step(i, "terminal", dict(command=command.format(words[i])), result.format(words[i]))
+        out, now = mark_loops(talk)
+        return [i for i, m in enumerate(m for m in out[3:] if m["role"] == "tool") if "checks have passed" in m["content"]], now
+    edit, fine = ("write_file", dict(path="a", content="x")), "{0} {0}{0} is there"
+    assert run(edit, [fine] * (CHECKS - 1)) == ([], None)
+    assert run(edit, [fine] * CHECKS) == ([CHECKS - 1], None)
+    assert run(edit, [fine] * 3 * CHECKS) == ([CHECKS - 1, 2*CHECKS - 1, 3*CHECKS - 1], "stop")
+    # Looking around before any change, and checks that fail, are work.
+    assert run(("read_file", dict(path="a")), [fine] * 3 * CHECKS) == ([], None)
+    assert run(edit, ["{0} {0}{0}: 2 failed"] * CHECKS)[0] == []
+    # A command that writes a file starts again, one that writes to /tmp does not.
+    assert run(edit, [fine] * CHECKS, "echo {0} > src/{0}.py")[0] == []
+    assert run(edit, [fine] * CHECKS, "grep {0} a 2>/dev/null > /tmp/{0}")[0] == [CHECKS - 1]
+    # And who cannot see is told what to do instead.
+    with pytest.raises(RequestError, match="look.py"):
+        normalize([dict(role="user", content=[dict(type="image_url", image_url=dict(url="data:"))])])
+    assert LOOK.exists()
+
+
 def test_the_kept_answer_on_loops_is_not_shared():
     from ssd_kv.server import mark_loops
     said = [dict(role="user", content="ciao")]

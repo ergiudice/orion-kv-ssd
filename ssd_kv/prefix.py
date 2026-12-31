@@ -141,6 +141,7 @@ class SharedPrefix:
             if c.store.mirror is not None:
                 c.store.mirror.rewind(self.cold)
             del s.tokens[len(self.ids):]
+            s.places.cut(len(self.ids))
             del s.expert_counts[self.expert_count:]
             s.states = self.states.copy()
             s.ple_state = self.ple

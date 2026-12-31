@@ -14,6 +14,7 @@ from .flow import AHEAD, Lost, ROWS
 from .pieces import Pieces
 from .pipeline import DecodePipeline
 from .qsa import SparseLayer, copied, each, norm
+from .sight import IMAGE, PAD, Places
 
 MiB = 1 << 20
 
@@ -22,6 +23,7 @@ def ngrams(tokens, meta):
     """Hash bigrams and trigrams independently, stopping at document boundaries."""
     eos = meta['ple.eos_token_id']
     ids = np.asarray(tokens, np.int64)
+    ids = np.where(ids >= IMAGE, PAD, ids)
     prev = np.r_[eos, ids[:-1]]
     older = np.where(prev == eos, eos, np.r_[eos, prev[:-1]])
     a, b, c = meta['ple.layer_multipliers']
@@ -162,6 +164,10 @@ ACTIVATIONS = 24 << 10       # bytes a token of a prompt keeps from a layer to t
 # (results/qwen4-chunk-21dec/sizes.log), against about 0.2 s per decode step.
 CHUNK_MIN = 192
 COPY_MAX = 51200
+# After a very long history a step is slow enough for large copies to pay again:
+# 14.1 -> 17.6 tokens a second at 524,288, by 80 so that the text never stops
+# for 5 s (96: 5.1 s). At 131,072 only +10% (results/medi-31dec/copie3.txt).
+COPY_AGAIN, COPY_LATE = 393216, 80
 
 
 def short(history):
@@ -246,7 +252,7 @@ class Qwen4:
         self.bank = None
         # Weights and the expert cache, shared with sibling conversations, and
         # how often the last prompt used each expert of a layer.
-        self.shared = dict(users=1, owner=None, routes={}, loaded=False)
+        self.shared = dict(users=1, owner=None, routes={}, loaded=False, sight=None)
         self.prediction = None
         self.draft = None       # qwen4_dflash.Draft, fed with the inputs of its layers
         self.taps = {}
@@ -348,6 +354,9 @@ class Qwen4:
         self.cache = cache
         self.sparse = {i: SparseLayer(i, partial(self.layer_weight, i), self.cache, self.pipeline)
                        for i in range(3, 40, 4)}
+        self.places = Places()
+        for layer in self.sparse.values():
+            layer.places = self.places
         self.expert_counts = []
 
     def layer_weight(self, layer, key):
@@ -376,6 +385,23 @@ class Qwen4:
         gram = ngrams(tokens[-count-2:], self.meta)[-count:]
         return self.weights.embeddings('per_layer_token_embd',
                                        [gram[a:b] for a, b in zip(cuts, [*cuts[1:], count])])
+
+    def embed(self, tokens, start):
+        """The input rows of `tokens`, the first of which is token `start`. The
+        pieces of an image take the vectors that its encoder gave."""
+        ids = np.asarray(tokens)
+        if ids.max() < IMAGE:
+            return self.weights.embedding('token_embd', ids)
+        x, rows, at, end = self.weights.embedding('token_embd', np.where(ids >= IMAGE, PAD, ids)), [], start, start+len(ids)
+        for a, b, *_ in self.places.spans:
+            if b <= start or a >= end:
+                continue
+            seen = self.shared['sight'].vectors(self.tokens[a:a+4])
+            if a > at:
+                rows.append(x[at-start:a-start])
+            rows.append(seen[max(at-a, 0):min(b, end)-a].astype(x.dtype))
+            at = min(b, end)
+        return mx.concatenate([*rows, x[at-start:]])
 
     def expert_stats(self):
         return self.bank.metrics() if self.bank else {}
@@ -518,10 +544,11 @@ class Qwen4:
 
     def copy_room(self):
         """How many tokens one copy() may take: none in a long conversation,
-        where a pass would stop the text for many seconds and take more memory
-        than there is (results/copia-27dec/lungo_copia.txt)."""
+        where a pass stops the text for seconds and gives little, and fewer in
+        a very long one."""
         pos = self.cache.positions[0] if self.cache else 0
-        return min(CHUNK_MIN, self.cache.context - pos) if pos <= COPY_MAX and self.verify_room() else 0
+        most = CHUNK_MIN if pos <= COPY_MAX else COPY_LATE if pos >= COPY_AGAIN else 0
+        return min(most, self.cache.context - pos) if most and self.verify_room() else 0
 
     def copy(self, tokens):
         """The best token after each of `tokens`, those of verify(), for a long
@@ -781,7 +808,10 @@ class Qwen4:
         if not self.cache:
             raise RuntimeError("Sessione chiusa")
         self._claim()
-        if self.tokens and 1 < len(tokens) < short(len(self.tokens)) and not prefill:
+        drawn = [t for t in tokens if t >= IMAGE]
+        if drawn and not self.shared['sight']:
+            raise ValueError("Manca il file per le immagini di Qwen4")
+        if self.tokens and 1 < len(tokens) < short(len(self.tokens)) and not prefill and not drawn:
             if self.verify_room():
                 return self.read(tokens)
             for token in tokens:
@@ -790,7 +820,7 @@ class Qwen4:
         # After the prefix, one token decodes; several tokens (a new message,
         # a tool result) run the prefill path on top of the cached history.
         decode = len(tokens) == 1 and bool(self.tokens) and not prefill
-        if not tokens or min(tokens) < 0 or max(tokens) >= 248320:
+        if not tokens or min(tokens) < 0 or max((t for t in tokens if t < IMAGE), default=0) >= 248320:
             raise ValueError("Richiesto un prefisso iniziale o un token successivo")
         if decode and self.verify_room():
             # Same bits as decode_layer, about 15% faster: the GPU works while
@@ -845,11 +875,17 @@ class Qwen4:
                 # chat took the process to 8.4 GiB out of 8.
                 self.bank.resize(prefill=True, coming=ACTIVATIONS*len(tokens))
                 mx.clear_cache()
+            self.places.extend(len(self.tokens), tokens)
             self.tokens.extend(tokens)
+            if self.places.spans and not decode:
+                # The encoder comes and goes before the text takes its memory.
+                room = self.bank and (lambda size: (self.bank.resize(prefill=True, coming=size), mx.clear_cache()))
+                for a, b, *_ in self.places.spans:
+                    if b > len(self.tokens)-len(tokens):
+                        self.shared['sight'].vectors(self.tokens[a:a+4], room)
             tiles = []
             for start in range(0, len(tokens), self.tile):
-                ids = np.asarray(tokens[start:start+self.tile])
-                x = self.weights.embedding('token_embd', ids)
+                x = self.embed(tokens[start:start+self.tile], len(self.tokens)-len(tokens)+start)
                 tiles.append(mx.tile(x[:, None], (1, 4, 1)))
                 mx.eval(tiles[-1])
             tables = self.ngram_rows(self.tokens, len(tokens), range(0, len(tokens), self.tile))

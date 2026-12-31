@@ -69,7 +69,36 @@ Dal 29 dicembre 2026, **se le note non bastano Orion chiude il turno**. In una s
 - **Cosa non conta:** un test che continua a fallire mentre l'agente cambia il codice riceve la nota ma non chiude mai il turno.
 - **Durata e numero di esecuzione** che Hermes scrive in ogni risultato ora sono ignorati nel confronto. Prima bastavano a far sembrare nuovo un risultato identico.
 
+Dal 31 dicembre 2026 Orion riconosce anche le **verifiche che vanno tutte bene e non finiscono mai**. Finito un sito, Qwen4 lo aveva esaminato 48 volte in 20 minuti, ogni volta in modo un po' diverso, senza cambiare nulla. Ora ogni 8 verifiche superate dopo l'ultima modifica di un file il risultato lo dice, e alla ventiquattresima il turno si chiude con il resoconto. Non contano le verifiche fallite, né quelle prima di qualunque modifica. Un comando che scrive file fa ripartire il conto.
+
+### Controllare una pagina senza vederla
+
+Il modello, come lo usa Orion, non vede le immagini. Se un programma ne manda una, l'errore indica il comando da usare:
+
+```bash
+python3 ssd_kv/look.py PAGINA.html
+```
+
+Apre la pagina in Chrome nascosto, da computer e da telefono, in chiaro e in scuro, e in circa 3 secondi dice a parole che cosa non va: testo poco leggibile, elementi attaccati o sovrapposti, stili persi, pagina più larga dello schermo, titoli coperti, immagini deformate, errori dello script. Poi elenca che cosa c'è e dove. Accetta anche un indirizzo web. Serve Chrome, Chromium, Edge o Brave. **Misura, non giudica:** non sa dire se la pagina è bella.
+
 Tutto dipende solo dalla cronologia, quindi la conversazione salvata resta riutilizzabile. Le altre richieste non cambiano.
+
+## Immagini
+
+Con Qwen4 il server accetta immagini nei messaggi (`image_url`), se in `.models/qwen4-vision/` c'è il file per la vista: [`mmproj-Qwen4-35B-A3B-Q8_0.gguf`](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF), 614 MB, Apache 2.0. Senza quel file risponde con un errore, come prima.
+
+- **Si carica solo quando serve.** L'immagine diventa una serie di vettori, uno ogni 32×32 pixel e al massimo 1.536, poi il pezzo per la vista esce dalla memoria. Codice e riferimenti in `ssd_kv/sight.py`.
+- **La chat prosegue come sempre.** Ogni pezzo d'immagine ha un numero ricavato dai pixel, quindi il riuso funziona anche qui: una seconda domanda sulla stessa schermata ha richiesto 1,0 s.
+- **Niente scaricamenti.** L'immagine deve stare nel messaggio (`data:image/...;base64,...`). Gli indirizzi web vengono rifiutati.
+- **Limite.** Le chat con immagini riprese dal disco conservano la lettura già fatta. Se però serve rileggere un'immagine che il server non ha più, il client deve rimandarla.
+
+| Prova del 31 dicembre 2026, M4 24 GiB | Esito |
+|---|---|
+| 12 domande su forme, tabelle, testo piccolo, grafico, errore a schermo, due immagini | 12 contenuti giusti, uno scritto in francese |
+| Prima parola, immagine da 364–1.232 pezzi | 4–10 s |
+| Prima parola, immagine da 1.496 pezzi | 12,3 s |
+| Picco dell'intero processo | 7,44 GiB |
+| Chat di sole parole | stessi bit di prima |
 
 ## Qwen4: formato di chat e quanto ragiona
 

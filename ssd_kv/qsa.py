@@ -6,6 +6,7 @@ import numpy as np
 
 from .pieces import room
 from .qsa_mirror import whole_pages
+from .sight import turn
 
 
 def norm(x, weight):
@@ -15,7 +16,10 @@ def norm(x, weight):
 
 
 def rope(x, offset):
-    # Input is token-major. Text uses one position for all M-RoPE axes.
+    # Input is token-major. Text uses one position for all M-RoPE axes; where
+    # there is an image `offset` is a table of three (sight.Places).
+    if isinstance(offset, np.ndarray):
+        return turn(x, offset)
     return mx.fast.rope(x.swapaxes(0, 1), 64, traditional=False, base=1e7,
                         scale=1., offset=offset).swapaxes(0, 1)
 
@@ -417,13 +421,20 @@ class SparseLayer:
         self.exact = None
         self.key_observer = None
         self.query_observer = None
+        self.places = lambda start, n, step=1: start    # sight.Places of the session
 
     def _pool(self, raw, offset):
         """Index entries of whole groups of four tokens; the first has token `offset`."""
         pooled = raw.reshape(-1, 4, 128).astype(mx.float32).mean(1).astype(raw.dtype)
         pooled = norm(pooled, self.w("indexer.k_norm"))
-        return mx.fast.rope(pooled[None], 64, traditional=False, base=1e7,
-                            scale=4., offset=offset//4)[0]
+        first, n = offset//4*4, len(pooled)
+        at = self.places(first, n, 4)
+        if not isinstance(at, np.ndarray) and at == first:
+            return mx.fast.rope(pooled[None], 64, traditional=False, base=1e7,
+                                scale=4., offset=offset//4)[0]
+        # A group stands where its first token does.
+        at = at if isinstance(at, np.ndarray) else np.tile(at + 4*np.arange(n), (3, 1))
+        return turn(pooled[:, None], at)[:, 0]
 
     def index(self, x, offset, whole=False):
         """Adds the groups of x and gives its queries. `whole`: as one array, for
@@ -448,7 +459,7 @@ class SparseLayer:
         if offset+len(x) <= 2048:
             return None
         query = (x @ self.w("indexer.q_proj").T).reshape(-1, 4, 128)
-        return rope(norm(query, self.w("indexer.q_norm")), offset)
+        return rope(norm(query, self.w("indexer.q_norm")), self.places(offset, len(x)))
 
     def commit(self):
         if self.pending is not None:
@@ -461,7 +472,7 @@ class SparseLayer:
         k = norm(k, self.w("attn_k_norm"))
         if self.key_observer is not None:
             self.key_observer(k, offset)
-        k = rope(k, offset)
+        k = rope(k, self.places(offset, len(x)))
         v = times(x, self.w("attn_v").T).reshape(-1, 2, 256)
         return k, v
 
@@ -470,7 +481,7 @@ class SparseLayer:
         q = norm(q, self.w("attn_q_norm"))
         if self.query_observer is not None:
             self.query_observer(q)
-        return rope(q, pos), gate
+        return rope(q, self.places(pos, len(q))), gate
 
     def _attend_one(self, q, k, v, ids, pos):
         """One new token over the cached history, at the cache's current position."""
@@ -546,7 +557,7 @@ class SparseLayer:
             after.append((self.bank[:(pos-tail+end)//4], rest))
         self.bank, self.tail = after[-1]
         query = each(x, self.w("indexer.q_proj").T).reshape(-1, 4, 128)
-        query = rope(norm(query, self.w("indexer.q_norm")), pos)
+        query = rope(norm(query, self.w("indexer.q_norm")), self.places(pos, n))
         ids = top_tokens(query, self.bank, pos, apart=True)
         q, gate = self._query(z, pos)
         k, v = self._kv(x, pos, each)

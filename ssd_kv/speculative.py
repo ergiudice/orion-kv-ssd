@@ -8,6 +8,8 @@ from array import array
 
 import mlx.core as mx
 
+from .sight import IMAGE
+
 
 class Speculator:
     """width: maximum draft length. adaptive=True picks 0..width per cycle from
@@ -451,7 +453,7 @@ class ExactLookup:
         if self.run < self.trust or not hasattr(self.s, "copy_room"):
             return []
         drafts = text[at:at+min(self.WIDE, limit, self.s.copy_room())-1]
-        drafts = drafts[:next((i for i, t in enumerate(drafts) if t in stops), len(drafts))]
+        drafts = drafts[:next((i for i, t in enumerate(drafts) if t in stops or t >= IMAGE), len(drafts))]
         return drafts if len(drafts) >= self.NARROW-1 else []
 
     def _weigh(self, saved):
@@ -559,7 +561,8 @@ class ExactLookup:
                     spent = time.perf_counter() - tick
                     st["draft_s"] += spent
             model = asked and bool(drafts)
-            drafts = drafts[:next((i for i, t in enumerate(drafts) if t in stops), len(drafts))]
+            # A piece of an image is not a word to propose.
+            drafts = drafts[:next((i for i, t in enumerate(drafts) if t in stops or t >= IMAGE), len(drafts))]
             tick = time.perf_counter()
             if not drafts:
                 y = s.forward([token])

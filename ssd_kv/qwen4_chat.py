@@ -17,14 +17,18 @@ import threading
 from array import array
 from collections import OrderedDict
 
+from .sight import C, D, MARK
+
 EFFORT = "Reasoning effort is set to "
 A, B = "\ue0f0", "\ue0f1"       # around the text that is not format
 
 
 def data(text):
     text = text if isinstance(text, str) else json.dumps(text, ensure_ascii=False)
-    # An empty text still keeps apart the signs before and after it.
-    return A+text.replace(A, "").replace(B, "")+B
+    # An empty text still keeps apart the signs before and after it. An image is
+    # a sign of the format between two texts.
+    pieces = MARK.split(text.replace(A, "").replace(B, ""))
+    return "".join(A+p+B if n % 2 == 0 else f"<|vision_start|>{C}{p}{D}<|vision_end|>" for n, p in enumerate(pieces))
 
 
 def _call(call):
@@ -114,6 +118,7 @@ class ChatTokenizer:
         whole["post_processor"] = None
         self._tok, self._plain = tok, Tokenizer.from_str(json.dumps(whole))
         self._known, self._size, self._lock = OrderedDict(), 0, threading.Lock()
+        self.sight = None       # sight.Sight, which knows the ids of the images
 
     def __getattr__(self, name):
         return getattr(self._tok, name)
@@ -146,6 +151,9 @@ class ChatTokenizer:
             inside, _, after = piece.partition(B) if n else ("", "", piece)
             if inside:
                 ids += self._piece(inside, True)
-            if after:
-                ids += self._piece(after, False)
+            for k, part in enumerate(MARK.split(after)):
+                if k % 2:
+                    ids += self.sight.tokens(part) if self.sight else []
+                elif part:
+                    ids += self._piece(part, False)
         return ids

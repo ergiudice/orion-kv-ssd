@@ -376,6 +376,7 @@ A 131.072 token la misura «ora» è quella con la sola lettura a blocchi.
 - **Lettura a blocchi** (`PageStore.read_into`, `qsa_mirror.whole_pages`). Le pagine vanno dal disco alla memoria della GPU senza passaggi intermedi, e un solo nucleo Metal le decomprime mentre arriva il blocco dopo. Intestazione e checksum di ogni pagina si controllano come prima.
 - **Solo le pagine richieste** (`SparseLayer._message`). Prima si sceglie che cosa guardare, poi si leggono quelle pagine: in media il 35%. Vale fino a 2.048 token.
 - **Pagine mancanti in parallelo.** Anche mentre scrive, le pagine che non sono nella copia in RAM arrivano quattro letture alla volta. A 524.288 token 8,2 → 8,9 e 11,2 → 11,5 tok/s su due domande.
+- **Copie larghe** (`COPY_AGAIN`). Da 393.216 token Orion ricopia un testo a 80 token per volta: riscrivere un file a 524.288 passa da 14,1 a 17,6 tok/s, con pause fino a 4,2 s. Fra 51.200 e 393.216 restano spente: a 131.072 davano solo il 10%.
 - **Soglia** (`short`). Nelle chat lunghissime conviene leggere come testo già da 128 token. Le due vie arrotondano in modo diverso, quindi fra 128 e 191 token il testo può cambiare in qualche parola.
 
 ## Copie lunghe e pezzi di Strata, 27 dicembre 2026

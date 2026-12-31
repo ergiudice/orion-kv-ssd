@@ -20,6 +20,7 @@ folders on this Mac (ssd_kv/archive.py, ssd_kv/memory.py) unless --no-chats and
 MLX-LM's server (mlx_lm/server.py) and the OpenAI chat completions API.
 """
 import argparse
+import base64
 import bisect
 import json
 import os
@@ -42,6 +43,7 @@ import mlx.core as mx
 
 from .brake import Brake
 from .conversation import Conversation
+from .sight import MARK, Sight
 
 PAGES = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32), "qwen3moe": (512, 64)}
 
@@ -146,8 +148,31 @@ EFFORTS = dict(off="off", low="low", high="high", xhigh="xhigh",
                none="off", minimal="low", medium=EFFORT, max="xhigh")
 
 
-def normalize(messages):
-    """OpenAI messages -> what chat templates expect (as MLX-LM's server)."""
+LOOK = Path(__file__).with_name("look.py")
+
+
+def _image(part, see):
+    """The mark that stands for an image of a message (sight.Sight.add)."""
+    url = part.get("image_url") or part.get("image") or part.get("url") or ""
+    url = url.get("url", "") if isinstance(url, dict) else url
+    head, _, data = url.partition(",") if isinstance(url, str) else ("", "", "")
+    if not (head.startswith("data:") and head.endswith(";base64")):
+        # Never fetched from here: the address would be the client's to choose.
+        raise RequestError("Send images inside the message, as data:image/...;base64,...")
+    try:
+        return see(base64.b64decode(data, validate=True))
+    except ValueError as exc:
+        raise RequestError(f"This image cannot be opened: {exc}")
+
+
+def blind(data):
+    """For who looks only at the words of a conversation."""
+    return ""
+
+
+def normalize(messages, see=None):
+    """OpenAI messages -> what chat templates expect (as MLX-LM's server).
+    `see` takes the bytes of an image and gives the mark that stands for it."""
     out = []
     for m in messages:
         if not isinstance(m, dict) or "role" not in m:
@@ -155,10 +180,13 @@ def normalize(messages):
         m = dict(m)
         content = m.get("content")
         if isinstance(content, list):
-            if any(p.get("type") != "text" for p in content):
+            image = lambda p: p.get("type") in ("image_url", "image")
+            if any(p.get("type") != "text" and not (see and image(p)) for p in content):
                 raise RequestError("Solo contenuti di testo: this model cannot see images. Sending the same "
-                                   "image again, or in another format, will fail too: check it in another way")
-            m["content"] = "".join(p["text"] for p in content)
+                                   "image again, or in another format, will fail too. To check a web page run "
+                                   f"python3 '{LOOK}' PAGE_OR_URL: it opens the page on a computer and on a phone, "
+                                   "light and dark, and says in words what is wrong and where things are")
+            m["content"] = "".join(_image(p, see) if image(p) else MARK.sub("", p["text"]) for p in content)
         elif content is None:
             m["content"] = ""
         calls = []
@@ -201,6 +229,10 @@ def mark_loops(messages):
     of reasoning always help: Qwen4 wrote the same one 23 times and went back to
     the same search for four hours. The fourth time the same action is told so,
     the value is "stop": the turn ends with what it found, without more calls.
+    Checks that all pass can go on too, each a little different: with a site
+    finished, Qwen4 examined it 48 times in 20 minutes and changed nothing. So
+    every CHECKS passed since the last change of a file the result says so, and
+    the third time the turn ends.
     All depend on the history alone, so a resent conversation still matches the
     saved one.
 
@@ -217,7 +249,7 @@ _judged = None
 
 def _judge(messages):
     out, last, times, calls, stuck, checks, news, edits = [], None, 1, {}, False, {}, 0, Counter()
-    thought, copied, told = [], False, []
+    thought, copied, told, passed = [], False, [], None
     for m in messages:
         stuck = False
         for call in m.get("tool_calls") or []:
@@ -226,7 +258,7 @@ def _judge(messages):
                 func.get("arguments"), sort_keys=True, ensure_ascii=False).replace("\\n", " ")
         if m["role"] == "user":
             last, checks, edits = None, {}, Counter()
-            thought, copied, told = [], False, []
+            thought, copied, told, passed = [], False, [], None
         elif m["role"] == "assistant":
             words = re.findall(r"\w+", m.get("reasoning_content") or m.get("reasoning") or "")
             if len(words) >= 60:
@@ -267,6 +299,16 @@ def _judge(messages):
                     if past[3] >= ENOUGH_NOTES:
                         stuck, note = "stop", END.format(past[3])
                 m = dict(m, content=m["content"] + note)
+            # None until a file changes: looking around before is not checking. A
+            # command that may write only starts the count again.
+            if _EDITS.search(name or "") or passed and _RUNS.search(name or "") and _WRITES.search(args):
+                passed = 0
+            elif passed is not None and _RUNS.search(name or "") and not _FAILED.search(result):
+                passed += 1
+                if passed % CHECKS == 0 and not stuck:
+                    if passed >= 3 * CHECKS:
+                        stuck = "stop"
+                    m = dict(m, content=m["content"] + (DONE if stuck else CHECKED).format(passed))
         out.append(m)
     return out, "stop" if stuck == "stop" else "think" if stuck else "act" if copied else None
 
@@ -300,6 +342,10 @@ _METER = re.compile(r'"(?:duration|elapsed)\w*": *[\d.]+,?|"execution_count": *\
 _FAILED = re.compile(r"\b[1-9]\d* (?:failed|failures?|errors?)\b|\bTraceback\b|\berror(?:\[\w+\])?:"
                      r"|\bexit\w*[ _](?:with )?code\W{0,3}[1-9]", re.I)
 _EDITS = re.compile(r"patch|edit|write|replace", re.I)      # the tools that change a file, by name
+_RUNS = re.compile(r"terminal|exec|bash|shell|run|browser|vision", re.I)     # the tools that run something
+# A command that changes files: when in doubt it does, and the count starts again.
+_WRITES = re.compile(r"\bsed -i|\btee |\b(?:mv|cp|rm|mkdir|touch|ln|unzip|tar|make|npm|pip|cargo|git) |write_text|write_bytes"
+                     r"|open\([^)]*,\s*\W{0,2}[wax]b?\W|(?<![\d&=<-])>>?\s*(?!/dev/null|/tmp/|/private/tmp/|[&=\s\d])[\w./~$]")
 ALIKE = 0.8     # recorded sessions: loops 0.8 to 1, other calls in a row at most 0.64
 LOOP = ("\n\n[Automatic note, not from the user: this is practically the same action with the same result, {} times in a row. "
         "Repeating it adds nothing. Do something different now: read the code you have not read yet, test another "
@@ -319,6 +365,13 @@ END = ("\n\n[Automatic note, not from the user: these same actions have now come
        "same results. This turn ends here and no other tool call will run. Write your last message to the user now, in the "
        "user's language: what you were asked, what the results show, what is still missing, and the one thing you would try "
        "next or need from them. Do not claim anything the results do not show.]")
+CHECKS = 8      # recorded sessions: at most 5 passed in a row, 9 with the failed ones, before another change
+CHECKED = ("\n\n[Automatic note, not from the user: {} checks have passed since your last change to a file, and none led to another "
+           "change. If the request is met, write your final message now and say what you could not check. If something is "
+           "missing, change it now. Another check of the same thing adds nothing.]")
+DONE = ("\n\n[Automatic note, not from the user: {} checks have passed since your last change to a file. This turn ends here and no "
+        "other tool call will run. Write your last message to the user now, in the user's language: what you did, what the "
+        "checks show, and what you could not check. Do not claim anything the results do not show.]")
 ENDED = "Mi sono fermato: stavo ripetendo le stesse azioni con gli stessi risultati. Dimmi come vuoi procedere o dammi un'altra indicazione."
 
 
@@ -352,6 +405,8 @@ class Engine:
         archive: ssd_kv.archive.Archive to resume conversations after a
         restart, or None. Saved when the server is quiet, when a conversation
         makes way for another, and at the end."""
+        sight = getattr(tok, "sight", None)
+        self.see = sight and sight.add      # images, if the model has its encoder
         self.brake = brake      # close a reasoning that goes round in circles (brake.py)
         # ssd_kv.memory.Memory: what other conversations add to a question, or None
         self.memory, self.recalled = memory, 0
@@ -435,7 +490,7 @@ class Engine:
         """The request with the passages other conversations add to it. Never
         an error: without the memory, the request as it is."""
         self.recalled = 0
-        messages = normalize(body.get("messages") or [])
+        messages = normalize(body.get("messages") or [], blind)
         if self.memory is None or not messages:
             return body
         try:
@@ -451,7 +506,7 @@ class Engine:
                 if aside:
                     self.memory.aside(answer)
                 else:
-                    self.memory.add(normalize(body["messages"]), answer)
+                    self.memory.add(normalize(body["messages"], blind), answer)
             except Exception as exc:
                 print(json.dumps(dict(memory=type(exc).__name__)), file=sys.stderr, flush=True)
 
@@ -565,7 +620,7 @@ class Engine:
         return best
 
     def _request(self, body):
-        messages, now = mark_loops(normalize(body.get("messages") or []))
+        messages, now = mark_loops(normalize(body.get("messages") or [], self.see))
         if not messages:
             raise RequestError("Servono dei messaggi")
         tools = body.get("tools") or None
@@ -732,7 +787,7 @@ class Engine:
         if not (self.drafts and body.get("tools")):
             return ()
         kept, out = {}, []
-        for m in normalize(body.get("messages") or []):
+        for m in normalize(body.get("messages") or [], blind):
             if m["role"] == "tool":
                 text = m["content"]
                 if text not in kept:
@@ -1085,7 +1140,7 @@ def make_handler(engine, api_key=None, stats=False):
             usage_in_stream = bool((body.get("stream_options") or {}).get("include_usage"))
             rid, created = f"chatcmpl-{uuid.uuid4().hex}", int(time.time())
             parser = engine.stream(engine.tok, reasoning=engine.reasoning_open(ids))
-            over = mark_loops(normalize(body.get("messages") or []))[1] == "stop"
+            over = mark_loops(normalize(body.get("messages") or [], blind))[1] == "stop"
             self.result.update(prompt=len(ids), tools=len(tools or []))
             tokens = engine.generate(ids, int(limit), body, mark, cut, ping=PING)
             content, reasoning, blocks, count = "", "", [], 0
@@ -1223,6 +1278,7 @@ def load(args):
         from . import qwen4_chat
         if qwen4_chat.EFFORT in (chat_template(path) or ""):
             tok = qwen4_chat.ChatTokenizer(tok, ".models/qwen-tokenizer/tokenizer.json")
+            tok.sight = Sight.find()
         live = []
         prefixes = args.prefix_cache and dict(directory=args.prefix_cache, model=path,
                                                minimum=args.prefix_min)
@@ -1234,6 +1290,7 @@ def load(args):
             m = (live[0].sibling(args.context) if live else
                  Qwen4(path, args.context, memory_gib=args.memory_gib,
                        packed_reuse=args.packed_reuse, global_experts=args.global_experts))
+            m.shared["sight"] = getattr(tok, "sight", None)
             if args.drafts and not m.draft:
                 from .qwen4_dflash import attach
                 attach(m)

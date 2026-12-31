@@ -221,6 +221,7 @@ def apply_state(s, ids, data, prefix, tile, layers):
             c.index.count[:] = [cold]*len(c.positions)
         if hasattr(s, "sparse"):
             s.tokens.extend(ids)
+            s.places.extend(0, ids)
             s.ple_state = tensor("ple")
             for i in range(len(c.positions)*4):
                 if i in s.sparse:
