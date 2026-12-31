@@ -45,6 +45,68 @@ def _kernel():
                                 output_names=['k','v'],source=source)
 
 
+@lru_cache(maxsize=1)
+def _whole_kernel():
+    # The same values as _kernel(), for pages one after the other: a thread
+    # does a group of 64, and writes in place in the memory of the prompt.
+    source = """
+    uint t=thread_position_in_grid.x, page=t/256, g=t%256;
+    auto p=records+size_t(page)*uint(limits[0])+uint(limits[1]);
+    auto h=reinterpret_cast<device const half*>(p);
+    size_t to=size_t(uint(limits[2])+page*32+(g%128)/4)*512+(g/128)*256+(g%4)*64;
+    auto ko=(device half*)(k)+to;
+    auto vo=(device half*)(v)+to;
+    half ks=h[4096+g], kb=h[4352+g], vs=h[6656+g], vb=h[6912+g];
+    auto upgrades=reinterpret_cast<device const uint*>(p+14336);
+    int slot=-1;
+    for(int j=0;j<16;++j) if(upgrades[j]==g)slot=j;
+    for(uint j=0;j<64;++j){
+        uint ix=g*64+j;
+        half code=half((p[ix/2]>>(4*(ix%2)))&15);
+        ko[j]=code*ks+kb;
+        if(slot>=0){
+            half upgraded=half(p[14400+64*slot+j]);
+            vo[j]=upgraded*h[7712+slot]+h[7728+slot];
+        } else {
+            half q=half((p[9216+ix/4]>>(2*(ix%4)))&3);
+            vo[j]=q*vs+vb;
+        }
+    }
+    if(t==0) done[0]=1;
+    """
+    return mx.fast.metal_kernel(name='orion_mixed_whole', input_names=['records', 'k', 'v', 'limits'],
+                                output_names=['done'], source=source)
+
+
+def whole_pages(cache, layer, count, k, v, batch=1024):
+    """Pages 0..count of a layer as store.unpack() gives them, in the first rows
+    of k and v (tokens, heads, width): from the disk to the memory of the GPU,
+    which unpacks a batch while the next one is read. One page at a time, half a
+    million tokens took 0.7 s a layer (results/medi-31dec/)."""
+    store = cache.store
+    if store.bits != 'mixed' or store.shape != (2, 2, 32, 256) or store.payload_bytes != 15488:
+        raise ValueError('Layout non compatibile')
+    if (k.shape != v.shape or k.shape[1:] != (2, 256) or len(k) < count*32
+            or k.dtype != mx.float16 or v.dtype != mx.float16):
+        raise ValueError('Spazio per la storia non valido')
+    rooms = [mx.zeros((min(batch, count), store.record_bytes), mx.uint8) for _ in range(1+(count > batch))]
+    mx.eval(rooms)
+    working = None
+    for n, first in enumerate(range(0, count, batch)):
+        some, room = min(batch, count-first), rooms[n % len(rooms)]
+        try:
+            store.read_into(layer, first, np.asarray(room)[:some], cache.pool)
+        finally:
+            if working is not None:
+                mx.eval(working)    # it writes in k and v: never leave it behind
+        working = _whole_kernel()(
+            inputs=[room, k, v, mx.array([store.record_bytes, store.header.size, first*32], mx.int32)],
+            grid=(some*256, 1, 1), threadgroup=(256, 1, 1), output_shapes=[(1,)], output_dtypes=[mx.uint32])[0]
+        mx.async_eval(working)
+    if working is not None:
+        mx.eval(working)
+
+
 class MixedMirror:
     """Optional copy. The scratch file is still authoritative on overflow."""
     def __init__(self, cache):

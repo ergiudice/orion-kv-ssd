@@ -55,6 +55,8 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | [Token della chat riusati fra i messaggi](server.md#riuso-tra-le-richieste) | 30 dic | integrato, 1,30 → 0,25 s a 483.000 token | |
 | [Un solo passaggio per messaggio](server.md#riuso-tra-le-richieste) | 30 dic | integrato, prima parola 6,05 → 5,63 s a 131.072 token | |
 | Attesa della prima parola, a pezzi | 30 dic | messaggio da 72 token: 3,0–3,3 s a 131.072 e 4,1–4,3 a 524.288, di cui 0,5–0,6 per l'apertura della risposta. Da 312 token: 5,7 e 12–13 s | si cambia la lettura dei messaggi |
+| Messaggi medi letti a gruppi di 191 token invece che come testi | 31 dic | **scartato:** a 524.288 token da 11,7 a 12,4 s con 250 token, 15,0 → 33,2 con 760 (`results/medi-31dec/medi.py`) | no |
+| Storia della chat riletta a blocchi e decompressa dalla GPU (`whole_pages`) | 31 dic | integrato, logits identici. Messaggio da 380 token: 11,8 → 6,3 s a 524.288, 6,0 → 4,6 a 131.072. Rileggere la storia prendeva 6,7 s su 11,8, una pagina alla volta (`fasi.py`) | |
 
 ## Qualità e comportamento di Qwen4
 

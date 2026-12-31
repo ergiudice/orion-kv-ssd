@@ -157,6 +157,54 @@ class PageStore:
             raise OSError("Pagina troncata")
         return [self._verify(data, i*self.record_bytes, layer, page+i) for i in range(count)]
 
+    def _read_to(self, offset, view):
+        """raw_read() into memory that is already there."""
+        while view:
+            file, at, left = self.file, offset-self.base_bytes, len(view)
+            for start, stop, part, begin in self.parts:
+                if start <= offset < stop:
+                    file, at, left = part, offset-start+begin, min(left, stop-offset)
+            count = os.preadv(file.fileno(), [view[:left]], at)
+            if count <= 0:
+                raise OSError("Pagina troncata")
+            offset, view = offset+count, view[count:]
+
+    def read_into(self, layer, first, out, pool=None):
+        """The records of pages first, first+1, ... of a layer in the rows of
+        `out`, each one checked as in read_span()."""
+        count, size = len(out), self.record_bytes
+        if out.dtype != np.uint8 or out.shape != (count, size) or not out.flags.c_contiguous:
+            raise ValueError("Spazio per le pagine non valido")
+        if count and self.offset(layer, first+count-1) + size > self.written:
+            raise IndexError("Pagina non ancora archiviata")
+        head = np.dtype([("magic", "S4"), ("layer", "<u4"), ("page", "<u8"), ("size", "<u8"), ("crc", "<u4")])
+
+        def get(a, b):
+            view, joined = memoryview(out[a:b]).cast("B"), first+b <= self.prefix_pages
+            for at in (a,) if joined else range(a, b):
+                self._read_to(self.offset(layer, first+at), view[(at-a)*size:(b-a if joined else at-a+1)*size])
+            heads = np.ndarray(b-a, head, view, strides=(size,))
+            if ((heads["magic"] != self.magic).any() or (heads["layer"] != layer).any()
+                    or (heads["page"] != np.arange(first+a, first+b)).any()
+                    or (heads["size"] != self.payload_bytes).any()):
+                raise OSError("Intestazione pagina non valida")
+            start, end = self.header.size, self.header.size+self.payload_bytes
+            sums = [zlib.crc32(view[at+start:at+end]) for at in range(0, (b-a)*size, size)]
+            if (heads["crc"] != sums).any():
+                raise OSError("Checksum pagina non valido")
+            with self.counters:
+                self.read_calls += 1 if joined else b-a
+                self.read_bytes += (b-a)*size
+
+        cuts = sorted({0, count, *range(0, count, 256), min(count, max(0, self.prefix_pages-first))})
+        jobs = list(zip(cuts, cuts[1:]))
+        if pool is None:
+            for job in jobs:
+                get(*job)
+        else:
+            for job in [pool.submit(get, *job) for job in jobs]:
+                job.result()
+
     def _verify(self, data, offset, layer, page):
         magic, lno, pno, size, crc = self.header.unpack_from(data, offset)
         if (magic, lno, pno, size) != (self.magic, layer, page, self.payload_bytes):

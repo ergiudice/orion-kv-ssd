@@ -5,6 +5,7 @@ import mlx.core as mx
 import numpy as np
 
 from .pieces import room
+from .qsa_mirror import whole_pages
 
 
 def norm(x, weight):
@@ -570,8 +571,9 @@ class SparseLayer:
         mirror.reader[self.layer] = h
         return h
 
-    def _history(self, pos, out):
-        """The K and V of the `pos` tokens before a prompt, for its attention."""
+    def _history(self, pos, out, kv):
+        """The K and V of the `pos` tokens before a prompt, for its attention,
+        in `out`: the arrays `kv` as numpy sees them."""
         if self.exact is not None:
             for z, x in zip(out, self.exact):
                 z[:pos] = x
@@ -581,19 +583,23 @@ class SparseLayer:
         elif pos:
             # A continuation: the history comes back from the cache exactly
             # as the decode path reads it (cold pages, then the hot ring).
-            blocks, at, some = self.cache.blocks(
-                self.layer, pages=list(range(self.cache.cold_count(pos))), lazy=True), 0, []
+            at, some, cold = 0, [], self.cache.cold_count(pos)
+            if self.cache.store.bits == "mixed":
+                whole_pages(self.cache, self.layer, cold, *kv)
+                at, blocks = cold*self.cache.page, self.cache.hot_blocks(self.layer)
+            else:
+                blocks = self.cache.blocks(self.layer, pages=list(range(cold)), lazy=True)
             while True:
                 b = next(blocks, None)
                 if b is not None:
                     some.append(b if isinstance(b, mx.array) else mx.array(b))
                 if some and (b is None or len(some) == 256):
-                    kv = mx.concatenate(some, axis=2).swapaxes(1, 2)
-                    mx.eval(kv)
-                    kv, some = np.asarray(kv), []
-                    for z, x in zip(out, kv):
+                    read = mx.concatenate(some, axis=2).swapaxes(1, 2)
+                    mx.eval(read)
+                    read, some = np.asarray(read), []
+                    for z, x in zip(out, read):
                         z[at:at+len(x)] = x
-                    at += len(kv[0])
+                    at += len(read[0])
                 if b is None:
                     break
             if at != pos:
@@ -610,7 +616,7 @@ class SparseLayer:
             # Build the layer once. Each tile sees only its causal prefix.
             offset, end = pos, pos + sum(map(len, tiles))
             (all_k, all_v), host = room(end)
-            self._history(pos, host)
+            self._history(pos, host, (all_k, all_v))
             for x in tiles:
                 rows = kv(x, offset)
                 mx.eval(rows)

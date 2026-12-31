@@ -45,6 +45,44 @@ def test_mixed_mirror_matches_verified_records_and_spills():
             np.testing.assert_array_equal(np.stack([np.asarray(x) for x in got]),expected[:,ids])
 
 
+@pytest.mark.parametrize('prompt', [0, 5, 12])
+def test_whole_history_is_unpacked_like_single_pages(prompt):
+    """`prompt` pages written a layer at a time, the others page by page."""
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    from ssd_kv.cache import PagedKV
+    from ssd_kv.qsa_mirror import whole_pages
+    rng, total = np.random.default_rng(7), 12
+    with PagedKV(2, 2, 256, 32, 880000, 64 << 20, 4096, ssd_bits='mixed') as c:
+        def write(layer, page):
+            c.store.append(layer, page, rng.normal(size=c.store.shape).astype('f2'))
+        c.store.prefix_pages = prompt
+        c.store.expect(0, prompt)
+        for layer in range(2):
+            for page in range(prompt):
+                write(layer, page)
+        c.store.settled()
+        for page in range(prompt, total):
+            for layer in range(2):
+                write(layer, page)
+        with ThreadPoolExecutor(3) as pool:
+            c.pool = pool
+            for layer in range(2):
+                k, v = (mx.zeros((total*32+9, 2, 256), mx.float16) for _ in range(2))
+                mx.eval(k, v)
+                whole_pages(c, layer, total, k, v, batch=5)
+                expected = np.concatenate([c.store.read(layer, p) for p in range(total)], axis=2)
+                for got, want in zip((k, v), expected):
+                    np.testing.assert_array_equal(np.asarray(got)[:total*32], want.swapaxes(0, 1))
+                    assert not np.asarray(got)[total*32:].any()
+            c.pool = None
+        at = c.store.offset(1, total-1) + c.store.header.size + 100
+        byte = os.pread(c.store.file.fileno(), 1, at)
+        os.pwrite(c.store.file.fileno(), bytes([byte[0] ^ 1]), at)
+        with pytest.raises(OSError, match='Checksum'):
+            whole_pages(c, 1, total, k, v)
+
+
 def _bank(monkeypatch, predictive, global_lru=False):
     from collections import Counter
     from types import SimpleNamespace
