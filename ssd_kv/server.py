@@ -916,6 +916,10 @@ def _hide(text, tools):
     """Qwen's calls end a value with </parameter>, and MLX-LM stops at the first
     one: a file with that word in it was written cut there, without a warning.
     A real one comes before the end of the call or a parameter still to give.
+    A model may also give a parameter the tool does not have: that is a real end
+    too, unless a parameter was opened inside the value, as in a file about
+    calls. Taken for text it became part of the value: a file name with a
+    script in it, at every try.
     The others are hidden from the parser, and parse_tools puts them back."""
     name = re.match(r"\s*<function=([^\s<>]+)>", text)
     if not name or _HIDDEN in text:
@@ -924,12 +928,16 @@ def _hide(text, tools):
                   if (t.get("function") or {}).get("name") == name[1]), None)
     first = re.compile(r"\s*<parameter=([^\s<>]+)>").match(text, name.end())
     seen, out, start = {first[1]} if first else set(), [], 0
+    began = first.end() if first else 0
     while (at := text.find(_CLOSE, start)) >= 0:
         end = at + len(_CLOSE)
         after = _AFTER.match(text, end)
-        real = after and (after[1] is None or after[1] not in seen and (not known or after[1] in known))
+        inside = text.count("<parameter=", began, at) > text.count(_CLOSE, began, at)
+        real = after and (after[1] is None or after[1] not in seen and
+                          (not known or after[1] in known or not inside))
         if real and after[1]:
             seen.add(after[1])
+            began = after.end()
         out += text[start:at], _CLOSE if real else _HIDDEN
         start = end
     return "".join(out) + text[start:]

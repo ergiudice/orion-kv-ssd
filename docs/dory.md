@@ -60,6 +60,22 @@ La cartella deve contenere i pesi in formato safetensors con i nomi di NVIDIA. A
 
 Il numero di giri vale per tutto il server: una chat iniziata con 2 giri non può proseguire con 4. Con Hermes il modello compare come `orion-dory`.
 
+## Confronto pubblicato con Qwen4
+
+NVIDIA confronta Dory con Qwen3.6 35B-A3B, non con Qwen4. L'unica prova presente sia nella [scheda di Dory](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) sia in quella di [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B) è GPQA. Terminal-Bench c'è in entrambe, ma in versioni diverse (2.1 e 4.1).
+
+| Prova, letta il 31 dicembre 2026 | Dory 2 giri | Dory 4 giri | Qwen3.6 35B | Qwen4 35B |
+|---|---|---|---|---|
+| GPQA, scienze | 72,5 | 75,6 | 85,4 | 86,9 |
+| SWE-bench Verified, codice | 61,5 | 65,5 | 69,9 | non pubblicato |
+| Terminal-Bench 2.1, agenti | 25,8 | 30,1 | 43,4 | non pubblicato |
+| LiveCodeBench v6, codice | 72,8 | 77,4 | 79,3 | non pubblicato |
+| AIME25, matematica | 91,4 | 94,6 | 92,0 | non pubblicato |
+| IFBench, istruzioni | 72,7 | 76,0 | 57,4 | non pubblicato |
+| AA-LCR, testi lunghi | 69,2 | 73,0 | 68,5 | non pubblicato |
+
+NVIDIA consiglia temperatura 1,0 e top_p 0,95. I numeri sono dei produttori, sui pesi originali e non su quelli a 8 bit senza rifiuti usati qui.
+
 ## Versione senza rifiuti
 
 Provenienza dei pesi usati qui: [javiermtinez, BF16 abliterated](https://huggingface.co/javiermtinez/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16-abliterated), licenza OpenMDW-1.1. Scelta sul [confronto di Millrace AI](https://huggingface.co/millrace-ai/Dory-2.0-4B-Heretic-Abliterated), 536 domande uguali per cinque versioni in BF16:

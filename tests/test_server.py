@@ -702,6 +702,14 @@ def test_a_value_may_contain_the_closing_tag(content):
     assert _qwen_call(path="a.py", lines=[content, "b"]) == dict(path="a.py", lines=[content, "b"])
 
 
+def test_a_parameter_the_tool_does_not_have_stays_out_of_the_others():
+    """Dory's own call: it took the name of the file along at every try."""
+    code = "import csv\nprint('hello')"
+    assert _qwen_call(path="sum.py", code=code) == dict(path="sum.py", code=code)
+    assert _qwen_call(code=code, path="sum.py") == dict(path="sum.py", code=code)
+    assert _qwen_call(path="sum.py", code="", content="x") == dict(path="sum.py", code="", content="x")
+
+
 QWEN4 = """{%- set effort = 'off' if enable_thinking is defined and not enable_thinking else reasoning_effort|default('high') -%}
 {{- '<|im_start|>system\\nReasoning effort is set to ' + effort + '.<|im_end|>\\n' -}}
 {%- for m in messages -%}{{- '<|im_start|>' + m.role + '\\n' + ('<think></think>' if m.role == 'assistant' else '') + m.content + '<|im_end|>\\n' -}}{%- endfor -%}
