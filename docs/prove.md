@@ -68,6 +68,7 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | [Ripetere gli strati](prossimi-passi.md#ripetere-gli-strati-centrali-looping-28-dicembre-2026), con e senza adattatore | 28 dic | +1,25 punti e tempi più lunghi | esce un modello addestrato apposta |
 | [KV compressa contro esatta a 524.288 token](qwen4.md#contesti-fino-a-524288-token-28-dicembre-2026) | 30 dic | 17 dati su 18 contro 18, 7,6–8,1 contro 2,8 tok/s. Resta compressa | con molti più dati, senza urgenza |
 | Un pezzo o due nella lettura della richiesta | 30 dic | testi diversi 7 volte su 10, entrambi validi | no |
+| Neural Engine con Core AI, solo studio, nessuna misura nostra | 31 dic | [nota di Pratik Gandhi](https://github.com/pratikgx/local-ai-field-notes/blob/main/notes/2026-12-22-gemma-4-e2b-coreai.md) su M5 Pro, Gemma 4 E2B: lettura 1,86 volte la GPU a 512 token, 1,12 a 32.768, scrittura circa la metà. Il modello è piccolo, convertito apposta e sta tutto in memoria. Per Qwen4 su Hugging Face non risulta una versione convertita, e i nostri esperti cambiano di continuo dall'SSD. Sulla sola bozza il margine è piccolo: 12–19 ms su passaggi da 160–195 | esce un Qwen4 per Core AI, o una bozza convertita |
 | Pesi a 3 bit | 28 dic | esclusi, perdono qualità | no |
 | [Cambio di modello dal centralino](server.md#hermes-agent) | 30 dic | 10–13 s, un solo modello in memoria | cambia `hub.py` |
 
