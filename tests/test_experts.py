@@ -70,17 +70,22 @@ def test_whole_history_is_unpacked_like_single_pages(prompt):
             for layer in range(2):
                 k, v = (mx.zeros((total*32+9, 2, 256), mx.float16) for _ in range(2))
                 mx.eval(k, v)
-                whole_pages(c, layer, total, k, v, batch=5)
+                whole_pages(c, layer, np.arange(total), k, v, batch=5)
                 expected = np.concatenate([c.store.read(layer, p) for p in range(total)], axis=2)
                 for got, want in zip((k, v), expected):
                     np.testing.assert_array_equal(np.asarray(got)[:total*32], want.swapaxes(0, 1))
                     assert not np.asarray(got)[total*32:].any()
+                for some in ([1, 3, 4, 11], [0, 10], []):
+                    whole_pages(c, layer, np.array(some, int), k, v, batch=3)
+                    for got, want in zip((k, v), expected):
+                        rows = [r for p in some for r in range(p*32, p*32+32)]
+                        np.testing.assert_array_equal(np.asarray(got)[:len(rows)], want.swapaxes(0, 1)[rows])
             c.pool = None
         at = c.store.offset(1, total-1) + c.store.header.size + 100
         byte = os.pread(c.store.file.fileno(), 1, at)
         os.pwrite(c.store.file.fileno(), bytes([byte[0] ^ 1]), at)
         with pytest.raises(OSError, match='Checksum'):
-            whole_pages(c, 1, total, k, v)
+            whole_pages(c, 1, np.arange(total), k, v)
 
 
 def _bank(monkeypatch, predictive, global_lru=False):

@@ -164,3 +164,38 @@ def test_grown_index_reads_like_one_array(monkeypatch):
         more = draw(Grown.STEP)
         whole, bank = mx.concatenate([whole, more]), grow(bank, more)
     assert len(arrays(bank)) <= 4 and np.asarray(bank).tobytes() == np.asarray(whole).tobytes()
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="Metal")
+@pytest.mark.parametrize("sizes", [(40,), (512, 188), (512, 512, 33)])
+def test_a_message_reads_only_the_pages_it_asks_for(sizes, monkeypatch):
+    from ssd_kv import qsa
+    rng = np.random.default_rng(11)
+    d, first = 64, 6000
+    shapes = {"indexer.k_proj": (128, d), "indexer.q_proj": (512, d), "attn_k": (512, d),
+              "attn_v": (512, d), "attn_q": (8192, d), "attn_output": (d, 4096)}
+    weights = {k: mx.array((rng.standard_normal(s) / np.sqrt(s[1])).astype("f2")) for k, s in shapes.items()}
+    ones = {n: mx.ones(n, dtype=mx.float16) for n in (128, 256)}
+    w = lambda name: weights.get(name, ones[256 if name.startswith("attn") else 128])
+    # Text that changes subject: the message goes back to one of the first ones.
+    subjects = rng.standard_normal((12, d))
+    x = mx.array((subjects[np.arange(first)//500] + .2*rng.standard_normal((first, d))).astype("f2"))
+    y = mx.array((subjects[2] + .2*rng.standard_normal((sum(sizes)+1, d))).astype("f2"))
+    ends = np.cumsum((0, *sizes)).tolist()
+    seen, whole = [], qsa.whole_pages
+    monkeypatch.setattr(qsa, "whole_pages", lambda c, layer, pages, *a: (seen.append(len(pages)), whole(c, layer, pages, *a)))
+    results = []
+    for limit in (0, 2048):
+        monkeypatch.setattr(qsa, "MESSAGE", limit)
+        with PagedKV(layers=1, heads=2, dim=256, page_tokens=32, ram_bytes=1 << 20,
+                     disk_bytes=64 << 20, context=8192, ssd_bits="mixed") as c:
+            s = SparseLayer(3, w, c, DecodePipeline(c, 0, False))
+            s([x[a:a+512] for a in range(0, first, 512)], False)
+            c.positions[:] = [first]
+            out = s([y[a:b] for a, b in zip(ends, ends[1:])], False)
+            c.positions[:] = [first+sum(sizes)]
+            out += s([y[-1:]], True)
+            results.append([np.asarray(o) for o in out])
+    for a, b in zip(*results):
+        assert a.tobytes() == b.tobytes()
+    assert seen[1] < seen[0]

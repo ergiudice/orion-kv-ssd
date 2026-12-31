@@ -92,7 +92,7 @@ Un blocco vuoto nella storia rende più probabile il successivo. [Un'altra prova
 
 [Segnalato a Qwen, ancora aperto](https://github.com/QwenLM/Qwen4/issues/26): con ragionamenti molto lunghi (da circa 21.000 token) la risposta può finire dentro il ragionamento, vuota. In quelle prove un tetto di 8.000–10.000 token ha dato 46 risposte buone su 46. Un tetto troppo basso peggiora: con 256 token, 3 prove su 8 non hanno agito.
 
-**Da noi:** se il programma non indica un limite, Orion si ferma a 4.096 token **in tutto**, ragionamento compreso. Con `high` un compito difficile può quindi finire senza risposta. È già successo con Hermes.
+**Da noi, fino al 30 dicembre:** se il programma non indicava un limite, Orion si fermava a 4.096 token **in tutto**, ragionamento compreso. [Ora sono 16.384](server.md#ragionamenti-che-non-finiscono). Con `high` un compito difficile può quindi finire senza risposta. È già successo con Hermes.
 
 ### Temperatura
 

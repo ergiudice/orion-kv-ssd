@@ -136,6 +136,10 @@ class Stream:
 # high: "medium" is what Hermes sends when nobody chose, and gets our default.
 # On 160 questions and 24 agent tasks low was as good as high and faster.
 EFFORT = "low"
+# For a client that names no limit, like Hermes. With 4096 for everything no file
+# above some 12 KB could be written, and an answer of four minutes was thrown
+# away half done (results/sito-31dec/). The reasoning keeps a limit of its own.
+ANSWER, REASONING = 16384, 4096
 EFFORTS = dict(off="off", low="low", high="high", xhigh="xhigh",
                none="off", minimal="low", medium=EFFORT, max="xhigh")
 
@@ -150,7 +154,8 @@ def normalize(messages):
         content = m.get("content")
         if isinstance(content, list):
             if any(p.get("type") != "text" for p in content):
-                raise RequestError("Solo contenuti di testo")
+                raise RequestError("Solo contenuti di testo: this model cannot see images. Sending the same "
+                                   "image again, or in another format, will fail too: check it in another way")
             m["content"] = "".join(p["text"] for p in content)
         elif content is None:
             m["content"] = ""
@@ -1065,7 +1070,10 @@ def make_handler(engine, api_key=None, stats=False):
             engine.check(ids)
             if float(body.get("temperature") or 0.0) < 0:
                 raise RequestError("Temperatura negativa")
-            limit = body.get("max_completion_tokens") or body.get("max_tokens") or 4096
+            asked_for = body.get("max_completion_tokens") or body.get("max_tokens")
+            limit = asked_for or ANSWER
+            if not asked_for and engine.brake and body.get("thinking_token_budget") is None:
+                body = dict(body, thinking_token_budget=REASONING)
             if int(limit) < 1:
                 raise RequestError("max_tokens deve essere positivo")
             stops = body.get("stop") or []

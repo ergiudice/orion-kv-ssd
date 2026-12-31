@@ -357,6 +357,25 @@ Il vantaggio viene soprattutto da poche richieste di un agente oltre i 44.000 to
 
 **Addestrarne una nostra non conviene.** Stima sulle stesse tracce, con tempi dei passaggi approssimati: eliminando il 20% degli errori +2,8% sui testi nuovi e +0,7% con Hermes, con una bozza perfetta +14% e +3% (`tetto.py`).
 
+## Messaggi nelle chat lunghissime, 31 dicembre 2026
+
+M4 da 24 GiB, budget di 8 GiB, messaggi sempre nuovi, script in `results/medi-31dec/`. Logits e token identici a prima, a parità di via di lettura.
+
+| Attesa della prima parola | Prima | Ora |
+|---|---:|---:|
+| 380 token in una chat da 524.288 | 11,8 s | 6,0 s |
+| 380 token in una chat da 131.072 | 6,0 s | 4,6 s |
+| 130 token in una chat da 524.288 | 6,1 s | 4,2 s |
+| Picco del processo, 380 token a 524.288 | 7,1 GiB | 6,1 GiB |
+
+A 131.072 token la misura «ora» è quella con la sola lettura a blocchi.
+
+- **La causa.** Un messaggio da 192 token in su passa strato per strato, e ognuno dei dieci strati di attenzione rileggeva tutta la storia una pagina alla volta: 6,7 secondi su 11,8, a circa un decimo della velocità dell'SSD.
+- **Lettura a blocchi** (`PageStore.read_into`, `qsa_mirror.whole_pages`). Le pagine vanno dal disco alla memoria della GPU senza passaggi intermedi, e un solo nucleo Metal le decomprime mentre arriva il blocco dopo. Intestazione e checksum di ogni pagina si controllano come prima.
+- **Solo le pagine richieste** (`SparseLayer._message`). Prima si sceglie che cosa guardare, poi si leggono quelle pagine: in media il 35%. Vale fino a 2.048 token.
+- **Pagine mancanti in parallelo.** Anche mentre scrive, le pagine che non sono nella copia in RAM arrivano quattro letture alla volta. A 524.288 token 8,2 → 8,9 e 11,2 → 11,5 tok/s su due domande.
+- **Soglia** (`short`). Nelle chat lunghissime conviene leggere come testo già da 128 token. Le due vie arrotondano in modo diverso, quindi fra 128 e 191 token il testo può cambiare in qualche parola.
+
 ## Copie lunghe e pezzi di Strata, 27 dicembre 2026
 
 Chiesto dall'utente: provare i miglioramenti trovati in mattinata, poi leggere il codice di [Strata](https://github.com/Niko1221/Strata) (MIT) e [Magnitude](https://github.com/magnitudedev/magnitude) (Apache-2.0) e prendere ciò che serve. Script e risultati in `results/copia-27dec/`.

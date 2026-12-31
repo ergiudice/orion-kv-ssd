@@ -157,47 +157,70 @@ class PageStore:
             raise OSError("Pagina troncata")
         return [self._verify(data, i*self.record_bytes, layer, page+i) for i in range(count)]
 
-    def _read_to(self, offset, view):
-        """raw_read() into memory that is already there."""
-        while view:
-            file, at, left = self.file, offset-self.base_bytes, len(view)
+    def _read_to(self, offset, views):
+        """raw_read() into memory that is already there, one view after another."""
+        views = [v for v in views if len(v)]
+        while views:
+            file, at, left = self.file, offset-self.base_bytes, None
             for start, stop, part, begin in self.parts:
                 if start <= offset < stop:
-                    file, at, left = part, offset-start+begin, min(left, stop-offset)
-            count = os.preadv(file.fileno(), [view[:left]], at)
+                    file, at, left = part, offset-start+begin, stop-offset
+            some, size = [], 0
+            for v in views[:512]:       # the system takes 1024 at most
+                some.append(v if left is None else v[:left-size])
+                size += len(some[-1])
+                if size == left:
+                    break
+            count = os.preadv(file.fileno(), some, at)
             if count <= 0:
                 raise OSError("Pagina troncata")
-            offset, view = offset+count, view[count:]
+            offset += count
+            while views and count >= len(views[0]):
+                count -= len(views.pop(0))
+            if count:
+                views[0] = views[0][count:]
 
-    def read_into(self, layer, first, out, pool=None):
-        """The records of pages first, first+1, ... of a layer in the rows of
-        `out`, each one checked as in read_span()."""
-        count, size = len(out), self.record_bytes
-        if out.dtype != np.uint8 or out.shape != (count, size) or not out.flags.c_contiguous:
+    def read_into(self, layer, pages, out, pool=None, gap=8):
+        """The records of the ascending `pages` of a layer in the rows of `out`,
+        each one checked as in read_span(). Where a prompt wrote them side by
+        side, up to `gap` pages nobody asked for are read too and dropped: it
+        costs less than another read."""
+        pages, count, size = np.asarray(pages, np.int64), len(out), self.record_bytes
+        if (out.dtype != np.uint8 or out.shape != (count, size) or not out.flags.c_contiguous
+                or len(pages) != count or (np.diff(pages) < 1).any()):
             raise ValueError("Spazio per le pagine non valido")
-        if count and self.offset(layer, first+count-1) + size > self.written:
+        if not count:
+            return
+        if pages[0] < 0 or max(self.offset(layer, int(p)) for p in pages[[0, -1]]) + size > self.written:
             raise IndexError("Pagina non ancora archiviata")
         head = np.dtype([("magic", "S4"), ("layer", "<u4"), ("page", "<u8"), ("size", "<u8"), ("crc", "<u4")])
 
         def get(a, b):
-            view, joined = memoryview(out[a:b]).cast("B"), first+b <= self.prefix_pages
-            for at in (a,) if joined else range(a, b):
-                self._read_to(self.offset(layer, first+at), view[(at-a)*size:(b-a if joined else at-a+1)*size])
+            some, view = pages[a:b], memoryview(out[a:b]).cast("B")
+            apart = (np.diff(some) > gap+1) | (some[1:] >= self.prefix_pages)
+            cuts = [0, *(np.flatnonzero(apart)+1).tolist(), b-a]
+            unused = memoryview(bytearray(gap*size))
+            for first, last in zip(cuts, cuts[1:]):
+                views, whole = [], some[first:last].tolist()
+                for n, page in enumerate(whole, first):
+                    if n > first:
+                        views.append(unused[:(page-whole[n-first-1]-1)*size])
+                    views.append(view[n*size:(n+1)*size])
+                self._read_to(self.offset(layer, whole[0]), views)
+                with self.counters:
+                    self.read_calls += 1
+                    self.read_bytes += (whole[-1]-whole[0]+1)*size
             heads = np.ndarray(b-a, head, view, strides=(size,))
             if ((heads["magic"] != self.magic).any() or (heads["layer"] != layer).any()
-                    or (heads["page"] != np.arange(first+a, first+b)).any()
-                    or (heads["size"] != self.payload_bytes).any()):
+                    or (heads["page"] != some).any() or (heads["size"] != self.payload_bytes).any()):
                 raise OSError("Intestazione pagina non valida")
             start, end = self.header.size, self.header.size+self.payload_bytes
             sums = [zlib.crc32(view[at+start:at+end]) for at in range(0, (b-a)*size, size)]
             if (heads["crc"] != sums).any():
                 raise OSError("Checksum pagina non valido")
-            with self.counters:
-                self.read_calls += 1 if joined else b-a
-                self.read_bytes += (b-a)*size
 
-        cuts = sorted({0, count, *range(0, count, 256), min(count, max(0, self.prefix_pages-first))})
-        jobs = list(zip(cuts, cuts[1:]))
+        step = min(256, max(8, -(-count // 4)))     # a few pages: still four reads at a time
+        jobs = [(a, min(count, a+step)) for a in range(0, count, step)]
         if pool is None:
             for job in jobs:
                 get(*job)

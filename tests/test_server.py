@@ -306,6 +306,23 @@ def test_failure_while_streaming_is_an_event_and_the_server_recovers(server, mon
     assert text(call(url, "/v1/chat/completions", body)) == text(good)
 
 
+def test_a_client_without_a_limit_gets_room_for_a_whole_file(server, monkeypatch):
+    from ssd_kv import server as module
+    url, engine = server
+    seen, generate = [], engine.generate
+    def watch(ids, limit, body, *rest, **more):
+        seen.append((limit, body.get("thinking_token_budget")))
+        return generate(ids, min(limit, 3), body, *rest, **more)
+    monkeypatch.setattr(engine, "generate", watch)
+    hi = dict(messages=[dict(role="user", content="hi")])
+    for brake, extra in ((True, {}), (False, {}), (True, dict(max_tokens=700)), (True, dict(thinking_token_budget=9))):
+        monkeypatch.setattr(engine, "brake", brake)
+        call(url, "/v1/chat/completions", dict(hi, **extra))
+    assert seen == [(module.ANSWER, module.REASONING), (module.ANSWER, None), (700, None), (module.ANSWER, 9)]
+    # A file of 30 KB and its reasoning fit.
+    assert module.ANSWER - module.REASONING >= 10000
+
+
 def test_long_prompt_pings_and_a_closed_client_frees_the_server(server, monkeypatch):
     import socket
     import time

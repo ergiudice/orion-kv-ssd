@@ -162,6 +162,16 @@ ACTIVATIONS = 24 << 10       # bytes a token of a prompt keeps from a layer to t
 # (results/qwen4-chunk-21dec/sizes.log), against about 0.2 s per decode step.
 CHUNK_MIN = 192
 COPY_MAX = 51200
+
+
+def short(history):
+    """Messages below this many tokens are read like an answer, row by row.
+    After a very long history every row asks for pages of its own, and reading
+    the message as a prompt pays earlier: 5.1 -> 4.2 s for 130 tokens after
+    524,288, nothing yet after 131,072 (results/medi-31dec/soglia.txt)."""
+    return CHUNK_MIN if history < 131072 else 160 if history < 393216 else 128
+
+
 # From here a prompt uses enough of a layer's 256 experts for reading them all
 # ahead to pay, when no prompt before tells which ones; below, that would read
 # about twice what is needed (results/brevi-25dec/anticipo.py).
@@ -771,7 +781,7 @@ class Qwen4:
         if not self.cache:
             raise RuntimeError("Sessione chiusa")
         self._claim()
-        if self.tokens and 1 < len(tokens) < CHUNK_MIN and not prefill:
+        if self.tokens and 1 < len(tokens) < short(len(self.tokens)) and not prefill:
             if self.verify_room():
                 return self.read(tokens)
             for token in tokens:

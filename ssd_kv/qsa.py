@@ -399,6 +399,9 @@ def compact(cache, pipeline, layer, k, v, indices):
     return k, v, mx.array(local.astype(np.int32))
 
 
+MESSAGE = 2048      # tokens; their choices, 8 KiB each, wait in memory for the pages
+
+
 class SparseLayer:
     def __init__(self, number, weight, cache, pipeline):
         self.w = weight
@@ -585,7 +588,7 @@ class SparseLayer:
             # as the decode path reads it (cold pages, then the hot ring).
             at, some, cold = 0, [], self.cache.cold_count(pos)
             if self.cache.store.bits == "mixed":
-                whole_pages(self.cache, self.layer, cold, *kv)
+                whole_pages(self.cache, self.layer, np.arange(cold), *kv)
                 at, blocks = cold*self.cache.page, self.cache.hot_blocks(self.layer)
             else:
                 blocks = self.cache.blocks(self.layer, pages=list(range(cold)), lazy=True)
@@ -605,6 +608,54 @@ class SparseLayer:
             if at != pos:
                 raise RuntimeError("Storia KV incompleta")
 
+    def _message(self, tiles, linear):
+        """__call__ for a message after a long history: the selection comes
+        first, and only the pages it asks for leave the disk, about a third.
+        Each row reads the same keys in the same order, so the same bits."""
+        pos, page = self.cache.positions[self.layer], self.cache.page
+        cold, end, chosen = self.cache.cold_count(pos), pos, []
+        for x in tiles:
+            query, parts = self.index(x, end, whole=True), []
+            bank = self.bank.astype(mx.float32)
+            for j in range(0, len(x), 64):      # see __call__
+                parts.append(top_tokens(query[j:j+64], bank, end+j))
+                mx.eval(parts[-1])
+            chosen.append(np.concatenate([np.asarray(p) for p in parts]))
+            end += len(x)
+        del bank
+        asked = np.zeros(cold, bool)
+        for ids in chosen:
+            asked[ids[(ids >= 0) & (ids < cold*page)] // page] = True
+        pages, place = np.flatnonzero(asked), np.cumsum(asked, dtype=np.int32) - 1
+        gone = (cold - len(pages))*page
+        kv, host = room(end-gone)
+        whole_pages(self.cache, self.layer, pages, *kv)
+        at = len(pages)*page
+        for block in self.cache.hot_blocks(self.layer):
+            n = block.shape[2]
+            for z, y in zip(host, block):
+                z[at:at+n] = y.swapaxes(0, 1)
+            at += n
+        if at != pos-gone:
+            raise RuntimeError("Storia KV incompleta")
+        out = []
+        for x, ids in zip(tiles, chosen):
+            q, gate = self._query(linear("attn_q", x), pos)
+            k, v = self._kv(x, pos)
+            mx.async_eval(q, gate, k, v)
+            local = np.where(ids < cold*page, place[np.clip(ids//page, 0, cold-1)]*page + ids % page, ids-gone)
+            rows = [np.asarray(k), np.asarray(v)]
+            for z, y in zip(host, rows):
+                z[at:at+len(x)] = y
+            at += len(x)
+            h = attend(q, kv[0][:at], kv[1][:at], mx.array(np.where(ids < 0, -1, local).astype(np.int32)))
+            out.append(linear("attn_output", (h * mx.sigmoid(gate)).reshape(-1, 4096)))
+            mx.eval(out[-1])
+            for j in range(0, len(x), page):
+                self.cache.append(self.layer, *(y[j:j+page].swapaxes(0, 1) for y in rows))
+            pos += len(x)
+        return out
+
     def __call__(self, tiles, decode, project=None, keep=False):
         def linear(key,x):
             return project(key,x) if project else x @ self.w(key).T
@@ -612,6 +663,9 @@ class SparseLayer:
         pos = self.cache.positions[self.layer]
         kv = self._kv
 
+        if (not decode and pos > 2048 and self.cache.cold_count(pos) and sum(map(len, tiles)) <= MESSAGE
+                and self.exact is None and self.pieces is None and not keep and self.cache.store.bits == "mixed"):
+            return self._message(tiles, linear)
         if not decode:
             # Build the layer once. Each tile sees only its causal prefix.
             offset, end = pos, pos + sum(map(len, tiles))

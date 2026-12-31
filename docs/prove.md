@@ -57,6 +57,10 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | Attesa della prima parola, a pezzi | 30 dic | messaggio da 72 token: 3,0–3,3 s a 131.072 e 4,1–4,3 a 524.288, di cui 0,5–0,6 per l'apertura della risposta. Da 312 token: 5,7 e 12–13 s | si cambia la lettura dei messaggi |
 | Messaggi medi letti a gruppi di 191 token invece che come testi | 31 dic | **scartato:** a 524.288 token da 11,7 a 12,4 s con 250 token, 15,0 → 33,2 con 760 (`results/medi-31dec/medi.py`) | no |
 | Storia della chat riletta a blocchi e decompressa dalla GPU (`whole_pages`) | 31 dic | integrato, logits identici. Messaggio da 380 token: 11,8 → 6,3 s a 524.288, 6,0 → 4,6 a 131.072. Rileggere la storia prendeva 6,7 s su 11,8, una pagina alla volta (`fasi.py`) | |
+| Solo le pagine di storia che il messaggio chiede (`SparseLayer._message`), in media il 35% | 31 dic | integrato, logits identici. A 524.288 token, messaggio da 380: 6,3 → 6,0 s, picco 7,1 → 6,1 GiB (`fasi2.txt`) | |
+| Pagine mancanti lette quattro alla volta, dritte in memoria (`read_into`) | 31 dic | integrato, token identici. A 524.288: scrittura 8,2 → 8,9 e 11,2 → 11,5 tok/s, messaggio da 130 token 6,0 → 5,5 s. Legge più byte dal disco, 4,5 → 7,5 MiB a token (`scrive.txt`) | |
+| Da quanti token un messaggio si legge come un testo | 31 dic | integrato (`short`): 192 sotto 131.072 token, 160 da lì, 128 da 393.216. Con 130 token a 524.288: 5,1 → 4,2 s. A 6.000 e 131.072 sotto i 160 è pari (`soglia.txt`). La soglia a 393.216 è interpolata, non misurata | |
+| Limite di una risposta quando il programma non lo dice | 31 dic | da 4.096 a 16.384 token, di cui al massimo 4.096 di ragionamento. Hermes non manda un limite: nella prova del sito una risposta da 238 s è stata buttata e nessun file poteva superare circa 12 KB | |
 
 ## Qualità e comportamento di Qwen4
 

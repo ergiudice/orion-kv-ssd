@@ -78,12 +78,12 @@ def _whole_kernel():
                                 output_names=['done'], source=source)
 
 
-def whole_pages(cache, layer, count, k, v, batch=1024):
-    """Pages 0..count of a layer as store.unpack() gives them, in the first rows
-    of k and v (tokens, heads, width): from the disk to the memory of the GPU,
-    which unpacks a batch while the next one is read. One page at a time, half a
-    million tokens took 0.7 s a layer (results/medi-31dec/)."""
-    store = cache.store
+def whole_pages(cache, layer, pages, k, v, batch=1024):
+    """The ascending `pages` of a layer as store.unpack() gives them, in the first
+    rows of k and v (tokens, heads, width): from the disk to the memory of the
+    GPU, which unpacks a batch while the next one is read. One page at a time,
+    half a million tokens took 0.7 s a layer (results/medi-31dec/)."""
+    store, count = cache.store, len(pages)
     if store.bits != 'mixed' or store.shape != (2, 2, 32, 256) or store.payload_bytes != 15488:
         raise ValueError('Layout non compatibile')
     if (k.shape != v.shape or k.shape[1:] != (2, 256) or len(k) < count*32
@@ -95,7 +95,7 @@ def whole_pages(cache, layer, count, k, v, batch=1024):
     for n, first in enumerate(range(0, count, batch)):
         some, room = min(batch, count-first), rooms[n % len(rooms)]
         try:
-            store.read_into(layer, first, np.asarray(room)[:some], cache.pool)
+            store.read_into(layer, pages[first:first+some], np.asarray(room)[:some], cache.pool)
         finally:
             if working is not None:
                 mx.eval(working)    # it writes in k and v: never leave it behind
@@ -186,9 +186,10 @@ class MixedMirror:
             free = np.argpartition(last, len(missing)-1)[:len(missing)]
             old = owner[free]
             where[old[old >= 0]] = -1
-            bank = np.asarray(self.packed[layer])
-            for place, payload in zip(free, self.cache.payloads(layer, missing.tolist(), merge=True), strict=True):
-                bank[place] = np.frombuffer(payload, np.uint8)
+            store = self.cache.store
+            records = np.empty((len(missing), store.record_bytes), np.uint8)
+            store.read_into(layer, missing, records, self.cache.pool)
+            np.asarray(self.packed[layer])[free] = records[:, store.header.size:store.header.size+15488]
             where[missing], owner[free], last[free] = free, missing, self.calls+1
         self.reader[layer] = None
         return where[:cold]
