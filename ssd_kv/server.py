@@ -5,7 +5,8 @@
 Clients and agents (OpenCode, Unsloth Studio Connections, the OpenAI SDK)
 point their base URL at http://127.0.0.1:8080/v1. Endpoints:
 GET /v1/models, GET /health, POST /v1/chat/completions (streaming or not,
-tools, reasoning). One request runs at a time; every request reuses the part
+tools, reasoning), and the same engine in the formats of Claude Code and Codex,
+POST /v1/messages and POST /v1/responses (ssd_kv/dialects.py). One request runs at a time; every request reuses the part
 of the conversation already in the session (ssd_kv.conversation), so an
 agent that resends its whole history only pays for the new messages.
 
@@ -42,6 +43,7 @@ from pathlib import Path
 
 import mlx.core as mx
 
+from . import dialects
 from .brake import Brake
 from .conversation import Conversation
 from .sight import MARK, Sight
@@ -1085,6 +1087,7 @@ def make_handler(engine, api_key=None, stats=False):
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "Orion"
+        dialect = "chat"
 
         def log_message(self, *args):
             pass  # never log prompts, paths or clients
@@ -1098,27 +1101,32 @@ def make_handler(engine, api_key=None, stats=False):
             self.wfile.write(data)
 
         def _error(self, status, message, code="invalid_request_error"):
-            self._json(status, dict(error=dict(message=message, type=code, code=code)))
+            self._json(status, dialects.failure(self.dialect, status, message, code))
+
+        def _send(self, data):
+            self.wfile.write(data)
+            self.wfile.flush()
 
         def _fail(self, status, message, code):
             """Once a stream has answered 200, an error can only be an event."""
             try:
                 if not self.streaming:
                     return self._error(status, message, code)
-                payload = dict(error=dict(message=message, type=code, code=code))
-                self.wfile.write(b"data: " + json.dumps(payload, ensure_ascii=False).encode()
-                                 + b"\n\ndata: [DONE]\n\n")
-                self.wfile.flush()
+                self.reply.broken(message, code)
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
         def _authorized(self):
             if api_key is None:
                 return True
-            if self.headers.get("Authorization") == f"Bearer {api_key}":
+            if api_key in (self.headers.get("x-api-key"), (self.headers.get("Authorization") or "").removeprefix("Bearer ")):
                 return True
             self._error(401, "Chiave API non valida", "invalid_api_key")
             return False
+
+        def do_HEAD(self):      # Claude Code opens its connection with one
+            self.send_response(200)
+            self.end_headers()
 
         def do_GET(self):
             if not self._authorized():
@@ -1136,17 +1144,23 @@ def make_handler(engine, api_key=None, stats=False):
                 self._error(404, "Percorso sconosciuto", "not_found")
 
         def do_POST(self):
+            dialect = dialects.route(self.path)
+            self.dialect = dialect or "chat"
             if not self._authorized():
                 return
-            if self.path.rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
+            if dialect is None:
                 return self._error(404, "Percorso sconosciuto", "not_found")
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(body, dict):
-                    raise RequestError("Corpo JSON non valido")
-            except (ValueError, json.JSONDecodeError):
+                    raise ValueError
+            except ValueError:
                 return self._error(400, "Corpo JSON non valido")
+            try:
+                body, self.names = dialects.convert(dialect, body)
+            except (ValueError, TypeError, AttributeError, KeyError) as exc:
+                return self._error(400, f"Richiesta non valida: {exc}")
             if not turns.enter(body, self._gone):
                 return
             self.result = {}
@@ -1193,30 +1207,25 @@ def make_handler(engine, api_key=None, stats=False):
                 raise RequestError("Temperatura negativa")
             asked_for = body.get("max_completion_tokens") or body.get("max_tokens")
             limit = asked_for or ANSWER
-            if not asked_for and engine.brake and body.get("thinking_token_budget") is None:
+            make = dialects.reply(self.dialect)
+            own = body.get("thinking_token_budget")
+            if engine.brake and (make.capped or not asked_for and own is None):
                 effort = body.get("reasoning_effort") or (body.get("chat_template_kwargs") or {}).get("reasoning_effort")
-                body = dict(body, thinking_token_budget=REASONING.get(EFFORTS.get(effort, EFFORT), REASONING["low"]))
+                most = REASONING.get(EFFORTS.get(effort, EFFORT), REASONING["low"])
+                body = dict(body, thinking_token_budget=min(own or most, most))
             if int(limit) < 1:
                 raise RequestError("max_tokens deve essere positivo")
             stops = body.get("stop") or []
             stops = [stops] if isinstance(stops, str) else list(stops)
             stream = bool(body.get("stream"))
-            usage_in_stream = bool((body.get("stream_options") or {}).get("include_usage"))
-            rid, created = f"chatcmpl-{uuid.uuid4().hex}", int(time.time())
+            reply = self.reply = make(self._send, self._json, engine.name, stream, len(ids), names=self.names)
+            reply.usage = bool((body.get("stream_options") or {}).get("include_usage"))
             parser = engine.stream(engine.tok, reasoning=engine.reasoning_open(ids))
             over = mark_loops(normalize(body.get("messages") or [], blind))[1] == "stop"
             self.result.update(prompt=len(ids), tools=len(tools or []))
             tokens = engine.generate(ids, int(limit), body, mark, cut, ping=PING)
             content, reasoning, blocks, count = "", "", [], 0
-            finish = None
-
-            def chunk(delta, reason=None):
-                payload = dict(id=rid, object="chat.completion.chunk", created=created,
-                               model=engine.name, choices=[dict(index=0, delta=delta,
-                                                                finish_reason=reason)])
-                self.wfile.write(b"data: " + json.dumps(payload, ensure_ascii=False).encode()
-                                 + b"\n\n")
-                self.wfile.flush()
+            finish = stopped = None
 
             if stream:
                 self.streaming = True
@@ -1224,33 +1233,32 @@ def make_handler(engine, api_key=None, stats=False):
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
                 self.end_headers()
-                chunk(dict(role="assistant", content=""))
-            tool_index = 0
+            reply.start()
 
             def emit(events):
-                nonlocal content, reasoning, tool_index, finish
+                nonlocal content, reasoning, finish, stopped
                 for kind, text in events:
                     if kind == "content":
                         if stops:
                             # Stop sequences end the answer; the text after them is dropped.
                             joined = content + text
-                            cut = min((joined.find(s) for s in stops if s and s in joined), default=-1)
+                            cut, which = min(((joined.find(s), s) for s in stops if s and s in joined), default=(-1, None))
                             if cut >= 0:
+                                stopped = which
                                 text = joined[len(content):cut] if cut > len(content) else ""
                                 finish = "stop"
                         content += text
                         if stream and text:
-                            chunk(dict(content=text))
+                            reply.text(text)
                     elif kind == "reasoning":
                         reasoning += text
                         if stream:
-                            chunk(dict(reasoning_content=text, reasoning=text))
+                            reply.thought(text)
                     else:
                         blocks.append(text)
                         if stream:
                             for call in parse_tools(engine.tok, [text], tools):
-                                chunk(dict(tool_calls=[dict(call, index=tool_index)]))
-                                tool_index += 1
+                                reply.call(call)
                     if finish:
                         return
 
@@ -1259,8 +1267,7 @@ def make_handler(engine, api_key=None, stats=False):
                     if token is None:
                         if stream:
                             # Keeps the client waiting and notices one that left.
-                            self.wfile.write(b": orion\n\n")
-                            self.wfile.flush()
+                            reply.ping()
                         continue
                     count += 1
                     emit(parser.add(token))
@@ -1286,26 +1293,7 @@ def make_handler(engine, api_key=None, stats=False):
                                prefix=engine.prefix_status, recalled=engine.recalled,
                                finish=finish, tool_calls=len(calls),
                                braked=getattr(engine, "braked", None))
-            usage = dict(prompt_tokens=len(ids), completion_tokens=count,
-                         total_tokens=len(ids) + count,
-                         prompt_tokens_details=dict(cached_tokens=getattr(engine, "cached", 0)))
-            if stream:
-                chunk({}, finish)
-                if usage_in_stream:
-                    payload = dict(id=rid, object="chat.completion.chunk", created=created,
-                                   model=engine.name, choices=[], usage=usage)
-                    self.wfile.write(b"data: " + json.dumps(payload).encode() + b"\n\n")
-                self.wfile.write(b"data: [DONE]\n\n")
-                self.wfile.flush()
-                return
-            message = dict(role="assistant", content=content or None)
-            if reasoning:
-                message["reasoning_content"] = message["reasoning"] = reasoning
-            if calls:
-                message["tool_calls"] = calls
-            self._json(200, dict(id=rid, object="chat.completion", created=created,
-                                 model=engine.name, usage=usage,
-                                 choices=[dict(index=0, message=message, finish_reason=finish)]))
+            reply.end(finish, content, reasoning, calls, count, getattr(engine, "cached", 0), stopped)
 
     return Handler
 

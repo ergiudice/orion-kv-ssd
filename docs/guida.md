@@ -16,6 +16,8 @@ Apri **Avvia Orion.command** dal Finder. Compaiono solo i modelli presenti sul M
 4. **Hermes Agent su una cartella.** Solo con Qwen4 e Defiant, se Hermes è installato: [come si installa](server.md#hermes-agent).
 5. **Hermes Agent, app desktop.** Con Qwen4 e Defiant, se `Hermes Agent.app` è in Applicazioni. Lascia aperta la finestra del Terminale mentre la usi.
 
+**Claude Code e Codex** funzionano con il server di Orion aperto: [i due comandi](server.md#claude-code-e-codex).
+
 **Per Hermes sul desktop apri Avvia Hermes.command:** nessuna domanda, il modello si sceglie e si cambia [dentro l'app](server.md#hermes-agent).
 
 ## Quale modello

@@ -331,6 +331,27 @@ Hermes Agent in locale, Qwen4 con DFlash-2, M4 da 24 GiB e budget di 8 GiB. Una 
 
 Tutti i 759 token coincidono. DFlash-2 calcola prima tre posizioni oltre al token iniziale. Se conviene proseguire, ricalcola il blocco causale completo e valuta la coda. Qwen4 verifica ogni proposta. Insieme alla nuova gestione della memoria e dei punti di ripresa, la scrittura ha richiesto 57,96 s contro 60,13 s. Le proposte dirette accettate sono passate da 224 su 327 a 227 su 333 (68,50% → 68,17%). Una singola sessione non basta per generalizzare il guadagno. Il primo turno, inclusa la lettura a freddo, ha richiesto 198,5 s contro 203,2 s sul server.
 
+## Claude Code e Codex
+
+Dal 1 gennaio 2027 il server parla anche i loro formati (`ssd_kv/dialects.py`): `POST /v1/messages` per Claude Code e `POST /v1/responses` per Codex. Motore, conversazioni salvate e controlli sono gli stessi. Apri il server da `Avvia Orion.command`, oppure `.venv/bin/python -m ssd_kv.hub`, poi dal Terminale, nella cartella del progetto:
+
+```sh
+ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_AUTH_TOKEN=orion ANTHROPIC_MODEL=orion-qwen4 \
+  CLAUDE_CODE_EFFORT_LEVEL=low claude
+```
+
+```sh
+codex -m orion-qwen4 -c model_provider=orion \
+  -c 'model_providers.orion={name="Orion",base_url="http://127.0.0.1:8080/v1",wire_api="responses"}'
+```
+
+Valgono solo per quel comando: le tue impostazioni non cambiano.
+
+- **Ragionamento.** Claude Code chiede da solo un livello alto. `CLAUDE_CODE_EFFORT_LEVEL=low` è il livello che abbiamo misurato con Qwen4. Il ragionamento torna a Orion con la richiesta dopo, altrimenti ogni turno andrebbe riletto.
+- **Limite.** I due formati hanno sempre un limite di parole, scelto dal programma. Con Qwen4 il ragionamento si ferma comunque a 2.048 token (4.096 con «high»).
+- **Titoli e riassunti.** Claude Code li chiede a un modello più piccolo di Anthropic: il centralino li fa scrivere al modello già in memoria.
+- **Non disponibili:** ricerca sul web e altri strumenti che girano sui server di Anthropic e OpenAI, il conteggio dei token (`count_tokens`, facoltativo) e `previous_response_id`.
+
 ## Unsloth Studio
 
 Da Impostazioni → Connections → Add Provider scegli un endpoint compatibile OpenAI, con indirizzo `http://127.0.0.1:8080/v1` e una chiave qualsiasi (vedi la [guida di Unsloth](https://unsloth.ai/docs/integrations/connections)). Questo passaggio non è stato provato nell'app.

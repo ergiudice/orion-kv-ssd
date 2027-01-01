@@ -36,6 +36,8 @@ These also work, but have to be set up by hand, with notes in Italian: [Defiant 
 3. **Server for other apps.** It shows the address and the model name to enter in the app. Ctrl-C closes it.
 4. **Hermes Agent on a folder**, or its desktop app, with Qwen4 and Defiant.
 
+**Claude Code and Codex** work with the Orion server open: [the two commands](server.md#claude-code-and-codex).
+
 **Start Hermes.command** opens the Hermes desktop app with no questions: you choose and change the model inside the app.
 
 ## Good to know

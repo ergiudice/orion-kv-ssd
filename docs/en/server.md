@@ -18,6 +18,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/jso
 ## What it supports
 
 - `GET /v1/models`, `GET /health` and `POST /v1/chat/completions`, whole or streamed.
+- `POST /v1/messages` for Claude Code and `POST /v1/responses` for Codex.
 - Tool calls with Qwen4, Defiant and Qwen3 MoE.
 - Reasoning separate from the answer, in `reasoning_content`.
 - `max_tokens`, `stop`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `reasoning_effort` and `thinking_token_budget`.
@@ -82,6 +83,22 @@ model:
 ```
 
 Then open **Start Hermes.command**. Inside the app you can switch between the Orion models: one is in memory at a time, and it changes at the next message. After 30 minutes without requests the memory is released.
+
+## Claude Code and Codex
+
+Start the server from the launcher, or with `.venv/bin/python -m ssd_kv.hub`. Then, in the folder of your project:
+
+```sh
+ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_AUTH_TOKEN=orion ANTHROPIC_MODEL=orion-qwen4 \
+  CLAUDE_CODE_EFFORT_LEVEL=low claude
+```
+
+```sh
+codex -m orion-qwen4 -c model_provider=orion \
+  -c 'model_providers.orion={name="Orion",base_url="http://127.0.0.1:8080/v1",wire_api="responses"}'
+```
+
+These hold for that command only and leave your settings as they are. Tools that run on the servers of Anthropic and OpenAI, such as web search, are not available. `low` is the level of reasoning we measured with Qwen4: Claude Code asks for more by itself.
 
 ## Privacy
 

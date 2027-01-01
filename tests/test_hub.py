@@ -26,7 +26,7 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
         for i in range(body.get("pieces", 1)):
-            self.wfile.write(b"data: " + json.dumps(dict(model=model, name=body["model"], pid=os.getpid(), i=i)).encode() + b"\n\n")
+            self.wfile.write(b"data: " + json.dumps(dict(model=model, path=self.path, name=body["model"], pid=os.getpid(), i=i)).encode() + b"\n\n")
             self.wfile.flush(); time.sleep(body.get("pause", 0))
         self.wfile.write(b"data: " + json.dumps(dict(finish_reason=body.get("finish", "stop"))).encode() + b"\n\n")
         open(sys.argv[3], "a").write(model + " done\n")
@@ -85,6 +85,20 @@ def test_unknown_model_and_one_that_does_not_start(hub):
         ask(hub, "orion-broken")
     assert e.value.code == 503
     assert ask(hub, "orion-qwen4")[0]["model"] == "qwen4"   # the hub still works
+
+
+def test_the_formats_of_claude_code_and_codex_pass_through(hub):
+    def post(path, model):
+        data = json.dumps(dict(model=model)).encode()
+        with urllib.request.urlopen(urllib.request.Request(hub.url + path, data), timeout=30) as r:
+            return json.loads(r.read().decode().split("\n\n")[0][6:])
+    assert post("/responses", "orion-defiant")["path"] == "/v1/responses"
+    # Claude Code asks a small Claude for titles: the model in memory answers.
+    got = post("/messages?beta=true", "claude-haiku-4-5")
+    assert got["path"] == "/v1/messages" and got["model"] == "defiant"
+    with pytest.raises(urllib.error.HTTPError) as e:
+        post("/responses", "gpt")
+    assert e.value.code == 404
 
 
 def test_an_answer_is_never_cut_by_a_change(hub):

@@ -23,11 +23,16 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import dialects
+
 # Models that can drive an agent: tool calls and at least 64,000 tokens of
 # context, which Hermes requires. Llama has no tool calls here, Qwen3 MoE stops
 # at 40,960 tokens and Glimmer at 32,768. Name -> context told to the client.
 AGENTS = {"qwen4": 1 << 20, "defiant": 262144, "dory": 262144}
 OFF = "-nothink"            # same model, no reasoning (ssd_kv/server.py)
+PATHS = dict(chat=b"chat/completions", messages=b"messages", responses=b"responses")
+# What an answer that ends with a tool call has near its end, in each format.
+TOOLS = b'"finish_reason": "tool_calls"', b'"stop_reason": "tool_use"'
 
 
 class Unavailable(Exception):
@@ -207,9 +212,11 @@ def make_handler(hub):
             self.end_headers()
             self.wfile.write(data)
 
+        dialect = "chat"
+
         def _error(self, status, message, code):
             try:
-                self._json(status, dict(error=dict(message=message, type=code, code=code)))
+                self._json(status, dialects.failure(self.dialect, status, message, code))
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
@@ -219,6 +226,10 @@ def make_handler(hub):
                             and not self.connection.recv(1, socket.MSG_PEEK))
             except OSError:
                 return True
+
+        def do_HEAD(self):      # Claude Code opens its connection with one
+            self.send_response(200)
+            self.end_headers()
 
         def do_GET(self):
             path = self.path.rstrip("/")
@@ -232,7 +243,9 @@ def make_handler(hub):
                 self._error(404, "Percorso sconosciuto", "not_found")
 
         def do_POST(self):
-            if self.path.rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
+            dialect = dialects.route(self.path)
+            self.dialect = dialect or "chat"
+            if dialect is None:
                 return self._error(404, "Percorso sconosciuto", "not_found")
             try:
                 data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -240,6 +253,10 @@ def make_handler(hub):
             except (ValueError, KeyError, TypeError):
                 return self._error(400, "Corpo JSON non valido o senza modello", "invalid_request_error")
             model = hub.resolve(name)
+            if model is None and dialect == "messages":
+                # Claude Code asks a small Claude for titles and summaries: here
+                # the model in memory answers, without changing it.
+                model = hub.model or hub.models[0]
             if model is None:
                 return self._error(404, "Modello sconosciuto. Disponibili: " + ", ".join(hub.names()),
                                    "model_not_found")
@@ -253,7 +270,7 @@ def make_handler(hub):
             try:
                 tail = self._relay(port, data)
             finally:
-                hub.leave(b'"finish_reason": "tool_calls"' in tail)
+                hub.leave(any(mark in tail for mark in TOOLS))
 
         def _relay(self, port, data):
             """Both ways at the level of bytes: the answer reaches the client as
@@ -263,7 +280,7 @@ def make_handler(hub):
             try:
                 with socket.create_connection(("127.0.0.1", port), timeout=10) as up:
                     up.settimeout(None)
-                    up.sendall(b"POST /v1/chat/completions HTTP/1.0\r\nHost: 127.0.0.1\r\n"
+                    up.sendall(b"POST /v1/%s HTTP/1.0\r\nHost: 127.0.0.1\r\n" % PATHS[self.dialect] +
                                b"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(data) + data)
                     while True:
                         readable = select.select([up, self.connection], [], [], 5)[0]
