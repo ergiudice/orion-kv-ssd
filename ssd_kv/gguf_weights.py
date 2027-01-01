@@ -99,6 +99,8 @@ def read_header(path, wanted):
 class Weights:
     """GGUF metadata is mapped read-only. Model data travels through pread."""
 
+    other, replaced = None, frozenset()     # the file of a variant, and its matrices
+
     def __init__(self, path, variant=None):
         """`variant`: a small GGUF with the matrices in which another model of
         the same family differs from this one. They take the place of those in
@@ -112,7 +114,6 @@ class Weights:
         self.tensors = {k.removesuffix(".weight"): v for k, v in tensors.items()
                         if not (extra and k.startswith("blk.") and int(k.split(".")[1]) >= layers)}
         self.file = Path(path).open("rb", buffering=0)
-        self.other, self.replaced = None, frozenset()
         if variant is not None:
             try:
                 self._vary(variant)
