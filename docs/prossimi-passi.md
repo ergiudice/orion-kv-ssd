@@ -264,7 +264,9 @@ Quindi: **più rapido sì, più bravo non dimostrato.**
 
 **Resta un'opzione.** Per diventare il predefinito doveva risolverne almeno 28. Un compito di differenza può essere caso, e sui 12 difficili i due ne risolvono in gran parte di diversi: 2 in comune. I 24 compiti di Qwen4 sono stati misurati con il motore del 28–30 dicembre, quindi lì il confronto dei tempi è indicativo. Sui 12 difficili, stesso motore: −38% di tempo, −43% di parole. La nostra attenzione è Q4_K e quella di Swift Q6_K: una parte della differenza può venire dalla precisione.
 
-**Da sapere (1 gennaio, mattina).** Il Qwen4 di queste prove è una versione senza rifiuti. La modifica sta nelle uscite dell'attenzione di 21 strati, e le matrici di Swift la cancellavano. È stata riportata in Swift con la stessa forza, lungo le sole direzioni cambiate. Nel resto dell'attenzione le due versioni sono quasi uguali, quindi una parte del vantaggio nella tabella potrebbe venire proprio dalla modifica mancante. La versione corretta si sta riprovando su lavori veri e sugli stessi 36 compiti: fino ad allora la tabella vale solo per Swift originale.
+**Da sapere (1 gennaio, mattina).** Il Qwen4 di queste prove è una versione senza rifiuti. La modifica sta nelle uscite dell'attenzione di 21 strati, e le matrici di Swift la cancellavano. È stata riportata in Swift con la stessa forza, lungo le sole direzioni cambiate. Nel resto dell'attenzione le due versioni sono quasi uguali, quindi una parte del vantaggio nella tabella potrebbe venire proprio dalla modifica mancante. La tabella vale quindi solo per Swift originale.
+
+**Versione corretta, otto lavori veri** (chat, business plan, due siti, programma, modifica di un progetto, testi, analisi), stesso motore, voti dati senza sapere l'autore: Swift 49 su 80 in 63 minuti, Qwen4 50 in 77. Il 18,5% di tempo in meno viene soprattutto da un sito in cui Qwen4 ha ricontrollato la pagina dieci volte; senza quel lavoro è il 4,7%. Swift ha fatto meglio siti, piano e analisi, Qwen4 programma, testi e chat. **Resta un'opzione.** I 36 compiti sono in corso.
 
 ### Altri modelli
 
