@@ -301,3 +301,32 @@ Swift risparmia dove Qwen4 ragiona a lungo: −24% di tempo e −35% di parole n
 | [DeepInfer-Mac](https://arxiv.org/abs/2610.36564) | M4 da 24 GB: previsione degli esperti corretta con l'errore della parola prima, 1,28 volte con 512 MiB di esperti | **in prova**, `trasporto.py`. Orion ha già metà del metodo e 8 GiB di budget: il guadagno sarà più piccolo |
 | [SPORK](https://arxiv.org/abs/2607.03333) | avvia gli strumenti mentre il modello ragiona ancora | no: gli strumenti li esegue l'agente, non Orion, e la GPU è una |
 | [AiiStream Q4](https://github.com/ZiminCN/aiistream-q4) | 15,7–16,9 tok/s su M5 da 16 GB, risposte identiche | niente di nuovo: Orion ha già le stesse cose, più la bozza |
+
+## Cosa resta da migliorare, ricerca della sera del 1 gennaio 2027
+
+Nessuna di queste idee è ancora misurata nel motore. La scrittura è vicina al limite dell'SSD di questo Mac, quindi la ricerca guarda soprattutto precisione e uso.
+
+**1. Più precise le parti che stanno sempre in memoria.** Nel Q4_K_M attenzione e reti comuni sono in gran parte a 4 bit, ma pesano poco: gli esperti occupano 18,2 GiB, queste 0,8. L'autore della versione che usiamo pubblica [lo stesso modello a 6 e 8 bit](https://huggingface.co/dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF). Su 36 campioni in sei strati, rispetto agli 8 bit:
+
+| | 4 bit | 6 bit |
+|---|---:|---:|
+| Errore di arrotondamento nelle matrici oggi a 4 bit | 7,1–9,3% | 1,8–2,5% |
+| Memoria per attenzione e reti comuni | 0,83 GiB | 1,07 GiB |
+
+Dove anche il Q4_K_M usa 6 bit i valori coincidono, quindi i pesi di partenza sono gli stessi. Orion legge già un file così con `--variant`: 1,1 GB su disco, circa 250 MiB tolti agli esperti. Un file di misura simile, Swift, aveva lasciato la velocità uguale (16,7 contro 16,3 tok/s). Resta da misurare quanto migliorano le risposte: l'errore delle matrici da solo non lo dice, e gli esperti restano a 4 bit.
+
+**2. Tutto a 6 bit, come modalità precisa.** `experts.py` accetta già esperti Q6_K. Ogni lettura peserebbe circa il 35% in più e in memoria ne starebbero meno: sarà più lento, quanto va misurato. Il file intero è di 51,3 GB.
+
+**3. Claude Code e Codex.** Il server offre solo `/v1/chat/completions`. Claude Code usa l'interfaccia di Anthropic (`/v1/messages`), Codex quella nuova di OpenAI (`/v1/responses`). [InferSSD](https://github.com/wici-ai/inferssd), [Kapitsa](https://github.com/nace-ai/kapitsa) e [Inferrax](https://github.com/erfanzar/inferrax) le offrono entrambe.
+
+**4. Una prova di velocità da condividere.** Le misure vengono da un solo Mac. Un comando che prova Orion e prepara un testo da incollare, senza inviare nulla da solo, permetterebbe di raccogliere quelle degli altri. Kapitsa ha `bench --submit`.
+
+**Letti e messi da parte:**
+
+| Fonte | Cosa dice | Perché no |
+|---|---|---|
+| [Quanto resta alle bozze sui modelli a esperti](https://arxiv.org/abs/2612.47734) | accorciare la bozza secondo il caso rende +45% se gli esperti non sono sulla scheda | Orion lo fa già, al massimo 3 proposte |
+| [TreeStack](https://arxiv.org/abs/2612.44947) | verifica ad albero con strati ricorrenti come quelli di Qwen4 | più rami chiedono più esperti diversi, cioè più letture dall'SSD |
+| [H-OPT](https://arxiv.org/abs/2612.35846) | una bozza più lunga serve a scegliere quali esperti tenere, −3,3–17,5% per parola | le regole migliori per la nostra cache leggono solo l'1,5% in meno |
+| [QUESO](https://arxiv.org/abs/2612.44512) | correzioni ai pesi lette dal disco, circa −5% di velocità | adatto a chi ha i pesi in RAM: il nostro SSD è già al massimo |
+| [Astronomical](https://github.com/aosama/astronomical), [Swiftlet](https://github.com/leonickson1/Swiftlet) | Qwen4 in 8 GB a 34 tok/s e in 3,9 GiB a 19 tok/s, su M5 Pro | chip più veloce. Nessuna tecnica nuova nelle loro pagine |
