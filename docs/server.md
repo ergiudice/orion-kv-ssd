@@ -72,6 +72,8 @@ Dal 29 dicembre 2026, **se le note non bastano Orion chiude il turno**. In una s
 
 Dal 31 dicembre 2026 Orion riconosce anche le **verifiche che vanno tutte bene e non finiscono mai**. Finito un sito, Qwen4 lo aveva esaminato 48 volte in 20 minuti, ogni volta in modo un po' diverso, senza cambiare nulla. Ora ogni 8 verifiche superate dopo l'ultima modifica di un file il risultato lo dice, e alla ventiquattresima il turno si chiude con il resoconto. Non contano le verifiche fallite, né quelle prima di qualunque modifica. Un comando che scrive file fa ripartire il conto.
 
+Dal 1° gennaio 2027 riconosce anche **lo stesso programma riscritto con il numero successivo nel nome**. In un'analisi di vendite Qwen4 aveva già i conti giusti, poi ha scritto, eseguito e cercato lo stesso script da `debug3.py` a `debug19.py`, fino al limite di 70 passi, senza scrivere la relazione. Le tre azioni si alternavano e il nome cambiava sempre, quindi nessuna risultava già fatta. Ora il numero in fondo a un nome non conta. I numeri da soli, come le righe da leggere, contano ancora. Su 346 sessioni registrate cambiano solo quella e un'altra, anche lei un giro a vuoto.
+
 ### Controllare una pagina senza vederla
 
 Il modello, come lo usa Orion, non vede le immagini. Se un programma ne manda una, l'errore indica il comando da usare:

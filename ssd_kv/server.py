@@ -222,7 +222,8 @@ def mark_loops(messages):
     for the third time exactly as before, whatever was changed in between: Qwen4
     edited one file four times without moving the test. And to a round of calls
     already made, all with the results they had: it read three pieces of a file
-    over and over. And, from the second time, to the very same change of a file:
+    over and over, or wrote, ran and looked for debug3.py to debug19.py, one
+    program under 17 names. And, from the second time, to the very same change of a file:
     it added one method three times. With reasoning the loop is another: it had
     found the fault, then copied that whole reasoning out before each of eleven
     more files, two minutes each. After the first copy the second value is "act"
@@ -277,7 +278,8 @@ def _judge(messages):
                 last[3] == now[3] if last[1] == args else
                 _alike(last[2], now[2]) >= ALIKE and _alike(last[3], now[3]) >= ALIKE)
             times, last = times + 1 if same else 1, now
-            check = name, args, " ".join(_VARIES.sub(" ", result).split())
+            # A copy under the next number (debug3.py, debug4.py) is the same check.
+            check = name, _NAMED.sub("", args), _NAMED.sub("", " ".join(_VARIES.sub(" ", result).split()))
             count, seen = checks.get(check, (0, 0))
             checks[check] = count, _ = count + 1, len(out)
             if count == 1:
@@ -338,6 +340,7 @@ def plain_files(text):
 
 _NUMBER = re.compile(r"\s*(\d+)(?:\||\t|\u2192|: ?)")
 _VARIES = re.compile(r"\b\d+(?:\.\d+)?\s*m?s\b|0x\w+|/\S+")      # times, addresses, temporary paths
+_NAMED = re.compile(r"(?<=[^\W\d])\d+\b")      # the number that ends a name: debug12.py, not line 12
 _CLIENT = re.compile(r"\s*\[(?:hermes note|Tool loop \w+): .*\Z", re.S)     # Hermes counts the repetitions itself
 _METER = re.compile(r'"(?:duration|elapsed)\w*": *[\d.]+,?|"execution_count": *\d+,?')      # as Hermes reports a script
 _FAILED = re.compile(r"\b[1-9]\d* (?:failed|failures?|errors?)\b|\bTraceback\b|\berror(?:\[\w+\])?:"

@@ -636,6 +636,26 @@ def test_a_circle_that_notes_do_not_break_ends_the_turn():
     assert {mark_loops(normalize(work[:n]))[1] for n in range(1, len(work) + 1)} == {None, "think"}
 
 
+def test_one_program_under_many_numbers_is_a_circle():
+    """Qwen4 on 31 December 2026: written, run, the next name looked for, 17 times."""
+    def steps(rounds, text=lambda i: "total 7", missing=lambda i: f"no file debug{i + 1}.py"):
+        out = [dict(role="user", content="q")]
+        for i in range(rounds):
+            for name, args, said in (("write_file", dict(path=f"debug{i}.py", content="print(7)"), f"Written to debug{i}.py"),
+                                     ("run_python", dict(path=f"debug{i}.py"), text(i)),
+                                     ("run_python", dict(path=f"debug{i + 1}.py"), missing(i))):
+                key = f"{i}{name}{args['path']}"
+                out += [dict(role="assistant", content="", tool_calls=[dict(id=key, type="function", function=dict(
+                            name=name, arguments=json.dumps(args)))]), dict(role="tool", tool_call_id=key, content=said)]
+        return normalize(out)
+    long = steps(8)
+    assert mark_loops(long[:13])[1] is None                         # twice is not a circle yet
+    assert "stop" in {mark_loops(long[:n])[1] for n in range(1, len(long) + 1)}
+    # New results, or lines of a file under other numbers, are progress.
+    going = steps(8, text=lambda i: f"total {i}", missing=lambda i: f"row {i}")
+    assert {mark_loops(going[:n])[1] for n in range(1, len(going) + 1)} == {None}
+
+
 @pytest.mark.parametrize("answer,shown", [
     ("found x", "found x"),                                         # its own last message
     ('so<t>{"name": "search", "arguments": {}}</t>', "so\n\n" + ENDED),      # or one more round, not passed on
