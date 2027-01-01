@@ -15,7 +15,8 @@ fi
 orion() { MallocLargeCache=0 exec .venv/bin/python -m "$@"; }
 
 # gateway.sock non basta: dopo una chiusura forzata il file resta.
-hermes_attivo() { hermes gateway status 2>/dev/null | grep -q "Gateway is running"; }
+comando=hermes
+hermes_attivo() { "$comando" gateway status 2>/dev/null | grep -q "Gateway is running"; }
 
 echo "Orion KV-SSD"
 echo
@@ -139,9 +140,13 @@ elif [[ "$modo" == 4 ]]; then
 elif [[ "$modo" == 5 ]]; then
     nome="orion-$model"
     [[ "$model" == qwen4 ]] && nome+=-nothink
+    # L'app ha dentro il suo Hermes e si aggiorna da sola. Se trova il servizio di un'altra versione, per
+    # esempio quella del Terminale, lo chiude, lo affida a launchd e può restare su «loading».
+    suo="$app/Contents/Resources/agent-payload/bin/hermes"
+    [[ -x "$suo" ]] && comando="$suo"
     # Solo se Hermes usa già Orion: un altro fornitore scelto dall'utente resta com'è.
     if grep -qE "^  base_url: *[\"']?http://127\.0\.0\.1:8080/v1" "${HERMES_HOME:-$HOME/.hermes}/config.yaml"; then
-        [[ -z "$model" ]] || hermes config set model.default "$nome" >/dev/null
+        [[ -z "$model" ]] || "$comando" config set model.default "$nome" >/dev/null
     else
         d "Hermes non è collegato a Orion: segui docs/server.md, «Hermes Agent»." "Hermes is not connected to Orion: see docs/en/server.md, 'Hermes Agent'."
     fi
@@ -152,8 +157,12 @@ elif [[ "$modo" == 5 ]]; then
         launchctl bootout "gui/$UID/$vecchio" 2>/dev/null
         for i in {1..30}; do launchctl list "$vecchio" >/dev/null 2>&1 || break; sleep .5; done
     done
+    if [[ "$comando" == "$suo" ]] && hermes_attivo && ! pgrep -f "agent-payload/.*gateway run" >/dev/null; then
+        "$comando" gateway stop >/dev/null 2>&1     # di un'altra versione: l'app lo chiuderebbe comunque
+        for i in {1..20}; do hermes_attivo || break; sleep .5; done
+    fi
     if ! hermes_attivo; then
-        hermes gateway run --quiet >/dev/null 2>&1 </dev/null &
+        "$comando" gateway run --quiet >/dev/null 2>&1 </dev/null &
         servizio=$!
         trap 'kill -TERM $server $servizio 2>/dev/null; wait $server $servizio 2>/dev/null; rm -f "$log"' EXIT
         for i in {1..40}; do hermes_attivo && break; sleep .5; done
