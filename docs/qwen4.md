@@ -353,6 +353,35 @@ La GPU può chiedere fino a 32 esperti per strato. Le tre sezioni della memoria 
 
 **Hermes Agent.** Tre turni di prosa con 19 strumenti disponibili e 51.423–51.991 token in ingresso. Nella prova dal vivo una suite concorrente ha interferito con la prima lettura. Ripetendo le stesse richieste separatamente a 8 GiB, con la stessa gestione della memoria, la scrittura passa da 12,96 a 13,14 token/s. I 707 token coincidono in tutte e tre le esecuzioni. Le verifiche da quattro sono rare (7 prima, 6 dopo), con mediana 173 e 164 ms rispettivamente. Il +1,4% complessivo è entro la variabilità della misura.
 
+### Attesa delle letture e proiezioni di DFlash-2, 1 gennaio 2027
+
+`ExpertCache.active_rows` avvia le letture degli esperti mancanti appena sono noti. Può farlo anche se alcune previsioni dello strato precedente devono ancora arrivare, perché hanno già un posto riservato. Prima di restituire gli esperti pronti attende tutte le matrici richieste. `Flow.serve` controlla se la GPU ha già previsto gli esperti dello strato successivo prima di aspettare la prima lettura. Nessuna modifica alle scelte del router o al budget di memoria.
+
+`Draft.flush` di Qwen4 avvia in asincrono le proiezioni delle chiavi e dei valori di DFlash. La CPU intanto prepara gli input del blocco. L'attenzione dipende dalle proiezioni e le usa solo quando sono pronte. Glimmer conserva l'attesa sincrona. Qwen4 verifica ogni proposta come prima.
+
+**Confronti alternati a 8 GiB.** Ogni serie scarta un giro di riscaldamento. L'attesa somma il tempo della CPU in `_land` e nell'iteratore delle letture mancanti per passaggio, compresa la consegna dei risultati. È una stima del tempo in cui la GPU aspetta. Il costo della bozza è per chiamata a `Draft.chain`, anche se propone più token.
+
+| Testi per versione | Attesa per passaggio | DFlash per chiamata | Scrittura |
+|---|---:|---:|---:|
+| 5 giri, 4 risposte da 110 token, formato di chat ufficiale | 27,69 → 26,65 ms | 12,10 → 11,68 ms | 15,65 → 15,79 tok/s |
+| 2 giri, 4 risposte da 200 token, stessi input e conteggio di `vuoti.py` | 34,76 → 31,98 ms | 12,56 → 12,23 ms | 13,50 → 13,97 tok/s |
+
+I 24 ms dello studio precedente non si sono ripetuti nemmeno sulla versione di partenza. Nella prima serie la stima delle letture di esperti (mancanti più anticipate) è quasi invariata, 128.045 → 127.858. La memoria del processo a fine giro è circa 7,4 GiB. Tre confronti su cinque sono più veloci nella prima serie, uno su due nella seconda. I 3.800 token confrontati coincidono, come i 160 del controllo senza bozza. Una variante in cui la GPU calcolava in due fasi gli esperti residenti e quelli in arrivo ha guadagnato il 2,93% nella prima serie, sotto il 3% richiesto per introdurre una seconda attesa Metal.
+
+**Hermes Agent in locale.** Tre turni consecutivi di testo nuovo da cinque documenti tecnici completi, 59.310–59.956 token di ingresso, 19 strumenti disponibili e nessuno invocato. Profilo di prova isolato, `orion-qwen4-nothink`, temperatura 0, stesso formato KV. Il motore aggiornato risponde a Hermes. La versione precedente riceve poi le stesse richieste, con cache dei prefissi separata e gli stessi conteggi di token riusati. Sono esclusi dalla velocità di scrittura il caricamento e la lettura del prompt.
+
+| Tre risposte, 780 token identici su 780 | Prima | Ora |
+|---|---:|---:|
+| Tempo di scrittura | 69,79 s | 68,66 s |
+| Token/s | 11,18 | 11,36 |
+| Passaggi di Qwen4 | 561 | 551 |
+| Attesa stimata per passaggio | 30,91 ms | 30,40 ms |
+| Costo per chiamata alla bozza | 14,83 ms | 13,95 ms |
+| Proposte dirette accettate | 218/314 (69,4%) | 228/333 (68,5%) |
+| Accettate comprese le copie | 219/318 | 229/338 |
+
+La bozza è stata chiamata 401 volte contro 378. Il numero di proposte varia perché il motore ne regola la lunghezza in base ai tempi. L'accettazione percentuale è scesa anche se Qwen4 ha accettato dieci token diretti in più. Il terzo turno ha richiesto 0,70 s in più di scrittura. Il guadagno complessivo dell'1,6% è entro la variabilità di una singola sessione.
+
 ### La bozza riaddestrata da Inco AI, provata e scartata
 
 [incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2) (Apache 2.0, revisione `c57d1bb`) è la nostra bozza riaddestrata su testi lunghi. Stesso formato, pesi diversi al massimo del 4%.
