@@ -43,6 +43,10 @@ def cache_key(s, ids, revision):
     else:
         # The prefill plan fixes the arithmetic; budgets only decide whether it fits.
         opts += ["mlx", list(s.prefill_plan(len(ids))), sorted(s.recurrent)]
+    if getattr(c.store.codec, "centered", False):
+        # The system prompt of an agent is the trunk of all its new chats: read
+        # it again once, or they would all go on in the less precise format.
+        opts.append("centered")
     h = hashlib.sha256(json.dumps(opts).encode())
     h.update(np.asarray(ids, dtype="<i8").tobytes())
     return h.digest()

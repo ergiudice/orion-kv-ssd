@@ -200,3 +200,16 @@ def test_openings_shared_by_other_prefixes(tmp_path, monkeypatch):
     rebuilt, status, restored, _ = read("b", two)
     assert restored == 0
     np.testing.assert_array_equal(whole, rebuilt)
+
+
+def test_centered_pages_get_their_own_prefixes():
+    """A system prompt saved before the means is read again, once."""
+    from types import SimpleNamespace as NS
+    from ssd_kv.codec import MixedCodec
+    shape = (2, 2, 32, 256)
+
+    def key(centered):
+        store = NS(layers=10, shape=shape, bits="mixed", codec=MixedCodec(shape, centered=centered), mirror=None)
+        cache = NS(store=store, slots=2, index=None)
+        return cache_key(NS(cache=cache, scratch=0, sparse={}, bank=None), [1, 2, 3], "model")
+    assert key(True) != key(False)

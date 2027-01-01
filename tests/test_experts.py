@@ -88,6 +88,46 @@ def test_whole_history_is_unpacked_like_single_pages(prompt):
             whole_pages(c, 1, np.arange(total), k, v)
 
 
+def test_a_chat_saved_before_the_means_goes_on_as_it_was(tmp_path):
+    """Its pages keep their record, the new ones too, on the disk and on the GPU."""
+    from ssd_kv.cache import PagedKV
+    from ssd_kv.codec import MixedCodec
+    from ssd_kv.qsa_mirror import MixedMirror, whole_pages
+    rng, old = np.random.default_rng(3), MixedCodec((2, 2, 32, 256), centered=False)
+    chunks = [rng.normal(size=old.shape).astype('f2') + 2 for _ in range(9)]
+    opts = dict(ssd_bits='mixed')
+    with PagedKV(1, 2, 256, 32, 440000, 8 << 20, 2048, **opts) as c:
+        assert c.store.magic == b'SKVN' and c.store.codec.centered
+        c.store.codec, c.store.magic = old, b'SKVM'
+        for page in range(5):
+            c.store.append(0, page, chunks[page])
+        (tmp_path / 'saved').write_bytes(b'head' + c.store.raw_read(0, c.store.written))
+        length = c.store.written
+    with PagedKV(1, 2, 256, 32, 440000, 8 << 20, 2048, **opts) as c, open(tmp_path / 'saved', 'rb') as f:
+        c.store.attach(f, 4, length)
+        assert c.store.magic == b'SKVM' and not c.store.codec.centered
+        for page in range(5, 9):
+            c.store.append(0, page, chunks[page])
+        want = [np.asarray(old.decode(old.encode(x))) for x in chunks]
+        for page in range(9):
+            np.testing.assert_array_equal(c.store.read(0, page), want[page])
+        whole = np.concatenate(want, axis=2).swapaxes(1, 2)
+        k, v = (mx.zeros((9*32, 2, 256), mx.float16) for _ in range(2))
+        mx.eval(k, v)
+        whole_pages(c, 0, np.arange(9), k, v)
+        np.testing.assert_array_equal(np.stack([np.asarray(k), np.asarray(v)]), whole)
+        mirror = c.store.mirror = MixedMirror(c)
+        for page in range(9):
+            mirror.append(0, page, c.store.read_span(0, page, 1)[0])
+        c.positions[0] = (9+c.slots)*32
+        cold = c.cold_count(c.positions[0])
+        mirror.used[0] = min(mirror.used[0], cold)
+        x = mx.zeros((1, 2, 256), mx.float16)
+        ids = np.arange(min(cold, 9)*32)
+        got = mirror.gather(0, x, x, mx.array(ids[None]))
+        np.testing.assert_array_equal(np.stack([np.asarray(y) for y in got]), whole[:, ids])
+
+
 def _bank(monkeypatch, predictive, global_lru=False):
     from collections import Counter
     from types import SimpleNamespace

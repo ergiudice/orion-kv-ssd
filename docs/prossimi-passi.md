@@ -228,7 +228,7 @@ Da verificare prima di adottarne uno: se la bozza DFlash-2, addestrata su Qwen4,
 
 | Idea | Risultato loro | Per Orion |
 |---|---|---|
-| [SealKV](https://arxiv.org/abs/2612.02036): togliere da ogni blocco di token la media di ciascun canale, poi comprimere | 2 bit con poca perdita | **in prova.** Le nostre pagine da 32 token si comprimono già una volta sola. A pari spazio l'errore cala del 54% nelle chiavi e del 39% nei valori |
+| [SealKV](https://arxiv.org/abs/2612.02036): togliere da ogni blocco di token la media di ciascun canale, poi comprimere | 2 bit con poca perdita | **integrata** il 1 gennaio ([misure](qwen4.md#kv-compressa-più-precisa-1-gennaio-2027)). A pari spazio l'errore cala del 54% nelle chiavi e del 39% nei valori |
 | Uso degli esperti contato per token e non per passaggio | −6% di letture mancate in un caso, −0,4% in un altro, da solo neutro in velocità | **già fatto** in `active_rows`. Contatori che dimezzano: −0,7% su testi nuovi, scartati |
 | Posti diversi per ogni strato, tabella fissa | −2–3% di letture mancate | **scartati**: −0,2 e −1,5% su testi diversi da quelli usati per la tabella |
 | Saltare la bozza quando conviene (`c0`, costo di un passaggio senza proposte) | +5% in prosa | **già coperto** da `ExactLookup._model` |

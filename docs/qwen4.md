@@ -59,7 +59,7 @@ Il test qui sopra usa il prompt sintetico sul colore. Per ripetere il confronto 
 
 `--scratch-mib 512` guida la dimensione dei blocchi del prefill. La stima tiene conto della memoria disponibile, della larghezza del modello e dei quattro flussi residui. La dimensione effettiva compare nel campo `tile`. Questa stima non pone un tetto all’intero processo. I pesi, le attivazioni trattenute, il file mappato, il comportamento dell’allocatore e gli stati ricorrenti richiedono spazio separato.
 
-`--ssd-bits mixed` comprime le chiavi a 4 bit e i valori a 2 bit. Per ogni pagina ricodifica a 8 bit il sedicesimo dei gruppi di valori da 64 componenti con l’errore quadratico maggiore, almeno un gruppo. I record includono scale, bias, posizioni, CRC e allineamento a 4 KiB. Per cambiare la precisione della KV sono disponibili anche 4, 8 e 16. Il GGUF resta invariato. La quantizzazione mista è approssimata.
+`--ssd-bits mixed` comprime le chiavi a 4 bit e i valori a 2 bit. Nelle pagine da 32 token, quelle predefinite, toglie prima la media di ciascun canale e la conserva a 4 bit ([perché e misure](#kv-compressa-più-precisa-1-gennaio-2027)), poi ricodifica a 8 bit un trentaduesimo dei gruppi di valori da 64 componenti, quelli con l’errore quadratico maggiore. Nelle altre pagine non toglie la media e ricodifica un sedicesimo dei gruppi, almeno uno. I record includono scale, bias, posizioni, CRC e allineamento a 4 KiB. Per cambiare la precisione della KV sono disponibili anche 4, 8 e 16. Il GGUF resta invariato. La quantizzazione mista è approssimata.
 
 I campi `prefill_weight_bytes` e `decode_weight_bytes` separano gli esperti, le matrici dense e le tabelle di embedding. `kv_writes` indica la dimensione del file KV temporaneo alla fine della risposta. `kv_decode_reads` conta i byte richiesti durante la generazione. Le letture logiche dal GGUF possono essere soddisfatte dalla cache del filesystem. Le metriche MLX non comprendono tutti i buffer di processo.
 
@@ -476,7 +476,7 @@ Una lettura per lunghezza. La scrittura a 131.072 e 524.288 è l'ultima di più 
 
 **Risposte.** A 131.072 token stessi token e stessi logits delle risposte salvate il 21 dicembre, 178/178 e 166/166. A 262.144 e 524.288 non esiste un riferimento: le versioni provate danno lo stesso testo fra loro. A 262.144 i dati chiesti sono tutti corretti. **A 524.288 c'è un errore su 18 dati:** la chiave del deposito OR42 è azzurra, la seconda risposta la dice verde come la OR24. La prima risposta, sullo stesso testo, l'aveva detta giusta. Il testo è ripetitivo: non garantisce lo stesso esito su documenti veri.
 
-**L'errore viene dalla KV compressa** (30 dicembre). Stesso testo e stesse domande con la conversazione in FP16 (`bits=16`): 18 dati giusti su 18. È una sola prova, su un solo testo.
+**L'errore viene dalla KV compressa** (30 dicembre). Stesso testo e stesse domande con la conversazione in FP16 (`bits=16`): 18 dati giusti su 18. È una sola prova, su un solo testo. Dal 1 gennaio 2027 la compressione è più precisa e la stessa prova dà 18 su 18 ([misure](#kv-compressa-più-precisa-1-gennaio-2027)).
 
 | 524.288 token, 8 GiB | KV mista, predefinita | KV esatta |
 |---|---|---|
@@ -510,6 +510,28 @@ La copia della KV in RAM oggi lavora solo con il formato misto, quindi quella es
 A 524.288 token due prove per versione, in ordine prima/ora/ora/prima. La velocità cresce del 7% su una domanda e resta uguale sull'altra. A 131.072 i logits sono identici a quelli del 21 dicembre.
 
 **Limiti.** La prima lettura di mezzo milione di token dura quasi 40 minuti. Le copie larghe restano spente oltre 51.200 token. Oltre 524.288 non è stato provato.
+
+## KV compressa più precisa (1 gennaio 2027)
+
+I 32 token di una pagina hanno molto in comune: in ogni canale di chiavi e valori conta quanto ciascuno si scosta dalla media degli altri. Orion ora toglie quella media prima di comprimere, la conserva a 4 bit e la riaggiunge quando legge. Lo spazio viene da metà dei gruppi di valori a 8 bit: **il record resta di 15.488 byte**, come prima. L'idea è di [SealKV](https://arxiv.org/abs/2612.02036), nessun codice preso.
+
+Distanza (KL) fra le probabilità calcolate con la KV compressa e quelle con la KV esatta, sulla stessa continuazione:
+
+| Testo | Prima | Ora | Differenza (intervallo 95%) |
+|---|---|---|---|
+| 131.072 token, codice e documenti veri, 24 richieste | 0,0635 | 0,0432 | −32% (−37, −26), migliorate 23 richieste su 24 |
+| 131.072 token, verbali artificiali, 8 richieste | 0,0579 | 0,0489 | −16% (−36, +14), non conclusiva |
+| 524.288 token, verbali artificiali | 0,0980 | 0,0604 | −38% (−51, −19) |
+| 524.288 token, dati giusti | 17 su 18 | 18 su 18 | torna giusta la chiave OR42 |
+| Tempo per passaggio, 131.072 e 524.288 token | 167,3 e 228,2 ms | 165,3 e 226,5 ms | entro il rumore |
+
+La parola scelta coincide con quella della KV esatta nel 93,8% dei casi sul testo vero, prima nel 92,1%. Resta un'approssimazione. La prima prova a 131.072 token non raggiungeva la soglia fissata, −25%. La seconda, più grande e su testo mai usato, è stata decisa dopo averla vista, con la stessa soglia e una condizione in più.
+
+- **Chat già salvate.** Si riaprono senza rileggere nulla e continuano nel formato di prima (firma `SKVM`, la nuova è `SKVN`). Provato con il modello vero: 12.095 token ripresi, 400 token di risposta identici al motore di prima (`riapre.py`).
+- **Istruzioni iniziali e documenti salvati.** Si rileggono una volta, altrimenti ogni chat nuova di un agente resterebbe nel formato vecchio.
+- **Testo diverso da prima.** A parità di richiesta le risposte possono cambiare rispetto alle versioni precedenti, perché la conversazione è più vicina a quella esatta.
+
+Script e dati in `results/sealkv-31dec/`.
 
 ## Messaggi brevi in una chat aperta
 

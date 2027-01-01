@@ -10,8 +10,31 @@ import numpy as np
 SIZE = 384 << 20
 
 
-@lru_cache(maxsize=1)
-def _kernel():
+def _record(centered):
+    """Where MixedCodec puts the parts of a record, for the kernels."""
+    if not centered:
+        return """
+#define UPGRADES 16
+#define UPGRADED 14400
+#define SCALE 7712
+#define BIAS 7728
+#define WITH_MEAN(x, c) (x)
+"""
+    return """
+#define UPGRADES 8
+#define UPGRADED 14368
+#define SCALE 7440
+#define BIAS 7448
+inline half page_mean(const device uint8_t* p, uint c) {
+    auto h=reinterpret_cast<const device half*>(p);
+    return half((p[14912+c/2]>>(4*(c%2)))&15)*h[7712+c/64]+h[7728+c/64];
+}
+#define WITH_MEAN(x, c) ((x)+page_mean(p, c))
+"""
+
+
+@lru_cache(maxsize=2)
+def _kernel(centered):
     # Fixed record for K4, V2, V8 upgrades. Read only the selected components.
     source = """
     uint t=thread_position_in_grid.x, row=t/512, d=t%512;
@@ -28,25 +51,25 @@ def _kernel():
     auto h=reinterpret_cast<device const half*>(p);
     uint g=ix/64;
     half code=half((p[ix/2]>>(4*(ix%2)))&15);
-    k[t]=code*h[4096+g]+h[4352+g];
+    k[t]=WITH_MEAN(code*h[4096+g]+h[4352+g], d);
     auto upgrades=reinterpret_cast<device const uint*>(p+14336);
     int slot=-1;
-    for(int j=0;j<16;++j) if(upgrades[j]==g)slot=j;
+    for(int j=0;j<UPGRADES;++j) if(upgrades[j]==g)slot=j;
     if(slot>=0){
-        half upgraded=half(p[14400+64*slot+ix%64]);
-        v[t]=upgraded*h[7712+slot]+h[7728+slot];
+        half upgraded=half(p[UPGRADED+64*slot+ix%64]);
+        v[t]=WITH_MEAN(upgraded*h[SCALE+slot]+h[BIAS+slot], 512+d);
     } else {
         half q=half((p[9216+ix/4]>>(2*(ix%4)))&3);
-        v[t]=q*h[6656+g]+h[6912+g];
+        v[t]=WITH_MEAN(q*h[6656+g]+h[6912+g], 512+d);
     }
     """
-    return mx.fast.metal_kernel(name='orion_mixed_qsa',
+    return mx.fast.metal_kernel(name=f'orion_mixed_qsa_{int(centered)}', header=_record(centered),
                                 input_names=['indices','bank','hot','key','value','limits','table'],
                                 output_names=['k','v'],source=source)
 
 
-@lru_cache(maxsize=1)
-def _whole_kernel():
+@lru_cache(maxsize=2)
+def _whole_kernel(centered):
     # The same values as _kernel(), for pages one after the other: a thread
     # does a group of 64, and writes in place in the memory of the prompt.
     source = """
@@ -59,22 +82,23 @@ def _whole_kernel():
     half ks=h[4096+g], kb=h[4352+g], vs=h[6656+g], vb=h[6912+g];
     auto upgrades=reinterpret_cast<device const uint*>(p+14336);
     int slot=-1;
-    for(int j=0;j<16;++j) if(upgrades[j]==g)slot=j;
+    for(int j=0;j<UPGRADES;++j) if(upgrades[j]==g)slot=j;
     for(uint j=0;j<64;++j){
-        uint ix=g*64+j;
+        uint ix=g*64+j, c=(g/128)*256+(g%4)*64+j;     // c: the channel
         half code=half((p[ix/2]>>(4*(ix%2)))&15);
-        ko[j]=code*ks+kb;
+        ko[j]=WITH_MEAN(code*ks+kb, c);
         if(slot>=0){
-            half upgraded=half(p[14400+64*slot+j]);
-            vo[j]=upgraded*h[7712+slot]+h[7728+slot];
+            half upgraded=half(p[UPGRADED+64*slot+j]);
+            vo[j]=WITH_MEAN(upgraded*h[SCALE+slot]+h[BIAS+slot], 512+c);
         } else {
             half q=half((p[9216+ix/4]>>(2*(ix%4)))&3);
-            vo[j]=q*vs+vb;
+            vo[j]=WITH_MEAN(q*vs+vb, 512+c);
         }
     }
     if(t==0) done[0]=1;
     """
-    return mx.fast.metal_kernel(name='orion_mixed_whole', input_names=['records', 'k', 'v', 'limits'],
+    return mx.fast.metal_kernel(name=f'orion_mixed_whole_{int(centered)}', header=_record(centered),
+                                input_names=['records', 'k', 'v', 'limits'],
                                 output_names=['done'], source=source)
 
 
@@ -99,7 +123,7 @@ def whole_pages(cache, layer, pages, k, v, batch=1024):
         finally:
             if working is not None:
                 mx.eval(working)    # it writes in k and v: never leave it behind
-        working = _whole_kernel()(
+        working = _whole_kernel(store.codec.centered)(
             inputs=[room, k, v, mx.array([store.record_bytes, store.header.size, first*32], mx.int32)],
             grid=(some*256, 1, 1), threadgroup=(256, 1, 1), output_shapes=[(1,)], output_dtypes=[mx.uint32])[0]
         mx.async_eval(working)
@@ -211,7 +235,7 @@ class MixedMirror:
         if not isinstance(self.packed[layer], mx.array):
             self.packed[layer] = mx.array(self.packed[layer])
         count = indices.size
-        mixed = _kernel()(inputs=[indices.astype(mx.int32),self.packed[layer],
+        mixed = _kernel(self.cache.store.codec.centered)(inputs=[indices.astype(mx.int32),self.packed[layer],
                                   mx.array(self.cache.hot[layer]),key,value,
                                   mx.array([pos,cold,self.cache.slots,int(moved)],mx.int32),
                                   mx.array(table)],

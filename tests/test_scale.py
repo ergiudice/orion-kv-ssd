@@ -28,6 +28,17 @@ def test_finer_vote_limit_respects_pinned_and_top_pages():
     assert len(idx.select(0, np.zeros((1, 1, 8), 'f2'), 1.)) == 64
 
 
+def test_centered_pages_cost_the_same_and_lose_less():
+    shape = (2, 2, 32, 256)
+    rng = np.random.default_rng(7)
+    x = (rng.standard_normal(shape) + 3*rng.standard_normal((2, 2, 1, 256))).astype('f2')
+    new, old = MixedCodec(shape), MixedCodec(shape, centered=False)
+    assert new.centered and new.size == old.size == 15488
+    lost = [((np.asarray(c.decode(c.encode(x))) - x.astype('f4'))**2).sum((1, 2, 3)) for c in (new, old)]
+    assert (lost[0] < .6*lost[1]).all()
+    assert not MixedCodec((2, 1, 16, 128)).centered
+
+
 def test_mixed_roundtrip_and_promotion():
     shape = (2, 2, 32, 256)
     x = np.random.default_rng(42).standard_normal(shape).astype('f2')

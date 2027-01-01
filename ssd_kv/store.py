@@ -28,7 +28,9 @@ class PageStore:
             from .codec import ColdCodec, MixedCodec
             self.codec = MixedCodec(self.shape) if ssd_bits == "mixed" else ColdCodec(self.shape, ssd_bits)
         self.payload_bytes = self.codec.size if self.codec else self.page_bytes
-        self.magic = {16: b"SKV1", 8: b"SKV8", 4: b"SKV4", "mixed": b"SKVM"}[ssd_bits]
+        self.magic = {16: b"SKV1", 8: b"SKV8", 4: b"SKV4", "mixed": b"SKVN"}[ssd_bits]
+        if ssd_bits == "mixed" and not self.codec.centered:
+            self.magic = b"SKVM"
         self.record_bytes = (self.header.size + self.payload_bytes + 4095) // 4096 * 4096
         self.limit = disk_bytes
         self.written = self.read_bytes = self.read_calls = 0
@@ -63,6 +65,12 @@ class PageStore:
         end = self.base_bytes + length
         if self.written != self.base_bytes or length < 0 or end > self.limit:
             raise ValueError("Archivio KV non vuoto o troppo grande")
+        if (self.bits == "mixed" and self.codec.centered and length and not self.written
+                and os.pread(source.fileno(), 4, start) == b"SKVM"):
+            # Saved before the pages were centered. It goes on as it was: the
+            # record is as long, and packing it again would add to its error.
+            from .codec import MixedCodec
+            self.codec, self.magic = MixedCodec(self.shape, centered=False), b"SKVM"
         part = os.fdopen(os.dup(source.fileno()), "rb", buffering=0)
         self.snapshot = self.snapshot or part
         self.parts.append((self.base_bytes, end, part, start))
