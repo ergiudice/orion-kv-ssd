@@ -17,6 +17,30 @@ orion() { MallocLargeCache=0 exec .venv/bin/python -m "$@"; }
 # gateway.sock non basta: dopo una chiusura forzata il file resta.
 comando=hermes
 hermes_attivo() { "$comando" gateway status 2>/dev/null | grep -q "Gateway is running"; }
+json() { [[ -f "$1" ]] && plutil -extract "$2" raw -o - "$1" 2>/dev/null; }
+
+# Il servizio di Hermes parte da qui, non dall'app. Affidato a launchd può restare in attesa, e
+# chiederebbe a macOS un permesso suo per leggere Scrivania e Documenti: così usa quelli del Terminale.
+servizio_hermes() {
+    # Quello che l'app ha già affidato a launchd, avviato o in attesa, si chiude e si sostituisce.
+    for vecchio in ${(f)"$(launchctl list | awk '$3 ~ /^com\.nousresearch\.hermes\.runtime\./ {print $3}')"}; do
+        launchctl bootout "gui/$UID/$vecchio" 2>/dev/null
+        for i in {1..30}; do launchctl list "$vecchio" >/dev/null 2>&1 || break; sleep .5; done
+    done
+    # L'app si aggiorna da sola: un servizio di un'altra versione lo chiuderebbe lei, restando su «loading».
+    if hermes_attivo; then
+        sua=$(json "$app/Contents/Resources/agent-payload/manifest.json" ref)
+        accesa=$(json "$stato" code_sha)
+        if [[ "$comando" == "$suo" && -n "$sua" && "$accesa" != "$sua" ]]; then
+            "$comando" gateway stop >/dev/null 2>&1
+            for i in {1..20}; do hermes_attivo || break; sleep .5; done
+        fi
+    fi
+    hermes_attivo && return
+    "$comando" gateway run --quiet >/dev/null 2>&1 </dev/null &
+    servizio=$!
+    for i in {1..40}; do hermes_attivo && break; sleep .5; done
+}
 
 echo "Orion KV-SSD"
 echo
@@ -140,8 +164,7 @@ elif [[ "$modo" == 4 ]]; then
 elif [[ "$modo" == 5 ]]; then
     nome="orion-$model"
     [[ "$model" == qwen4 ]] && nome+=-nothink
-    # L'app ha dentro il suo Hermes e si aggiorna da sola. Se trova il servizio di un'altra versione, per
-    # esempio quella del Terminale, lo chiude, lo affida a launchd e può restare su «loading».
+    # L'app ha dentro il suo Hermes, di solito diverso da quello del Terminale: serve la stessa versione.
     suo="$app/Contents/Resources/agent-payload/bin/hermes"
     [[ -x "$suo" ]] && comando="$suo"
     # Solo se Hermes usa già Orion: un altro fornitore scelto dall'utente resta com'è.
@@ -150,28 +173,26 @@ elif [[ "$modo" == 5 ]]; then
     else
         d "Hermes non è collegato a Orion: segui docs/server.md, «Hermes Agent»." "Hermes is not connected to Orion: see docs/en/server.md, 'Hermes Agent'."
     fi
-    # Il servizio di Hermes parte da qui, non dall'app. Affidato a launchd può restare in attesa, e
-    # chiederebbe a macOS un permesso suo per leggere Scrivania e Documenti: così usa quelli del Terminale.
-    # Quello che l'app ha già affidato a launchd, avviato o in attesa, si chiude e si sostituisce.
-    for vecchio in ${(f)"$(launchctl list | awk '$3 ~ /^com\.nousresearch\.hermes\.runtime\./ {print $3}')"}; do
-        launchctl bootout "gui/$UID/$vecchio" 2>/dev/null
-        for i in {1..30}; do launchctl list "$vecchio" >/dev/null 2>&1 || break; sleep .5; done
-    done
-    if [[ "$comando" == "$suo" ]] && hermes_attivo && ! pgrep -f "agent-payload/.*gateway run" >/dev/null; then
-        "$comando" gateway stop >/dev/null 2>&1     # di un'altra versione: l'app lo chiuderebbe comunque
-        for i in {1..20}; do hermes_attivo || break; sleep .5; done
-    fi
-    if ! hermes_attivo; then
-        "$comando" gateway run --quiet >/dev/null 2>&1 </dev/null &
-        servizio=$!
-        trap 'kill -TERM $server $servizio 2>/dev/null; wait $server $servizio 2>/dev/null; rm -f "$log"' EXIT
-        for i in {1..40}; do hermes_attivo && break; sleep .5; done
-    fi
+    stato="${HERMES_HOME:-$HOME/.hermes}/gateway_state.json" servizio=""
+    trap 'kill -TERM $server $servizio 2>/dev/null; wait $server $servizio 2>/dev/null; rm -f "$log"' EXIT
+    servizio_hermes
     open "$app"
     echo
     [[ -n "$model" ]] && d "Hermes parte con $nome." "Hermes starts with $nome."
     d "Nell'app puoi scegliere qualsiasi modello di Orion: il cambio avviene al messaggio successivo." "In the app you can choose any Orion model: it changes at the next message."
     d "Lascia aperta questa finestra mentre lavori. Ctrl-C per chiudere Orion." "Keep this window open while you work. Ctrl-C closes Orion."
+    # Dopo un aggiornamento l'app riavvia il servizio per conto suo: se dopo mezzo minuto non c'è, lo si rimette.
+    assente=0
+    while kill -0 $server 2>/dev/null; do
+        sleep ${ORION_PAUSA:-10}
+        pid=$(json "$stato" pid)
+        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null || ! pgrep -xq "${app:t:r}"; then
+            assente=0
+        elif (( ++assente >= 3 )); then
+            servizio_hermes
+            assente=0
+        fi
+    done
     wait $server
 else
     echo
