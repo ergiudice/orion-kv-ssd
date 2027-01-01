@@ -63,6 +63,16 @@ Il test qui sopra usa il prompt sintetico sul colore. Per ripetere il confronto 
 
 I campi `prefill_weight_bytes` e `decode_weight_bytes` separano gli esperti, le matrici dense e le tabelle di embedding. `kv_writes` indica la dimensione del file KV temporaneo alla fine della risposta. `kv_decode_reads` conta i byte richiesti durante la generazione. Le letture logiche dal GGUF possono essere soddisfatte dalla cache del filesystem. Le metriche MLX non comprendono tutti i buffer di processo.
 
+## Varianti che condividono gli esperti
+
+Alcuni modelli derivati da Qwen4 cambiano solo una parte dei pesi. Swift-Qwen4, per esempio, cambia le sole matrici di attenzione. Dal 1 gennaio 2027 il server li carica con un GGUF piccolo sopra quello normale:
+
+```sh
+.venv/bin/python -m ssd_kv.server --model qwen4 --variant FILE.gguf
+```
+
+Il file contiene solo le matrici diverse, con gli stessi nomi e le stesse forme. Tutto il resto, esperti compresi, si legge dal GGUF di base. Una matrice sconosciuta, di forma diversa o di un esperto ferma l'avvio con un errore. Le chat e le istruzioni salvate di una variante restano separate da quelle del modello di base. Con Swift il file pesa 1 GB. [Prova di Swift](prossimi-passi.md#swift-qwen4-stessi-esperti-meno-ragionamento): più rapido, non dimostrato altrettanto bravo, quindi non è il predefinito.
+
 ## Altri modelli
 
 Per i modelli densi del percorso standard le nuove opzioni sono facoltative.

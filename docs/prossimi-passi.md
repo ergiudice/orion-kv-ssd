@@ -252,7 +252,17 @@ Quindi: **più rapido sì, più bravo non dimostrato.**
 
 **La parte interessante.** Nella stessa discussione due persone hanno confrontato i pesi: cambia solo l'attenzione. Esperti, router, tabelle e uscita sono identici a Qwen4. Nel [GGUF Q4_K_M degli autori](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF) l'attenzione pesa 1,37 GB in Q8_0 (nostro conteggio), contro 0,82 GB della nostra in Q4_K.
 
-**Idea per Orion: varianti che condividono gli esperti.** Un file piccolo con le sole matrici diverse, letto sopra il GGUF che c'è già: una variante costa circa 1,4 GB su disco invece di 35, e gli esperti in RAM restano validi cambiando variante. Da risolvere: l'attenzione in Q8_0 occupa più RAM, e la prova deve separare l'effetto di Swift da quello della precisione più alta.
+**Varianti che condividono gli esperti, integrate il 1 gennaio 2027.** Un file piccolo con le sole matrici diverse, letto sopra il GGUF che c'è già: una variante costa 1 GB su disco invece di 35. [Come si usa](qwen4.md#varianti-che-condividono-gli-esperti).
+
+**Swift provato in Orion**, sola attenzione convertita in Q6_K, sforzo «low», temperatura 0, regole scritte prima (`results/idee-1gen/piano.md`):
+
+| | Qwen4 | Swift |
+|---|---:|---:|
+| 24 compiti da agente | 22 in 724 s | 22 in 623 s |
+| 12 compiti difficili | 6 in 3.162 s | 5 in 1.966 s |
+| Totale | 28 su 36 in 3.886 s | 27 su 36 in 2.590 s (−33%) |
+
+**Resta un'opzione.** Per diventare il predefinito doveva risolverne almeno 28. Un compito di differenza può essere caso, e sui 12 difficili i due ne risolvono in gran parte di diversi: 2 in comune. I 24 compiti di Qwen4 sono stati misurati con il motore del 28–30 dicembre, quindi lì il confronto dei tempi è indicativo. Sui 12 difficili, stesso motore: −38% di tempo, −43% di parole. La nostra attenzione è Q4_K e quella di Swift Q6_K: una parte della differenza può venire dalla precisione.
 
 ### Altri modelli
 

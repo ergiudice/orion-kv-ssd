@@ -32,6 +32,8 @@ Try `.venv/bin/python -m ssd_kv.document --model llama8 --adaptive-context` for 
 
 For paraphrases, use `--semantic-context` instead of `--adaptive-context`. This optional CLI mode retains all history while it fits. On overflow MiniLM scans the original exchanges in the temporary SQLite archive. JevStyle can add evidence to the protected turns. Both run locally in a separate environment and exit before generation. They add temporary memory and latency, can miss details and can cause a request to be refused. [Setup commands and limits, in Italian](docs/prefill.md#minilm-e-jevstyle).
 
+**Variants.** A model derived from Qwen4 that changes only part of the weights loads as a small file on top of the usual one: `--variant FILE.gguf`. [How it works](docs/qwen4.md#varianti-che-condividono-gli-esperti) (Italian).
+
 **Images.** With Qwen4 the server also reads screenshots, photos and documents, loading the vision encoder only when an image arrives. [How to enable it](docs/server.md#immagini) (Italian).
 
 **Dory2.0 4B.** A small NVIDIA model that runs its middle layers one to four times. With two loops it writes 26 tokens per second on average, with four 20, in less than 8 GiB. Quality is still being measured. [Notes](docs/dory.md) (Italian).

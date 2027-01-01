@@ -24,6 +24,8 @@ Per provare il recupero dei turni precedenti usa `.venv/bin/python -m ssd_kv.doc
 
 Per cercare anche parafrasi prova `--semantic-context` al posto di `--adaptive-context`. Finché la chat entra, Orion la mantiene completa. Al limite, MiniLM cerca negli scambi originali e JevStyle può aggiungere fonti. I due modelli girano in locale in un ambiente separato. Aumentano temporaneamente la memoria e la latenza, e possono perdere dettagli. [Installazione e limiti](docs/prefill.md#minilm-e-jevstyle).
 
+**Varianti.** Un modello derivato da Qwen4 che cambia solo una parte dei pesi si carica con un file piccolo sopra quello normale: `--variant FILE.gguf`. [Come funziona](docs/qwen4.md#varianti-che-condividono-gli-esperti).
+
 **Immagini.** Con Qwen4 il server legge anche schermate, foto e documenti, caricando il pezzo per la vista solo quando arriva un'immagine. [Come si attiva](docs/server.md#immagini).
 
 **Dory2.0 4B.** Modello piccolo di NVIDIA che ripassa i suoi strati da 1 a 4 volte. A 2 giri scrive in media 26 token al secondo, a 4 giri 20, in meno di 8 GiB. Qualità ancora in corso di misura. [Note](docs/dory.md).
