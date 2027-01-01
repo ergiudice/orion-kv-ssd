@@ -27,8 +27,10 @@ On a Mac with an M4 chip and 24 GB of memory, Orion runs **Qwen4 35B, a 37 GB mo
 
 - **Large models in little memory.** Mixture-of-experts models such as Qwen4 read from the SSD only the experts each word needs.
 - **Very long conversations.** The conversation memory (KV cache) lives on the SSD in compressed form. New messages do not reread what came before.
+- **Context that grows by itself.** There is no window to choose in advance: the conversation grows on the SSD while memory stays within the budget. From 131,072 to 524,288 tokens the peak goes from 7.66 to 7.96 GiB.
 - **Fast drafts, checked.** A small model proposes the next words and the large one verifies every one of them. At temperature 0 the text stays the same, token for token.
-- **Coding agents.** An OpenAI-compatible local server with streaming, tool calls and separate reasoning. Used with [Hermes Agent](docs/en/server.md#hermes-agent) and [OpenCode](docs/en/server.md#opencode).
+- **Coding agents.** An OpenAI-compatible local server with streaming, tool calls and separate reasoning. Used with [OpenCode](docs/en/server.md#opencode) and Hermes Agent.
+- **Hermes Agent, from its own app.** [Connected once](docs/en/server.md#hermes-agent), you pick the Orion model from the menu in Hermes: Orion loads it at the next message and frees the memory after 30 minutes without requests.
 - **Resume after a restart.** A saved 7,100-token conversation resumes in 5 seconds instead of 40.
 - **Images.** With Qwen4 the server reads screenshots, photos and documents. The vision part loads only when an image arrives.
 - **Protection from endless loops.** Orion closes a reasoning that goes round in circles, and ends the turn of an agent that keeps repeating the same action.
