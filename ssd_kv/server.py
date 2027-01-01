@@ -956,14 +956,64 @@ def _show(value):
     return value
 
 
+def _type(schema, defs, depth=0):
+    """One JSON type for a parameter, or None when its schema leaves a choice."""
+    if not isinstance(schema, dict) or depth > 8:
+        return None
+    if ref := schema.get("$ref"):
+        return _type(defs.get(str(ref).rsplit("/", 1)[-1]), defs, depth+1)
+    kinds = schema.get("type")
+    if kinds is None:
+        if some := schema.get("anyOf") or schema.get("oneOf") or schema.get("allOf"):
+            kinds = [_type(x, defs, depth+1) for x in some]
+        elif values := schema.get("enum") or ("const" in schema and [schema["const"]]):
+            kinds = [{bool: "boolean", int: "integer", float: "number", str: "string",
+                      type(None): "null"}.get(type(v)) for v in values]
+    kinds = {kinds} if isinstance(kinds, str) else set(kinds or [None])
+    if len(kinds) > 1:
+        kinds.discard("null")
+    if kinds == {"integer", "number"}:
+        return "number"
+    return kinds.pop() if len(kinds) == 1 else None
+
+
+def _typed(tools):
+    """The tools with one plain type for each parameter. MLX-LM's parser reads
+    only "type": a number that may be missing, which Pydantic and many MCP
+    servers write as anyOf, reached the agent as text and was refused."""
+    out = []
+    for tool in tools or []:
+        func = tool.get("function") or {}
+        schema = func.get("parameters") or {}
+        if not isinstance(schema.get("properties"), dict):
+            out.append(tool)
+            continue
+        defs = {**(schema.get("definitions") or {}), **(schema.get("$defs") or {})}
+        plain = {}
+        for name, value in schema["properties"].items():
+            kind = _type(value, defs)
+            plain[name] = ({"type": kind} if kind else value if not isinstance(value, dict)
+                           else {k: v for k, v in value.items() if k != "type"})
+        out.append({**tool, "function": {**func, "parameters": {**schema, "properties": plain}}})
+    return out or None
+
+
 def parse_tools(tok, blocks, tools):
-    calls = []
+    calls, typed = [], _typed(tools)
     for text in blocks:
         hidden = _hide(text, tools)
         try:
-            parsed = tok.tool_parser(hidden, tools)
+            parsed = tok.tool_parser(hidden, typed)
         except (ValueError, KeyError, json.JSONDecodeError):
-            continue  # truncated or malformed: dropped, as MLX-LM does
+            # A value that does not fit its type, as "ten" for a number: the
+            # agent gets it as written, and its refusal tells the model what to
+            # correct. Dropped, the turn ended without a word.
+            try:
+                parsed = tok.tool_parser(hidden, None) if typed and "</function>" in hidden else None
+            except (ValueError, KeyError, json.JSONDecodeError):
+                parsed = None
+            if parsed is None:
+                continue  # truncated or malformed: dropped, as MLX-LM does
         for call in parsed if isinstance(parsed, list) else [parsed]:
             call = _show(call) if hidden != text else dict(call)
             args = call.get("arguments", {})

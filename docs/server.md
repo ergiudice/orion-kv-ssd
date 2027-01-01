@@ -120,6 +120,8 @@ I ragionamenti dei turni passati restano nella conversazione se il programma li 
 
 Un file che contiene `</parameter>` ora viene scritto intero. Prima il testo si fermava lì, senza avviso.
 
+**Argomenti con il tipo giusto (1 gennaio 2027).** Molti strumenti, compresi quelli MCP, dichiarano un parametro come «numero oppure vuoto» (`anyOf`, `$ref`, elenchi di valori). Prima il numero arrivava all'agente come testo, e poteva essere rifiutato. Ora `_typed` in `server.py` ricava il tipo. Se il modello scrive un valore sbagliato, per esempio «dieci» dove serve un numero, la chiamata arriva lo stesso com'è scritta: l'agente la rifiuta e il modello può correggersi. Prima spariva e il turno finiva senza spiegazioni. Su 1.602 chiamate registrate nelle nostre prove non cambia nulla.
+
 ## Ragionamenti che non finiscono
 
 Con il ragionamento acceso Qwen4 a volte ricontrolla la stessa bozza fino al limite di token, e la risposta non arriva. Dal 30 dicembre 2026 Orion chiude il ragionamento (`ssd_kv/brake.py`) in due casi:

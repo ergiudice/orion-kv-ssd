@@ -802,3 +802,27 @@ def test_the_kept_answer_on_loops_is_not_shared():
     first.append(dict(role="assistant", content="x"))   # as prepare() does
     assert mark_loops(said) == (said, None) and now is None
     assert mark_loops(said + [dict(role="user", content="e poi?")])[0][-1]["content"] == "e poi?"
+
+
+def test_arguments_take_the_type_the_tool_declares():
+    from types import SimpleNamespace
+    from mlx_lm.tool_parsers import qwen3_coder
+    null = {"type": "null"}
+    fields = dict(maybe={"anyOf": [{"type": "integer"}, null]}, flag={"anyOf": [{"type": "boolean"}, null]},
+                  words={"type": ["string", "null"]}, many={"anyOf": [{"type": "array"}, null]},
+                  ref={"$ref": "#/$defs/Size"}, choice={"enum": [1, 2]}, mixed={"type": ["integer", "number"]},
+                  either={"anyOf": [{"type": "string"}, {"type": "array"}]}, plain={"type": "integer"}, free={})
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {
+        "type": "object", "properties": fields, "$defs": {"Size": {"type": "number"}}}}}]
+
+    def call(**given):
+        text = "<function=f>\n" + "".join(f"<parameter={k}>\n{v}\n</parameter>\n" for k, v in given.items())
+        found = parse_tools(SimpleNamespace(tool_parser=qwen3_coder.parse_tool_call), [text + "</function>"], tools)
+        return json.loads(found[0]["function"]["arguments"])
+    assert call(maybe="7", flag="true", words="900", many='["a"]', ref="1.5", choice="2", mixed="2.5") == dict(
+        maybe=7, flag=True, words="900", many=["a"], ref=1.5, choice=2, mixed=2.5)
+    assert call(maybe="null", either="900", plain="3", free="900") == dict(maybe=None, either="900", plain=3, free="900")
+    assert call(either='["a"]') == dict(either=["a"])
+    # A wrong value reaches the agent as written, instead of ending the turn in silence.
+    assert call(plain="ten", words="x") == dict(plain="ten", words="x")
+    assert fields["maybe"] == {"anyOf": [{"type": "integer"}, null]}
