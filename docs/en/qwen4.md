@@ -36,7 +36,20 @@ The compressed conversation is an approximation. Compared with the exact one on 
 
 ## Which file to use
 
-The installer downloads the Q4_K_M file of [lmstudio-community](https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF), made from the original Qwen4. We checked that Orion reads its format and its checksum is fixed, but we have not yet run the full file. Our measurements were made with a community version of the same structure, so the answers can differ.
+### The file the installer downloads
+
+The installer downloads the Q4_K_M file of [lmstudio-community](https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF), made from the original Qwen4. Our full measurements were made with a community version of the same structure, so the answers can differ. On 1 January 2027 we downloaded the original with the installer's script and compared the two:
+
+| | Original | Version we measured |
+|---|---:|---:|
+| Writing, short chats (median of 3) | 15.6 tok/s | 15.9 tok/s |
+| Reading 131,072 tokens | 7 min 23 s | 7 min 27 s |
+| Writing at 131,072 tokens, two answers | 15.5 and 13.6 tok/s | 14.9 and 15.1 tok/s |
+| Peak memory at 131,072 tokens | 7.55 GiB | 7.59 GiB |
+| Questions about images | 12 of 12 | 11 of 12 |
+| Everyday agent tasks | 23 of 24, 902 s | 22 of 24, 650 s |
+
+The original took longer on the agent tasks because it reasoned more in three of them. We also asked it for a command-line expense tracker: it works, but it accepted `nan` as an amount and did not apply a limit when the same category was written with different capitals. Not repeated with this file: the 12 hard tasks, the 160 questions, a website and contexts beyond 131,072 tokens.
 
 To use another file with the same structure: `--gguf FILE`. The experts must be in Q4_K or Q6_K. Files split in several parts are not supported.
 

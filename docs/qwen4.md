@@ -73,6 +73,27 @@ Alcuni modelli derivati da Qwen4 cambiano solo una parte dei pesi. Swift-Qwen4, 
 
 Il file contiene solo le matrici diverse, con gli stessi nomi e le stesse forme. Tutto il resto, esperti compresi, si legge dal GGUF di base. Una matrice sconosciuta, di forma diversa o di un esperto ferma l'avvio con un errore. Le chat e le istruzioni salvate di una variante restano separate da quelle del modello di base. Con Swift il file pesa 1 GB. [Prova di Swift](prossimi-passi.md#swift-qwen4-stessi-esperti-meno-ragionamento): più rapido, non dimostrato altrettanto bravo, quindi non è il predefinito.
 
+## Il file scaricato dall'installazione, 1 gennaio 2027
+
+`scripts/models.py qwen4` scarica il Q4_K_M di [lmstudio-community](https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF), fatto dal Qwen4 originale. Le altre misure di questo documento vengono da una versione della comunità con la stessa struttura. Scaricato con lo script su una cache vuota (36,1 GB, impronta giusta), aperto da `Start Orion.command` e confrontato con lo stesso motore, 8 GiB, temperatura 0:
+
+| | Originale | Versione misurata |
+|---|---:|---:|
+| Scrittura, chat brevi, mediana di tre prove alternate | 15,60 tok/s | 15,92 tok/s |
+| Token accettati per giro | 1,47 | 1,77 |
+| Tempo per giro, mediana | 94,2 ms | 111,2 ms |
+| Lettura di 131.072 token | 442,6 s | 446,7 s |
+| Scrittura a 131.072 token, due risposte | 15,5 e 13,6 tok/s | 14,9 e 15,1 tok/s |
+| Picco a 131.072 token | 7,55 GiB | 7,59 GiB |
+| 12 domande su immagini | 12 | 11 (31 dicembre) |
+| 24 compiti da agente | 23 giusti, 902 s | 22 giusti, 650 s |
+| Programma per le spese di casa | 13 controlli su 15, 618 s | 15 su 15, 596 s |
+
+- **Dati lontani:** a 131.072 token nessun valore sbagliato nelle due risposte, con entrambi i file.
+- **Compiti più lenti:** 10.673 token contro 6.316. Quasi tutta la differenza viene da tre compiti in cui l'originale ragiona più a lungo. Una sola prova per versione.
+- **Difetti del programma, verificati a mano:** accetta `nan` e `inf` come importi e tratta «cibo» e «Cibo» come categorie diverse, quindi il limite superato non viene segnalato.
+- **Non provati con questo file:** 12 compiti difficili, 160 domande, un sito, contesti oltre 131.072 token.
+
 ## Altri modelli
 
 Per i modelli densi del percorso standard le nuove opzioni sono facoltative.

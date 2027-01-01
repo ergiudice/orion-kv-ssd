@@ -113,7 +113,7 @@ Per collegare un programma compatibile con le API di OpenAI, avvia il server e u
 - Funziona solo sui Mac con chip Apple ed è stato misurato su un solo M4.
 - Gestisce una richiesta alla volta.
 - La prima lettura di un testo lunghissimo richiede minuti.
-- I risultati di Qwen4 vengono da una versione del modello fatta dalla comunità. L'installazione scarica l'originale, nello stesso formato: Orion lo apre, ma il file intero non è ancora stato provato.
+- I risultati di Qwen4 vengono da una versione del modello fatta dalla comunità. L'installazione scarica l'originale. In una [prova più breve](docs/qwen4.md#il-file-scaricato-dallinstallazione-1-gennaio-2027) è andato quasi alla stessa velocità e nella stessa memoria, fino a 131.072 token. I compiti più difficili non sono stati ripetuti con quel file.
 - La conversazione compressa è una piccola approssimazione, scelta perché molto più veloce. C'è anche una modalità esatta: 2,8 tok/s a 524.288 token.
 - Con due conversazioni lunghe aperte insieme, una sessione da agente è arrivata a 9,2 GiB.
 - Le conversazioni salvate restano sul Mac **non cifrate**. `--no-chats` e `--no-memory` le disattivano.

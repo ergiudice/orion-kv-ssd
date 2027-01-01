@@ -113,7 +113,7 @@ To connect any program that speaks the OpenAI API, start the server and use `htt
 - It runs only on Apple Silicon and has been measured on a single M4 Mac.
 - It serves one request at a time.
 - The first read of a very long text takes minutes.
-- The Qwen4 results come from a community version of the model. The installer downloads the original, in the same format: Orion opens it, but we have not yet run the full file.
+- The Qwen4 results come from a community version of the model. The installer downloads the original. In a [shorter check](docs/en/qwen4.md#the-file-the-installer-downloads) it ran at about the same speed and within the same memory, up to 131,072 tokens. The harder tasks were not repeated with it.
 - The compressed conversation is a small approximation, chosen because it is much faster. An exact mode is available: 2.8 tok/s at 524,288 tokens.
 - With two long conversations open together, an agent session reached 9.2 GiB.
 - Saved conversations stay on your Mac **unencrypted**. `--no-chats` and `--no-memory` turn them off.
