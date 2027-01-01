@@ -16,6 +16,7 @@ from .__main__ import _bytes, mib
 from .adapter import Session
 from .model import load_local
 from .conversation import Conversation
+from .lang import LEAVE, say
 from .prefix import SharedPrefix
 
 
@@ -195,10 +196,9 @@ def main():
         active = []
         while True:
             if sys.stdin.isatty():
-                print("\nDomanda (esci per chiudere) > " if interactive else
-                      "Domanda (esci per chiudere) > ", end="", file=sys.stderr, flush=True)
+                print(("\n" if interactive else "") + say("Domanda (esci per chiudere) > ", "Question (exit to close) > "), end="", file=sys.stderr, flush=True)
             line = sys.stdin.readline()
-            if not line or line.strip().lower() == "esci":
+            if not line or line.strip().lower() in LEAVE:
                 break
             if not line.strip():
                 continue
@@ -220,7 +220,7 @@ def main():
             suffix = encode((between if more else joint) + question)
             decision = {}
             if not args.chat and len(suffix)+args.tokens > args.suffix:
-                print("Domanda troppo lunga per --suffix", file=sys.stderr)
+                print(say("Domanda troppo lunga per --suffix", "Question too long for --suffix"), file=sys.stderr)
                 continue
             if args.chat:
                 if archive:
@@ -240,7 +240,8 @@ def main():
                               file=sys.stderr)
                 ids = history + suffix
                 if len(ids) + args.tokens > len(prefix) + args.suffix:
-                    print("Conversazione piena: limite di contesto o SSD raggiunto", file=sys.stderr)
+                    print(say("Conversazione piena: limite di contesto o SSD raggiunto",
+                              "Conversation full: context or SSD limit reached"), file=sys.stderr)
                     continue
                 if index is not None and index.error is None:
                     # Preserve the chat tokenizer's exact boundaries.
@@ -290,7 +291,7 @@ def main():
             if live:
                 live.show(out, end=True)
                 if len(out) == args.tokens:
-                    print("[risposta interrotta al limite di --tokens]", file=sys.stderr)
+                    print(say("[risposta interrotta al limite di --tokens]", "[answer cut at the --tokens limit]"), file=sys.stderr)
                 continue
             print(answer, flush=True)
             print(json.dumps(dict(reused=len(prefix), suffix=len(suffix), first_s=first,

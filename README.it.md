@@ -91,18 +91,16 @@ Le altre famiglie richiedono un adattatore. I pesi dei modelli non sono inclusi 
 
 ## Installazione
 
-Servono un Mac con chip Apple, Python 3.11 e [uv](https://docs.astral.sh/uv/). Questi comandi installano Orion e lo provano con un modello piccolissimo:
+Serve un Mac con chip Apple. Scarica il progetto:
 
 ```sh
 git clone https://github.com/ergiudice/orion-kv-ssd.git
-cd orion-kv-ssd
-uv venv --python 3.11 .venv
-uv pip install -r requirements.lock
-sh scripts/download_smol.sh
-printf '%s' 'What is the capital of France?' | .venv/bin/python -m ssd_kv --prefetch --tokens 16
 ```
 
-Poi aggiungi un modello più grande ([dove va messo](docs/guida.md#quale-modello)) e apri **Avvia Orion.command** dal Finder: propone la chat nel Terminale, OpenCode, Hermes Agent o il server. [Guida breve](docs/guida.md)
+1. Apri **Installa Orion.command** dal Finder. Prepara tutto dentro la cartella del progetto e chiede quali modelli scaricare: da 0,3 GB, solo per provare, a circa 37 GB per Qwen4.
+2. Apri **Avvia Orion.command** per la chat nel Terminale, OpenCode, Hermes Agent o il server.
+
+[Guida breve](docs/guida.md)
 
 Per collegare un programma compatibile con le API di OpenAI, avvia il server e usa `http://127.0.0.1:8080/v1`:
 

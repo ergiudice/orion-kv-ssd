@@ -1,5 +1,11 @@
 # Guida breve
 
+[English](en/guide.md)
+
+## Installazione
+
+Apri **Installa Orion.command** dal Finder. Prepara Python e le librerie dentro la cartella del progetto, controlla la GPU e chiede quali modelli scaricare. Ogni file viene confrontato con la sua impronta. Se lo scaricamento si interrompe, riaprendolo riprende da dove era. Per aggiungere un modello in seguito: `.venv/bin/python scripts/models.py`.
+
 ## Avvio
 
 Apri **Avvia Orion.command** dal Finder. Compaiono solo i modelli presenti sul Mac. Scegli il modello, poi:
@@ -19,11 +25,11 @@ Mac M4 con 24 GiB. I tempi variano con la memoria occupata dalle altre app.
 | Modello | Per cosa | Velocità indicativa | Dove deve stare |
 |---|---|---|---|
 | Defiant 9B | Agenti e uso quotidiano | circa 10 token/s, 4 con 30.000 token di conversazione, 30–80 quando riscrive testo già presente | `.models/defiant`, [note](selezione.md) |
-| Qwen4 35B | Risposte più curate | 3–12 token/s, circa 4–8 s per messaggi nuovi da 300 a 1.400 token, 16 s per 4.000 | GGUF Q4_K_M nella cache di Hugging Face, tokenizzatore con `sh scripts/download_qwen_tokenizer.sh`, facoltativo ma consigliato il [modello ausiliario](qwen4.md#modello-ausiliario-dflash-2) |
-| Llama 3.1 8B | Chat | 13–18 token/s su conversazioni brevi | `sh scripts/download_8b.sh` |
+| Qwen4 35B | Risposte più curate | 3–12 token/s, circa 4–8 s per messaggi nuovi da 300 a 1.400 token, 16 s per 4.000 | dall'installazione guidata, oppure un GGUF Q4_K_M già nella cache di Hugging Face |
+| Llama 3.1 8B | Chat | 13–18 token/s su conversazioni brevi | dall'installazione guidata |
 | Qwen3 30B MoE | Prove | 2–7 token/s | `.models/qwen3moe` |
 | Muse-Glimmer 1.5 30B | Domande singole senza fretta | circa 0,4–0,8 s per token | GGUF Q4_K_M e bozza DFlash Q4_0 nella cache di Hugging Face o in Download, [dettagli](glimmer.md) |
-| SmolLM2 135M | Solo provare l'installazione | — | `sh scripts/download_smol.sh` |
+| SmolLM2 135M | Solo provare l'installazione | — | dall'installazione guidata |
 
 Funzionano sia modelli densi sia MoE, ma solo di queste famiglie: Llama, Qwen3 MoE, Qwen3.5 denso convertito, Qwen4 e Muse-Glimmer. Gemma, Mistral, DeepSeek e altre richiedono un adattatore.
 

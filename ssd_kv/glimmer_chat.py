@@ -15,6 +15,7 @@ from pathlib import Path
 import mlx.core as mx
 
 from .glimmer import ROWS
+from .lang import LEAVE, say
 
 STOPS = (200001, 200008)      # <|end_of_text|>, <|eot|>
 START, MESSAGE, EOM = 200022, 200023, 200007
@@ -305,16 +306,16 @@ def main():
     p.add_argument("--context", type=int, default=32768)
     p.add_argument("--reasoning", default="low", choices=("low", "medium", "high", "xhigh"))
     a = p.parse_args()
-    print("Carico Muse-Glimmer…", file=sys.stderr, flush=True)
+    print(say("Carico Muse-Glimmer…", "Loading Muse-Glimmer…"), file=sys.stderr, flush=True)
     mx.set_cache_limit(256 << 20)     # the rest of the memory is for the weights
     engine = load(a.context, slots=1)
     history = []
     try:
         while True:
             if sys.stdin.isatty():
-                print("\nDomanda (esci per chiudere) > ", end="", file=sys.stderr, flush=True)
+                print(say("\nDomanda (esci per chiudere) > ", "\nQuestion (exit to close) > "), end="", file=sys.stderr, flush=True)
             line = sys.stdin.readline()
-            if not line or line.strip().lower() == "esci":
+            if not line or line.strip().lower() in LEAVE:
                 break
             if not line.strip():
                 continue
@@ -328,7 +329,7 @@ def main():
                 for events in map(stream.add, tokens):
                     for kind, text in events:
                         if kind == "reasoning" and not thinking and sys.stderr.isatty():
-                            print("(sto ragionando…)", file=sys.stderr, flush=True)
+                            print(say("(sto ragionando…)", "(thinking…)"), file=sys.stderr, flush=True)
                             thinking = True
                         if kind == "content":
                             print(text, end="", flush=True)
@@ -342,7 +343,7 @@ def main():
                 continue
             print(flush=True)
             if engine.finish == "length":
-                print("[risposta interrotta al limite di --tokens]", file=sys.stderr)
+                print(say("[risposta interrotta al limite di --tokens]", "[answer cut at the --tokens limit]"), file=sys.stderr)
             history = messages + [dict(role="assistant", content=answer)]
     except KeyboardInterrupt:
         pass

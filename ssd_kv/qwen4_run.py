@@ -76,13 +76,17 @@ def run(model, tok, ids, count, event=None):
 
 
 def find_local():
-    """Use a unique, already downloaded snapshot. Never contact the hub."""
+    """The file of scripts/models.py, or a unique snapshot already downloaded.
+    Never contact the hub."""
+    own = Path(".models/qwen4/Qwen4-35B-A3B-Q4_K_M.gguf")
+    if own.is_file():
+        return own.resolve()
     home = Path(os.environ.get("HF_HOME", Path.home()/".cache/huggingface"))
     cache = Path(os.environ.get("HF_HUB_CACHE", home/"hub"))
     pattern = "models--*/snapshots/*/Qwen4-35B-A3B-Q4_K_M.gguf"
     matches = {path.resolve() for path in cache.glob(pattern) if path.is_file()}
     if len(matches) != 1:
-        raise ValueError("Specifica un singolo file locale Qwen4 Q4_K_M con --gguf")
+        raise ValueError("Specifica un singolo file locale Qwen4 Q4_K_M con --gguf, o scaricalo con scripts/models.py qwen4")
     return matches.pop()
 
 
