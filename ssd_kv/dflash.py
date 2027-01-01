@@ -128,8 +128,9 @@ class Draft:
                             scale=1.0, offset=start)
 
     # -- context: target features -> draft K/V ------------------------------
-    def inject(self, features, start):
-        """features: (T, 5*dim) fp16, the target layer inputs at positions start..start+T-1."""
+    def inject(self, features, start, *, wait=True):
+        """features: (T, 5*dim) fp16, the target layer inputs at positions start..start+T-1.
+        With wait=False, the next MLX operation on the KV waits for the projections."""
         T = features.shape[0]
         if self.kv_end and start != self.kv_end:
             raise ValueError("Posizioni della bozza non contigue")
@@ -146,7 +147,7 @@ class Draft:
                 v = mx.concatenate([self.kv[i][1], v], axis=2)
             self.kv[i] = (k[:, :, -self.window:], v[:, :, -self.window:])
         self.kv_end = start + T
-        mx.eval([t for kv in self.kv for t in kv])
+        (mx.eval if wait else mx.async_eval)([t for kv in self.kv for t in kv])
 
     # -- one denoising pass over the block ----------------------------------
     def _conv(self, x, dynamic, base, side):

@@ -159,7 +159,9 @@ class Draft(Block):
             start = self.pending[0][0]
             rows = mx.concatenate([r for _, r in self.pending])
             self.pending = []
-            self.inject(rows, start)
+            # The next forward pass depends on these arrays. Let its CPU
+            # setup and embedding read overlap the GPU projections.
+            self.inject(rows, start, wait=False)
 
     # -- proposals -----------------------------------------------------------
     def chain(self, anchor, start, n, worth=None):

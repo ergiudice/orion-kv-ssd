@@ -323,16 +323,18 @@ class ExpertCache:
 
     def active_rows(self, i, rows, near=(), group=0):
         """Packed weights for several tokens of layer i: those in memory, and an
-        iterator over the missing ones, each read once. No prediction: the
-        drafts already fill the wait. `near`: experts another group of tokens
-        still has, kept or not."""
+        iterator over the missing ones, each read once. The ready set includes
+        required predictions only after their reads finish. `near`: experts
+        another group of tokens still has, kept or not."""
         if self.pending:
             raise RuntimeError("Prefetch fuori sequenza")
         if self.lent is not None:
             self.spare[group] = self.spare.get(group, []) + self.lent.get(group, [])
             self.lent[group] = []
         bank, ready = self.rows[i], {}
-        self._land(i, {e for ids in rows for e in ids})
+        # A predicted expert already has its own slot. Issue new reads
+        # before waiting for the predictions needed by this layer.
+        coming = self.coming[i]
         wanted = []
         for ids in rows:
             if len(ids)!=8 or min(ids)<0 or max(ids)>=256 or len(set(ids))!=8:
@@ -346,12 +348,18 @@ class ExpertCache:
                     self.stats['hits'] += 1
                     self._touch(i, e)
                     ready[e] = bank[e]
+                elif e in coming:
+                    self.stats['hits'] += 1
+                    ready[e] = coming[e][0]
                 elif e in near:
                     self.stats['hits'] += 1
                     ready[e] = near[e]
                 else:
                     wanted.append(e)
-        return ready, self._fetch(i, wanted, ready, group)
+        missing = self._fetch(i, wanted, ready, group)
+        if coming:
+            self._land(i, ready)
+        return ready, missing
 
     def expect(self, i, guesses, rows=BASE_ROWS):
         """Read ahead what layer i will probably choose, into places of the

@@ -1,5 +1,5 @@
 """The pass that does not stop the GPU to ask for its experts."""
-from collections import Counter
+from collections import Counter, OrderedDict
 from types import SimpleNamespace
 import time
 
@@ -230,3 +230,63 @@ def test_read_ahead_reserves_space_for_distinct_experts(rows, expected):
                            _slot=lambda *args: ((), True), _submit=lambda *args: ())
     experts.ExpertCache.expect(bank, 0, range(16), rows)
     assert len(bank.coming[0]) == expected
+
+
+def test_a_required_read_does_not_queue_behind_the_wait_for_a_prediction():
+    cache = experts.ExpertCache.__new__(experts.ExpertCache)
+    cache.pending, cache.lent, cache.order = {}, None, None
+    cache.stats, cache.frequencies = Counter(), [Counter()]
+    cache.held = cache.peak = 0
+    cache.sizes = [1]
+    cache.rows = [OrderedDict((n, (n,)) for n in range(6))]
+    events = []
+
+    class Reading:
+        def __init__(self, number):
+            self.number = number
+
+        def result(self):
+            events.append(('wait', self.number))
+
+        def done(self):
+            return False
+
+    cache.coming = [{6: ((6,), [Reading(6)]), 9: ((9,), [Reading(9)])}]
+    cache._account = lambda i: None
+
+    def submit(i, e, parts):
+        events.append(('submit', e))
+        return [Reading(e)]
+
+    cache._submit = submit
+    cache._slot = lambda i, e, busy, flying, group: ((e,), True)
+    ready, pending = cache.active_rows(0, [tuple(range(8))] * 2)
+    assert events == [('submit', 7), ('wait', 6)]
+    assert ready == {i: (i,) for i in range(7)}
+    assert list(pending) == [(7, (7,))]
+    assert events[-1] == ('wait', 7)
+    assert list(cache.coming[0]) == [9]
+    assert set(cache.rows[0]) == set(range(8))
+    assert cache.stats['hits'] == 15 and cache.stats['useful'] == 1
+
+
+def test_next_layer_reads_start_before_waiting_for_the_first_miss():
+    events = []
+    step = flow.Flow.__new__(flow.Flow)
+    step.turn, step.rows, step.open = 3, 1, [0]
+    step.words = np.zeros(flow.LOST + 1, np.uint32)
+    tag = step.turn << 10
+    step.words[:8] = tag + np.arange(8)
+    step.words[flow.GUESS:flow.GUESS+8] = tag + np.arange(8, 16)
+
+    def arrive():
+        events.append("wait")
+        yield 7, ()
+
+    step.cache = SimpleNamespace(
+        active_rows=lambda i, rows: ({}, arrive()),
+        expect=lambda i, ids, n: events.append((i, ids, n)),
+        banks=SimpleNamespace(place=[list(range(8))]))
+    step.serve()
+    assert events == [(1, list(range(8, 16)), 1), "wait"]
+    assert step.words[flow.ANSWER:flow.ANSWER+8].tolist() == list(range(tag, tag+8))

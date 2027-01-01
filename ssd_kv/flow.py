@@ -331,8 +331,12 @@ class Flow:
             self.guessed = None     # too late for a guess about this one
             _, missing = self.cache.active_rows(i, rows)
             self.guessed = i if i+1 < LAYERS else None
+            # Even the first missing expert can take longer than the
+            # prediction. Start the next layer while this read is in flight.
+            self._look()
             for _ in missing:
-                self._look()
+                if self.guessed is not None:
+                    self._look()
             place = self.cache.banks.place[i]
             self.words[i*ROW+ANSWER:i*ROW+ANSWER+n] = [self.turn << 10 | place[e] for r in rows for e in r]
 

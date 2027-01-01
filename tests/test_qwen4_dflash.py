@@ -206,3 +206,16 @@ def test_causal_block_only_extends_on_demand(draft, monkeypatch):
         tokens, sure = draft.chain(5, 12, count, worth)
         assert sizes == expected
         assert len(tokens) == len(sure) == expected[-1] - 1
+
+
+def test_async_context_and_blocking_projection_match(draft):
+    x = features(WINDOW + 5)
+    feed(draft, x, 0, [WINDOW, 5])
+    rows = mx.concatenate([row for _, row in draft.pending])
+    reference = draft.sibling()
+    reference.inject(rows, 0)
+    expected = reference.chain(5, len(x), 7)
+    assert draft.chain(5, len(x), 7) == expected
+    for new, old in zip(draft.kv, reference.kv):
+        for a, b in zip(new, old):
+            assert mx.array_equal(a.view(mx.uint16), b.view(mx.uint16)).item()
