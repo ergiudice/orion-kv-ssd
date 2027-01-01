@@ -1344,7 +1344,9 @@ def load(args):
             tok = qwen4_chat.ChatTokenizer(tok, ".models/qwen-tokenizer/tokenizer.json")
             tok.sight = Sight.find()
         live = []
-        prefixes = args.prefix_cache and dict(directory=args.prefix_cache, model=path,
+        # Saved chats and prefixes belong to these very weights.
+        model = (path, args.variant) if args.variant else path
+        prefixes = args.prefix_cache and dict(directory=args.prefix_cache, model=model,
                                                minimum=args.prefix_min)
 
         def build():
@@ -1353,7 +1355,8 @@ def load(args):
             live[:] = [m for m in live if m.cache is not None]
             m = (live[0].sibling(args.context) if live else
                  Qwen4(path, args.context, memory_gib=args.memory_gib,
-                       packed_reuse=args.packed_reuse, global_experts=args.global_experts))
+                       packed_reuse=args.packed_reuse, global_experts=args.global_experts,
+                       variant=args.variant))
             m.shared["sight"] = getattr(tok, "sight", None)
             if args.drafts and not m.draft:
                 from .qwen4_dflash import attach
@@ -1362,7 +1365,7 @@ def load(args):
             return m
         return Engine(build, tok, args.context or 1 << 20, "orion-qwen4", stop=(248044, 248046),
                       slots=args.slots, prefixes=prefixes, drafts=args.drafts, brake=args.brake,
-                      archive=open_archive(args, path), memory=open_memory(args))
+                      archive=open_archive(args, model), memory=open_memory(args))
     from .adapter import Session
     from .model import load_local
     model, tok = load_local(Path(".models") / args.model, loops=args.loops)
@@ -1393,6 +1396,7 @@ def main():
     parser.add_argument("--api-key", help="richiedi 'Authorization: Bearer CHIAVE'")
     parser.add_argument("--memory-gib", type=int, default=8,
                         help="budget Qwen4 (8 predefinito: docs/qwen4.md, Budget e velocità)")
+    parser.add_argument("--variant", type=Path, help="Qwen4: GGUF con le sole matrici diverse di un altro modello della famiglia")
     parser.add_argument("--gguf", type=Path, help="Qwen4: un altro file con la stessa struttura, Q4_K_M")
     parser.add_argument("--loops", type=int, choices=(1, 2, 3, 4),
                         help="Dory: giri degli strati centrali per ogni token (2 predefinito, 4 il più accurato)")
@@ -1432,6 +1436,8 @@ def main():
         parser.error("--global-experts richiede Qwen4 con --memory-gib")
     if args.loops and args.model != "dory":
         parser.error("--loops richiede --model dory")
+    if args.variant and (args.model != "qwen4" or not args.variant.is_file()):
+        parser.error("--variant richiede --model qwen4 e un file che esiste")
     if args.gguf and (args.model != "qwen4" or not args.gguf.is_file()):
         parser.error("--gguf richiede --model qwen4 e un file che esiste")
     if args.packed_reuse and args.model != "qwen4":

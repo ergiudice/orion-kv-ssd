@@ -20,7 +20,10 @@ _BLOCK = 4 << 20
 
 
 def model_revision(path):
-    """Fingerprint a local, immutable model installation without rereading GB of weights."""
+    """Fingerprint a local, immutable model installation without rereading GB of weights.
+    A tuple is a model and its variant: other weights, other conversations."""
+    if isinstance(path, tuple):
+        return hashlib.sha256("".join(map(model_revision, path)).encode()).hexdigest()
     path = Path(path).resolve(strict=True)
     files = [path] if path.is_file() else sorted(
         p for p in path.iterdir() if p.suffix in (".safetensors", ".json", ".jinja", ".model"))

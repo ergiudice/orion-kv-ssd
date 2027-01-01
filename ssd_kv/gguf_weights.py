@@ -99,7 +99,10 @@ def read_header(path, wanted):
 class Weights:
     """GGUF metadata is mapped read-only. Model data travels through pread."""
 
-    def __init__(self, path):
+    def __init__(self, path, variant=None):
+        """`variant`: a small GGUF with the matrices in which another model of
+        the same family differs from this one. They take the place of those in
+        `path`; the experts, nearly the whole file, stay shared on the SSD."""
         self.meta, tensors = read_header(path, lambda k: k.startswith("qwen4exp.") or
                                          k in ("general.architecture", "general.file_type"))
         # The layers after the last one are a draft (MTP) Orion does not use.
@@ -109,6 +112,13 @@ class Weights:
         self.tensors = {k.removesuffix(".weight"): v for k, v in tensors.items()
                         if not (extra and k.startswith("blk.") and int(k.split(".")[1]) >= layers)}
         self.file = Path(path).open("rb", buffering=0)
+        self.other, self.replaced = None, frozenset()
+        if variant is not None:
+            try:
+                self._vary(variant)
+            except BaseException:
+                self.file.close()
+                raise
         self.readers = ThreadPoolExecutor(max_workers=4)
         self.scatter = ThreadPoolExecutor(max_workers=16)
         # Background readers that warm the page cache with the next layers'
@@ -125,6 +135,22 @@ class Weights:
         self.dense_total = None
         self.staging = None
 
+    def _vary(self, path):
+        new = {k.removesuffix(".weight"): v for k, v in read_header(path, lambda k: False)[1].items()}
+        for key, (shape, *_) in new.items():
+            old = self.tensors.get(key)
+            # The experts are read by the cache and ahead of time, from one file.
+            if old is None or old[0] != shape or key.endswith("_exps"):
+                raise ValueError(f"Variante non adatta a questo modello: {key}")
+        if not new:
+            raise ValueError("Variante senza matrici")
+        self.tensors |= new
+        self.replaced = frozenset(new)
+        self.other = Path(path).open("rb", buffering=0)
+
+    def _fd(self, key):
+        return (self.other if key in self.replaced else self.file).fileno()
+
     def close(self):
         self.readers.shutdown(wait=True, cancel_futures=True)
         self.scatter.shutdown(wait=True, cancel_futures=True)
@@ -135,6 +161,8 @@ class Weights:
         self.resident_bytes = 0
         self.staging = None
         self.file.close()
+        if self.other:
+            self.other.close()
 
     def warm_experts(self, number, ids):
         """Read these experts of layer `number` ahead into the page cache, in
@@ -165,7 +193,7 @@ class Weights:
             self.warming.discard(number)
 
     def _read(self, key, at, size, category):
-        data = os.pread(self.file.fileno(), size, at)
+        data = os.pread(self._fd(key), size, at)
         if len(data) != size:
             raise OSError(f"GGUF troncato in {key}")
         self.bytes[category] += size
@@ -179,7 +207,7 @@ class Weights:
         read. Workers never touch MLX."""
         total = sum(n for _, n in runs)
         out = np.empty(total*stride, np.uint8) if out is None else out[:total*stride]
-        view, fd = memoryview(out), self.file.fileno()
+        view, fd = memoryview(out), self._fd(key)
         chunk = max(1, (4 << 20) // stride)
         parts, at, copied = [], 0, 0
         for start, count in runs:

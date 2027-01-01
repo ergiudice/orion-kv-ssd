@@ -243,10 +243,10 @@ def add_shared(x, routed, shared, weight):
 class Qwen4:
     def __init__(self, path, context, *, page=32, bits="mixed", scratch=512,
                  reuse=32, ram=8, disk="auto", progress=None, memory_gib=0, predictive=True,
-                 packed_reuse=False, global_experts=False):
+                 packed_reuse=False, global_experts=False, variant=None):
         if global_experts and not memory_gib:
             raise ValueError("La cache globale richiede un budget di memoria per Qwen4")
-        self.weights = Weights(path)
+        self.weights = Weights(path, variant)
         self.cache = None
         self.progress = progress
         self.bank = None

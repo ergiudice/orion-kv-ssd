@@ -273,3 +273,33 @@ def test_rows_follow_what_the_ssd_takes(monkeypatch):
     assert rows == sorted(rows) and rows[0] == 8 and rows[2] == 16 and rows[-1] == 48
     m._resident, m.reading = set(range(m.layers)), 9.
     assert m.rows == 8                              # all in memory
+
+
+def test_a_variant_replaces_its_matrices_and_shares_the_rest(tmp_path):
+    from ssd_kv import gguf_weights
+    from ssd_kv.persistence import model_revision
+
+    def write(name, **tensors):
+        w = gguf.GGUFWriter(str(tmp_path/name), "qwen4exp")
+        for key, (shape, value) in tensors.items():
+            w.add_tensor(key.replace("__", "."), np.full(shape, value, np.float32))
+        w.write_header_to_file(), w.write_kv_data_to_file(), w.write_tensors_to_file(), w.close()
+        return tmp_path/name
+    base = write("base.gguf", blk__0__attn_q__weight=((3, 5), 1), blk__0__ssm_out__weight=((2, 5), 2),
+                 blk__0__ffn_up_exps__weight=((4, 3, 5), 3))
+    other = write("altro.gguf", blk__0__attn_q__weight=((3, 5), 9))
+    weights = gguf_weights.Weights(base, other)
+    try:
+        assert np.array(weights.dense("blk.0.attn_q")).tolist() == [[9]*5]*3
+        assert np.array(weights.dense("blk.0.ssm_out")).tolist() == [[2]*5]*2
+        assert np.frombuffer(weights._read("blk.0.ffn_up_exps", weights.tensors["blk.0.ffn_up_exps"][2], 60,
+                                           "experts"), np.float32).tolist() == [3]*15
+    finally:
+        weights.close()
+    assert weights.other.closed
+    for bad in (write("a.gguf", blk__0__attn_q__weight=((3, 4), 9)), write("b.gguf", nuova__weight=((3, 5), 9)),
+                write("c.gguf", blk__0__ffn_up_exps__weight=((4, 3, 5), 9))):
+        with pytest.raises(ValueError, match="Variante"):
+            gguf_weights.Weights(base, bad)
+    # A chat saved by one model must not go on with the other.
+    assert len({model_revision(base), model_revision((base, other)), model_revision((base, base))}) == 3
