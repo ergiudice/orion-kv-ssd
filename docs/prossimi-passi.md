@@ -266,7 +266,19 @@ Quindi: **più rapido sì, più bravo non dimostrato.**
 
 **Da sapere (1 gennaio, mattina).** Il Qwen4 di queste prove è una versione senza rifiuti. La modifica sta nelle uscite dell'attenzione di 21 strati, e le matrici di Swift la cancellavano. È stata riportata in Swift con la stessa forza, lungo le sole direzioni cambiate. Nel resto dell'attenzione le due versioni sono quasi uguali, quindi una parte del vantaggio nella tabella potrebbe venire proprio dalla modifica mancante. La tabella vale quindi solo per Swift originale.
 
-**Versione corretta, otto lavori veri** (chat, business plan, due siti, programma, modifica di un progetto, testi, analisi), stesso motore, voti dati senza sapere l'autore: Swift 49 su 80 in 63 minuti, Qwen4 50 in 77. Il 18,5% di tempo in meno viene soprattutto da un sito in cui Qwen4 ha ricontrollato la pagina dieci volte; senza quel lavoro è il 4,7%. Swift ha fatto meglio siti, piano e analisi, Qwen4 programma, testi e chat. **Resta un'opzione.** I 36 compiti sono in corso.
+**Versione corretta, otto lavori veri** (chat, business plan, due siti, programma, modifica di un progetto, testi, analisi), stesso motore, voti dati senza sapere l'autore: Swift 49 su 80 in 63 minuti, Qwen4 50 in 77. Il 18,5% di tempo in meno viene soprattutto da un sito in cui Qwen4 ha ricontrollato la pagina dieci volte; senza quel lavoro è il 4,7%. Swift ha fatto meglio siti, piano e analisi, Qwen4 programma, testi e chat. **Resta un'opzione.**
+
+**Versione corretta, gli stessi 36 compiti**, motore uguale, una prova per compito:
+
+| | Qwen4 | Swift corretto |
+|---|---|---|
+| 24 facili | 22, 650 s, 6.316 parole | 22, 899 s, 8.099 parole |
+| 12 difficili | 6, 3.162 s, 51.723 parole | 6, 2.398 s, 33.551 parole |
+| insieme | 28, 3.812 s | 28, 3.298 s (−13,5%) |
+
+Swift risparmia dove Qwen4 ragiona a lungo: −24% di tempo e −35% di parole nei difficili. Nei compiti facili, dove Qwen4 quasi non ragiona, è più lento. Con la modifica senza rifiuti il vantaggio è minore di quello di Swift originale (−38% nei difficili), ma con una sola prova per versione la differenza può essere caso.
+
+**Da dove viene il risparmio.** Un campione di ogni tipo di matrice dei modelli pubblicati, letto il 1 gennaio, conferma che cambia solo l'attenzione, di circa lo 0,1%. Negli otto lavori Swift scrive 32 volte «hmm», «wait» e simili contro 78 di Qwen4. Si sta provando a ridurle in Qwen4 senza cambiare i pesi.
 
 ### Altri modelli
 
