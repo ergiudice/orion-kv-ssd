@@ -127,6 +127,7 @@ Per collegare un programma compatibile con le API di OpenAI, avvia il server e u
 
 Orion è realizzato da **rlg.software**. Se lo stai valutando in azienda o vuoi inserirlo in un prodotto, scrivici: lunghezza dei contesti, limiti di memoria e usi reali sono le informazioni più utili.
 
+- Email: [roberto.logiudice@hotmail.it](mailto:roberto.logiudice@hotmail.it)
 - Domande, problemi e idee: [apri una segnalazione](https://github.com/ergiudice/orion-kv-ssd/issues/new). Le segnalazioni sono pubbliche, quindi evita informazioni riservate.
 
 ## Licenza

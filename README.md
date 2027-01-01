@@ -129,6 +129,7 @@ Apart from this page and the technical reference, the documentation is in Italia
 
 Orion is made by **rlg.software**. If you are evaluating it at your company, or want to build it into a product, get in touch: context lengths, memory budgets and real uses are the most helpful information.
 
+- Email: [roberto.logiudice@hotmail.it](mailto:roberto.logiudice@hotmail.it)
 - Questions, problems and ideas: [open an issue](https://github.com/ergiudice/orion-kv-ssd/issues/new). Issues are public, so please leave out confidential information.
 
 ## License
