@@ -1,4 +1,4 @@
-"""How fast Orion is on this Mac, in about three minutes, as a text to share.
+"""How fast Orion is on this Mac, in one to three minutes, as a text to share.
 
     .venv/bin/python -m ssd_kv.bench
 
@@ -184,8 +184,8 @@ def main():
         raise SystemExit(say("Qwen4 non è installato: apri prima Installa Orion.command.",
                              "Qwen4 is not installed: open Install Orion.command first."))
     machine = mac()
-    print(say("Circa tre minuti. Chiudi le altre app pesanti e non usare Orion nel frattempo.\n",
-              "About three minutes. Close other heavy apps and do not use Orion meanwhile.\n"), flush=True)
+    print(say("Da uno a tre minuti. Chiudi le altre app pesanti e non usare Orion nel frattempo.\n",
+              "One to three minutes. Close other heavy apps and do not use Orion meanwhile.\n"), flush=True)
     numbers = measure(path, args.memory_gib, lambda text: print(text + "...", flush=True))
     print("\n" + report(machine, name_of(path), args.memory_gib, numbers) + "\n")
     print(say("Non è stato inviato nulla. Per condividerlo, copia la tabella qui:",

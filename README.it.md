@@ -112,7 +112,7 @@ Per collegare un programma compatibile con le API di OpenAI, avvia il server e u
 
 ## Limiti
 
-- Funziona solo sui Mac con chip Apple ed è stato misurato su un solo M4. **Misura Orion.command** misura il tuo in circa tre minuti e prepara una tabella da condividere. Non invia nulla.
+- Funziona solo sui Mac con chip Apple ed è stato misurato su un solo M4. **Misura Orion.command** misura il tuo in uno-tre minuti e prepara una tabella da condividere. Non invia nulla.
 - Gestisce una richiesta alla volta.
 - La prima lettura di un testo lunghissimo richiede minuti.
 - I risultati di Qwen4 vengono da una versione del modello fatta dalla comunità. L'installazione scarica l'originale. In una [prova più breve](docs/qwen4.md#il-file-scaricato-dallinstallazione-1-gennaio-2027) è andato quasi alla stessa velocità e nella stessa memoria, fino a 131.072 token. I compiti più difficili non sono stati ripetuti con quel file.

@@ -21,6 +21,8 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 - Ambiente: `.venv/` (MLX 0.32.5, MLX-LM 0.32.2). Usa sempre `.venv/bin/python`.
 - Test: `.venv/bin/python -m pytest tests -q`
 - CLI: `.venv/bin/python -m ssd_kv --help`
+- Server: `ssd_kv/server.py` parla il formato di OpenAI. `ssd_kv/dialects.py` traduce quelli di Claude Code (`/v1/messages`) e Codex (`/v1/responses`): una modifica al server va provata con tutti e tre (`tests/test_dialects.py`).
+- Misura da condividere: `.venv/bin/python -m ssd_kv.bench`. La tabella non deve contenere dati personali.
 - Installazione guidata: `Installa Orion.command` e `Install Orion.command` chiamano `scripts/install.sh`. I modelli si scaricano con `scripts/models.py`, da revisioni fisse e con impronta SHA-256: cambiando un file vanno cambiate entrambe.
 - Lingua dei menu e della chat: `ORION_LANG=en` per l’inglese. Un testo nuovo per l’utente si scrive con `say(italiano, inglese)` di `ssd_kv/lang.py`, o con `d` negli script. `Start Orion.command` esegue `Avvia Orion.command`.
 - Modelli e riferimenti locali in `.models/` e `.refs/` (non versionati).

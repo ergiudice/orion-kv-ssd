@@ -112,7 +112,7 @@ To connect any program that speaks the OpenAI API, start the server and use `htt
 
 ## Limits
 
-- It runs only on Apple Silicon and has been measured on a single M4 Mac. **Benchmark Orion.command** measures yours in about three minutes and prepares a table to share. It sends nothing.
+- It runs only on Apple Silicon and has been measured on a single M4 Mac. **Benchmark Orion.command** measures yours in one to three minutes and prepares a table to share. It sends nothing.
 - It serves one request at a time.
 - The first read of a very long text takes minutes.
 - The Qwen4 results come from a community version of the model. The installer downloads the original. In a [shorter check](docs/en/qwen4.md#the-file-the-installer-downloads) it ran at about the same speed and within the same memory, up to 131,072 tokens. The harder tasks were not repeated with it.

@@ -302,6 +302,23 @@ Swift risparmia dove Qwen4 ragiona a lungo: −24% di tempo e −35% di parole n
 | [SPORK](https://arxiv.org/abs/2607.03333) | avvia gli strumenti mentre il modello ragiona ancora | no: gli strumenti li esegue l'agente, non Orion, e la GPU è una |
 | [AiiStream Q4](https://github.com/ZiminCN/aiistream-q4) | 15,7–16,9 tok/s su M5 da 16 GB, risposte identiche | niente di nuovo: Orion ha già le stesse cose, più la bozza |
 
+## Verso un milione di token, 1 gennaio 2027
+
+La finestra di Qwen4 arriva a 1.048.576 token. Finora abbiamo provato la metà. Stime dai dati misurati a 524.288, **non ancora verificate**:
+
+| | 524.288, misurato | 1.046.528, stimato |
+|---|---:|---:|
+| Lettura iniziale | 38 minuti | circa 90 minuti |
+| Scrittura | 7,4–8,1 tok/s | 4–7 tok/s |
+| KV su SSD | 2,5 GiB | 5 GiB |
+| File temporaneo durante la lettura | 10 GiB | 20 GiB |
+| Indice in memoria | 320 MiB | 640 MiB |
+
+- **Dove va il tempo.** A 524.288 token l'attenzione prende 1.115 secondi su 2.267. Cresce con la lunghezza, mentre il resto costa sempre uguale, circa 72 secondi ogni 32.768 token.
+- **Memoria.** Oltre 524.288 token l'attenzione di uno strato chiede fino a 1,2 GiB in più. Ora la lettura li riserva prima e gli esperti in RAM fanno posto (`qsa.prompt_room`).
+- **Punteggi dell'indice.** Sommati in un passaggio solo, stessi bit: 21,4 → 16,6 ms ogni 64 token a un milione.
+- **Letti e non adatti così come sono.** ZeroLattice arriva a 2 milioni, ma su una scheda da 32 GB. CertK accelera la scelta fra più GPU. KVQSA aggiunge a modelli densi una scelta che Qwen4 ha già. Tessera approssima l'attenzione.
+
 ## Cosa resta da migliorare, ricerca della sera del 1 gennaio 2027
 
 Nessuna di queste idee è ancora misurata nel motore. La scrittura è vicina al limite dell'SSD di questo Mac, quindi la ricerca guarda soprattutto precisione e uso.
