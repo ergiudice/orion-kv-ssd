@@ -60,6 +60,7 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | Bozza e copie anche sopra temperatura 0 (`speculative.Drawn`), Qwen4 e Dory | 31 dic | **integrata.** Qwen4 a temperatura 1,0, quattro domande: +30% in totale, nessuna più lenta, stesso testo con lo stesso seme 4 su 4 (`results/estratti-31dec/`). Regola: almeno +20%. Dory non misurato | |
 | Dory, bozza a 3 bit, a 8 bit, o uscita dopo il primo dei 2 giri | 31 dic | **scartate.** Simulazione: 3 bit +38%, 8 bit +5%, 4 bit +45%. Uscita dopo il primo giro: indovina il 7–24% (`accordo.py`, `sincrona.py`) | |
 | Conversazione in un blocco unico per strato (`DecodePipeline.glued`) invece di riunire le pagine a ogni token | 31 dic | **integrata.** Dory a 32.768 token 7,65 → 13,1 tok/s, A B B A nella stessa chat, picco 5,82 → 5,66 GiB, stessi bit nei test. Defiant: misura non valida, RAM occupata da un altro server, da rifare | |
+| Previsione degli esperti corretta con l'errore della parola prima, 1–3 strati di anticipo ([DeepInfer-Mac](prossimi-passi.md#tecniche)) | 1 gen | in corso, solo registrazione e conti. Si scrive se copre almeno 10 punti in più dei mancanti, con la precisione di oggi (`results/idee-1gen/piano.md`) | |
 | Altre regole per la cache degli esperti (circa 40) | 24–27 dic | la migliore legge l'1,5% in meno | no |
 | Prevedere gli esperti da parola o strato precedente | 26 dic | giusti dall'11 al 31% | no |
 | Più lettori, priorità, ordine delle letture | 24–27 dic | SSD già al massimo con 4 | cambia il Mac |
@@ -96,6 +97,7 @@ Una riga per prova: che cosa si è già misurato, com'è andata, quando ha senso
 | Un pezzo o due nella lettura della richiesta | 30 dic | testi diversi 7 volte su 10, entrambi validi | no |
 | Neural Engine con Core AI, solo studio, nessuna misura nostra | 31 dic | [nota di Pratik Gandhi](https://github.com/pratikgx/local-ai-field-notes/blob/main/notes/2026-12-22-gemma-4-e2b-coreai.md) su M5 Pro, Gemma 4 E2B: lettura 1,86 volte la GPU a 512 token, 1,12 a 32.768, scrittura circa la metà. Il modello è piccolo, convertito apposta e sta tutto in memoria. Per Qwen4 su Hugging Face non risulta una versione convertita, e i nostri esperti cambiano di continuo dall'SSD. Sulla sola bozza il margine è piccolo: 12–19 ms su passaggi da 160–195 | esce un Qwen4 per Core AI, o una bozza convertita |
 | Pesi a 3 bit | 28 dic | esclusi, perdono qualità | no |
+| [Revisore a mente fresca](prossimi-passi.md#tecniche) sui compiti da agente finiti | 1 gen | in corso. Promettente se recupera almeno 2 compiti, non ne perde e aggiunge al massimo il 35% di tempo (`results/idee-1gen/piano.md`) | |
 | [Cambio di modello dal centralino](server.md#hermes-agent) | 30 dic | 10–13 s, un solo modello in memoria | cambia `hub.py` |
 
 ## Altri modelli e parti

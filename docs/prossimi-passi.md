@@ -235,3 +235,41 @@ Da verificare prima di adottarne uno: se la bozza DFlash-2, addestrata su Qwen4,
 | Esperti mancanti calcolati dalla CPU | da 66 a 85 tok/s | no: evita la copia da RAM a scheda, che su Mac non esiste |
 | Un esperto previsto per lo strato dopo | +6% | no: provato il 26 dicembre, la previsione costava quanto rendeva |
 | Conversazioni ferme parcheggiate, copie larghe secondo la lunghezza trovata | sì | ci sono già |
+
+## Modelli e idee nuove, ricerca del 1 gennaio 2027
+
+Numeri dei loro autori, salvo dove è scritto «nostro». Per le intestazioni dei file abbiamo scaricato solo i primi 42 MB.
+
+### Swift-Qwen4: stessi esperti, meno ragionamento
+
+[Swift-Qwen4-35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B) (Apache 2.0) è Qwen4 riaddestrato per ragionare meno. Dichiara dal 26 al 48% di parole in meno con punteggi pari o migliori. Chi l'ha provato è più prudente:
+
+- [Un controllo dei dati](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B/discussions/12) mostra che i +7 punti su Terminal-Bench vengono da come sono state contate le prove lunghe di Qwen4. Senza quel limite Qwen4 fa 79,6% e Swift 77,1%. Gli autori non hanno ancora risposto nel merito.
+- [Su un Mac mini M4 Pro](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B/discussions/26): 28,5% di parole in meno negli agenti, 34 compiti risolti su 46 contro 38, differenza che può essere caso.
+- [Un'altra prova](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B/discussions/8): 20 compiti su 20 per entrambi, 43% di ragionamento in meno.
+
+Quindi: **più rapido sì, più bravo non dimostrato.**
+
+**La parte interessante.** Nella stessa discussione due persone hanno confrontato i pesi: cambia solo l'attenzione. Esperti, router, tabelle e uscita sono identici a Qwen4. Nel [GGUF Q4_K_M degli autori](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF) l'attenzione pesa 1,37 GB in Q8_0 (nostro conteggio), contro 0,82 GB della nostra in Q4_K.
+
+**Idea per Orion: varianti che condividono gli esperti.** Un file piccolo con le sole matrici diverse, letto sopra il GGUF che c'è già: una variante costa circa 1,4 GB su disco invece di 35, e gli esperti in RAM restano validi cambiando variante. Da risolvere: l'attenzione in Q8_0 occupa più RAM, e la prova deve separare l'effetto di Swift da quello della precisione più alta.
+
+### Altri modelli
+
+| Modello | Numeri | Per Orion |
+|---|---|---|
+| [Nemotron-Labs-Cascade-3-30B-A3B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) | 30B, 3B attivi. Terminal-Bench 2.1 85,3 contro 85,7 di Qwen4, DeepSWE 55,4 contro 61,8, NL2Repo 55,6 contro 51,7 | pari nel complesso, e ha un'altra struttura (Mamba) da scrivere da zero: non conviene |
+| [NemoChonk-Nano-95B-A7B](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) | Terminal-Bench 4.1 32,8 contro 21,2, AutomationBench 70,2 contro 57,9 | **il più bravo fra quelli di taglia possibile**, ma attiva 6,7B per parola contro 3B e ha una struttura nuova: lento da SSD. Licenza propria da leggere |
+| [Adattatore per OpenCode](https://huggingface.co/harness-hub/Qwen4-35B-A3B-opencode-adapted) | 28–45% di parole in meno a «low», differenze di punteggio entro 3 punti | alternativa a Swift, stessa idea |
+| [DSpine2](https://huggingface.co/tencent/Qwen4-35B-A3B-DSpine2-b8), bozza da 1,1 GB | 4,25 parole accettate contro 3,51 di DFlash-2 | da noi una bozza perfetta darebbe al massimo +14%, perché Orion si ferma a 3 proposte: guadagno atteso di pochi punti, codice nuovo da scrivere |
+| [LastKV-Qwen4](https://huggingface.co/ZefanCai/LastKV-Qwen4-Preview) | conversazione 10 volte più piccola | cambia i pesi, e la conversazione non è il nostro limite di velocità |
+| [GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) e [QUASAR](https://huggingface.co/QUASAR-QAT/Qwen4-35B-A3B-GGUF) a 3 bit | 100,2% e 98,4% della media del modello pieno in cinque prove | i pesi a 3 bit restano esclusi. Da riconsiderare solo se l'utente lo chiede |
+
+### Tecniche
+
+| Fonte | Cosa dice | Per Orion |
+|---|---|---|
+| [Rethinking Verification in Agent Harnesses](https://arxiv.org/abs/2610.34577) | 17 modi di far controllare il lavoro, 7 modelli. Ricontrollarsi da soli rende poco. Un revisore con contesto nuovo: +5,9–9,5 punti su Terminal-Bench a 1,13–1,25 volte il costo | **in prova**, `results/idee-1gen/revisore.py`. Qwen4 ha dichiarato finiti 3 compiti difficili su 12 che erano sbagliati |
+| [DeepInfer-Mac](https://arxiv.org/abs/2610.36564) | M4 da 24 GB: previsione degli esperti corretta con l'errore della parola prima, 1,28 volte con 512 MiB di esperti | **in prova**, `trasporto.py`. Orion ha già metà del metodo e 8 GiB di budget: il guadagno sarà più piccolo |
+| [SPORK](https://arxiv.org/abs/2607.03333) | avvia gli strumenti mentre il modello ragiona ancora | no: gli strumenti li esegue l'agente, non Orion, e la GPU è una |
+| [AiiStream Q4](https://github.com/ZiminCN/aiistream-q4) | 15,7–16,9 tok/s su M5 da 16 GB, risposte identiche | niente di nuovo: Orion ha già le stesse cose, più la bozza |
