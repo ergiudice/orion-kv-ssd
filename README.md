@@ -132,6 +132,8 @@ Orion is made by **rlg.software**. If you are evaluating it at your company, or 
 - Email: [roberto.logiudice@hotmail.it](mailto:roberto.logiudice@hotmail.it)
 - Questions, problems and ideas: [open an issue](https://github.com/ergiudice/orion-kv-ssd/issues/new). Issues are public, so please leave out confidential information.
 
+If Orion is useful to you, a star on GitHub helps other people find it.
+
 ## License
 
 Copyright 2026 ergiudice. Released under the [Apache License 2.0](LICENSE), which allows commercial use. See [NOTICE](NOTICE) and the [third-party licences](docs/licenze).
