@@ -34,6 +34,8 @@ A conversation grows up to the window of the model (1,048,576 tokens for Qwen4) 
 
 Agents send the whole conversation at every step. Orion keeps up to two conversations open and reads only what is new. It works on one request at a time.
 
+**Stopping a chat while it is being read.** With Qwen4 a long read stops within seconds when another chat is waiting, or after 30 seconds if the same request does not come back.
+
 ## When a model goes round in circles
 
 - **Endless reasoning.** When most of the last 512 tokens were already written, or only the room for the answer is left, Orion closes the reasoning and the model answers. On 160 questions this raised the right answers from 144 to 146 and lost none. `--no-brake` turns it off.

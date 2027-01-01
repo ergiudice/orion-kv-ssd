@@ -51,6 +51,8 @@ I template riscrivono l'apertura della risposta, per esempio `<think>`, quando l
 
 I punti di ripresa ora condividono i numeri dei token, che arrivavano nuovi a ogni richiesta: a 480.000 token circa 70 MiB in meno per una chat con sette punti. Misure in `results/ottimizza-30dec/`.
 
+**Fermare una chat durante la lettura.** Fino al 1 gennaio 2027 una lettura già iniziata arrivava sempre in fondo, anche se premevi stop: con una chat da 479.000 token avrebbe tenuto in coda le altre per circa mezz'ora. Ora con Qwen4 si ferma entro lo strato in corso, pochi secondi, quando un'altra chat aspetta. Se non aspetta nessuno prosegue per 30 secondi, perché gli agenti ripetono la stessa richiesta dopo un errore e così ritrovano il lavoro fatto. Le letture sotto 16.384 token finiscono comunque, e anche quelle in una chat che ha già in memoria più di quanto le resta da leggere: fermarle farebbe perdere di più.
+
 ## Quando un agente gira a vuoto
 
 Con temperatura 0 un modello che riceve lo stesso risultato può riscrivere la stessa azione all'infinito. In una sessione di OpenCode, Qwen4 senza ragionamento ha eseguito 26 volte lo stesso script di prova, cambiando solo il numero nel nome del file, finché non è scaduto il tempo.

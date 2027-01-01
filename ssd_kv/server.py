@@ -51,6 +51,12 @@ from .sight import MARK, Sight
 PAGES = {"smol": (128, 4), "llama8": (512, 96), "defiant": (512, 32), "dory": (512, 64), "qwen3moe": (512, 64)}
 
 PING = 5.0  # seconds of silence before an SSE comment
+LONG = 16384    # tokens still to read, about a minute, past which a prompt nobody wants stops halfway
+GRACE = 30.0    # seconds such a prompt goes on for, in case the same request comes back
+
+
+class Unwanted(Exception):
+    """The client left while its prompt was being read."""
 
 
 class RequestError(ValueError):
@@ -424,6 +430,7 @@ class Engine:
         self.prefix_status = None
         self.stop = set(tok.eos_token_ids) | set(stop)
         self.lock = threading.Lock()
+        self.waiting = []       # prompts the worker has not started on
         self.slots, self.max_slots, self.clock = [], max(1, slots), 0
         self.worker = ThreadPoolExecutor(1, thread_name_prefix="orion-mlx")
         self.worker.submit(self._open).result()
@@ -809,17 +816,24 @@ class Engine:
     def generate(self, ids, max_tokens, body, mark=None, cut=None, ping=None):
         """Yield token ids; stops on end-of-turn tokens (not yielded) or length.
         With `ping`, also yields None after that many silent seconds. Closing
-        the generator stops the worker after its current token; a prompt being
-        read is finished first, so the same request sent again reuses it."""
+        the generator stops the worker after its current token. A prompt being
+        read is finished first, so the same request sent again reuses it; a
+        long one stops, or 480,000 tokens would hold every other chat for half
+        an hour (_wanted)."""
         self.check(ids)
         max_tokens = min(max_tokens, self.context - len(ids))
         past, copies = self._finished(body, ids), self._copies(body)
         brake = self._brake(body, ids, max_tokens) if self.converse is Conversation else None
         self.braked = None
-        out, cancel = queue.Queue(), threading.Event()
+        out, cancel, left = queue.Queue(), threading.Event(), []
+
+        def reading(*_):    # Qwen4 calls it after each layer of a prompt
+            if left and not self._wanted(ids, left[0]):
+                raise Unwanted
 
         def work():
             slot = None
+            self.waiting.remove(ids)
             if cancel.is_set():
                 return
             try:
@@ -828,9 +842,13 @@ class Engine:
                 slot = self._pick(ids, cut)
                 conv = slot["conv"]
                 self.cached = max(0, conv.match(ids))
+                # Stopping closes the session: not when it holds more than is left to read.
+                if len(ids) - self.cached > max(LONG, self.cached):
+                    slot["session"].progress = reading
                 if self.cached < past:
                     conv.prompt(ids[:past])
                 y = conv.prompt(ids, self._stop_at(mark, len(ids) - max(self.cached, past)))
+                slot["session"].progress = None
                 if cancel.is_set():
                     return
                 if self.prefix_status not in (None, "chat"):
@@ -880,6 +898,7 @@ class Engine:
             finally:
                 self._later()
 
+        self.waiting.append(ids)
         self.worker.submit(turn)
         try:
             while True:
@@ -896,7 +915,17 @@ class Engine:
                 else:
                     raise value
         finally:
+            left.append(time.monotonic())
             cancel.set()
+
+    def _wanted(self, ids, left):
+        """Is a prompt worth reading to the end, now that its client has left?
+        Yes if the request in line goes on from it; with no request in line,
+        for GRACE seconds: agents send the same one again after an error."""
+        if line := list(self.waiting):
+            half = len(ids) // 2
+            return any(other[:half] == ids[:half] for other in line)
+        return time.monotonic() - left < GRACE
 
 
 def sampler_for(body):
@@ -1268,6 +1297,8 @@ def make_handler(engine, api_key=None, stats=False):
                         if stream:
                             # Keeps the client waiting and notices one that left.
                             reply.ping()
+                        elif self._gone():
+                            raise BrokenPipeError
                         continue
                     count += 1
                     emit(parser.add(token))

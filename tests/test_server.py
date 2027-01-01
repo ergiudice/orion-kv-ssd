@@ -350,6 +350,48 @@ def test_long_prompt_pings_and_a_closed_client_frees_the_server(server, monkeypa
     assert len(steps) < 20    # the abandoned 300-token answer was not generated
 
 
+@pytest.mark.parametrize("then", ["another", "the same", "nobody", "short"])
+def test_stopping_a_chat_stops_a_long_prompt_unless_it_is_asked_again(server, monkeypatch, then):
+    import socket
+    from ssd_kv import server as module
+    url, engine = server
+    monkeypatch.setattr(module, "PING", .02)
+    monkeypatch.setattr(module, "GRACE", .3)
+    monkeypatch.setattr(module, "LONG", 400 if then == "short" else 4)
+    prompt, layers = Conversation.prompt, []
+
+    def slow(self, ids, mark=None):
+        if len(ids) > 30:       # a long text, which calls back after each layer as Qwen4 does
+            layers.append(0)
+            for _ in range(60):
+                time.sleep(.02)
+                layers[-1] += 1
+                if getattr(self.session, "progress", None):
+                    self.session.progress(layers[-1], self.session)
+        return prompt(self, ids, mark)
+
+    monkeypatch.setattr(Conversation, "prompt", slow)
+    long = dict(messages=[dict(role="user", content="a long text " * 5)], max_tokens=2)
+    data = json.dumps(dict(long, stream=True)).encode()
+    host, port = url.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port))) as s:
+        s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer k\r\n"
+                  b"Content-Length: %d\r\n\r\n" % len(data) + data)
+        while not layers:
+            s.recv(64)
+    if then == "nobody":
+        time.sleep(1.5)
+        assert 10 < layers[0] < 60
+    asked = long if then == "the same" else dict(messages=[dict(role="user", content="hi")], max_tokens=2)
+    again = json.loads(call(url, "/v1/chat/completions", asked))
+    assert again["usage"]["completion_tokens"] <= 2 and again["choices"][0]["finish_reason"] in ("stop", "length")
+    assert not engine.waiting
+    if then == "another":
+        assert len(layers) == 1 and layers[0] < 30      # it gave way at once
+    elif then != "nobody":
+        assert layers[0] == 60                          # read to the end, for the request after
+
+
 def test_automatic_context_matches_fixed_and_follows_the_disk(tmp_path):
     model = small()
     window = model.args.max_position_embeddings
