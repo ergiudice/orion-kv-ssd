@@ -29,7 +29,7 @@ On a Mac with an M4 chip and 24 GB of memory, Orion runs **Qwen4 35B, a 37 GB mo
 - **Very long conversations.** The conversation memory (KV cache) lives on the SSD in compressed form. New messages do not reread what came before.
 - **Context that grows by itself.** There is no window to choose in advance: the conversation grows on the SSD while memory stays within the budget. From 131,072 to 524,288 tokens the peak goes from 7.66 to 7.96 GiB.
 - **Fast drafts, checked.** A small model proposes the next words and the large one verifies every one of them. At temperature 0 the text stays the same, token for token.
-- **Coding agents.** An OpenAI-compatible local server with streaming, tool calls and separate reasoning. Used with [OpenCode](docs/en/server.md#opencode) and Hermes Agent.
+- **Coding agents.** An OpenAI-compatible local server with streaming, tool calls and separate reasoning. Used with [OpenCode](docs/en/server.md#opencode) and Hermes Agent. It also speaks the formats of [Claude Code and Codex](docs/en/server.md#claude-code-and-codex).
 - **Hermes Agent, from its own app.** [Connected once](docs/en/server.md#hermes-agent), you pick the Orion model from the menu in Hermes: Orion loads it at the next message and frees the memory after 30 minutes without requests.
 - **Resume after a restart.** A saved 7,100-token conversation resumes in 5 seconds instead of 40.
 - **Images.** With Qwen4 the server reads screenshots, photos and documents. The vision part loads only when an image arrives.
@@ -112,7 +112,7 @@ To connect any program that speaks the OpenAI API, start the server and use `htt
 
 ## Limits
 
-- It runs only on Apple Silicon and has been measured on a single M4 Mac.
+- It runs only on Apple Silicon and has been measured on a single M4 Mac. **Benchmark Orion.command** measures yours in about three minutes and prepares a table to share. It sends nothing.
 - It serves one request at a time.
 - The first read of a very long text takes minutes.
 - The Qwen4 results come from a community version of the model. The installer downloads the original. In a [shorter check](docs/en/qwen4.md#the-file-the-installer-downloads) it ran at about the same speed and within the same memory, up to 131,072 tokens. The harder tasks were not repeated with it.

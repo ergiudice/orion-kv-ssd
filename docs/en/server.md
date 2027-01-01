@@ -98,7 +98,7 @@ codex -m orion-qwen4 -c model_provider=orion \
   -c 'model_providers.orion={name="Orion",base_url="http://127.0.0.1:8080/v1",wire_api="responses"}'
 ```
 
-These hold for that command only and leave your settings as they are. Tools that run on the servers of Anthropic and OpenAI, such as web search, are not available. `low` is the level of reasoning we measured with Qwen4: Claude Code asks for more by itself.
+These hold for that command only and leave your settings as they are. Tools that run on the servers of Anthropic and OpenAI, such as web search, are not available. `low` is the level of reasoning we measured with Qwen4: Claude Code asks for more by itself. We checked both with Qwen4 on a two-file project with two bugs: both fixed them, in 132 and 75 seconds. The first request took 48 and 38 seconds, and 16 and 9 in the next session, because the instructions of the program are kept on the SSD. Larger projects have not been tried.
 
 ## Privacy
 

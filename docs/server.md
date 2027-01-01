@@ -350,6 +350,18 @@ Valgono solo per quel comando: le tue impostazioni non cambiano.
 - **Ragionamento.** Claude Code chiede da solo un livello alto. `CLAUDE_CODE_EFFORT_LEVEL=low` è il livello che abbiamo misurato con Qwen4. Il ragionamento torna a Orion con la richiesta dopo, altrimenti ogni turno andrebbe riletto.
 - **Limite.** I due formati hanno sempre un limite di parole, scelto dal programma. Con Qwen4 il ragionamento si ferma comunque a 2.048 token (4.096 con «high»).
 - **Titoli e riassunti.** Claude Code li chiede a un modello più piccolo di Anthropic: il centralino li fa scrivere al modello già in memoria.
+- **Provati con Qwen4** il 1 gennaio 2027, Claude Code 2.1.358 e Codex 0.180.0-alpha.5.1, impostazioni separate, un progetto di due file con due difetti. Una prova ciascuno:
+
+| | Claude Code | Codex |
+|---|---:|---:|
+| Istruzioni iniziali del programma | 11.873 token | 9.198 token |
+| Difetti trovati e corretti, controlli nascosti | 5 su 5, in 132 s | 5 su 5, in 75 s |
+| Prima richiesta, istruzioni mai lette | 48 s | 38 s |
+| Prima richiesta di una sessione dopo | 16 s | 9 s |
+| Passi successivi | 7–30 s | 6–20 s |
+
+Non provati: progetti grandi, sottoagenti, immagini.
+
 - **Non disponibili:** ricerca sul web e altri strumenti che girano sui server di Anthropic e OpenAI, il conteggio dei token (`count_tokens`, facoltativo) e `previous_response_id`.
 
 ## Unsloth Studio
