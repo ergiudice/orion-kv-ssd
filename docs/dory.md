@@ -11,7 +11,7 @@
 | 2 giri, 8.150 token di conversazione, un testo | 16,0 tok/s | **29,4 tok/s** |
 | 2 giri, 32.726 token di conversazione, un testo | 13,4 tok/s | **20,5 tok/s** |
 
-M4 24 GiB, pesi a 8 bit, temperatura 0, versioni alternate. Lettura circa 280 token al secondo a 2 giri. Picco dell'intero processo con la bozza: 6,7 GiB nelle chat brevi, 7,5 a 8.150 token, 8,1 a 32.726.
+M4 24 GiB, pesi a 8 bit, temperatura 0, versioni alternate. Lettura circa 280 token al secondo a 2 giri, l'84% del massimo che questa GPU può dare con quei pesi. Picco dell'intero processo con la bozza: 6,7 GiB nelle chat brevi, 7,5 a 8.150 token, 8,1 a 32.726.
 
 ## Bozza a un giro
 

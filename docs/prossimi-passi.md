@@ -280,6 +280,8 @@ Swift risparmia dove Qwen4 ragiona a lungo: −24% di tempo e −35% di parole n
 
 **Da dove viene il risparmio.** Un campione di ogni tipo di matrice dei modelli pubblicati, letto il 1 gennaio, conferma che cambia solo l'attenzione, di circa lo 0,1%. Negli otto lavori Swift scrive 32 volte «hmm», «wait» e simili contro 78 di Qwen4. Si sta provando a ridurle in Qwen4 senza cambiare i pesi.
 
+**Lo stesso risparmio senza cambiare i pesi: provato e scartato (1 gennaio).** Mentre il nostro Qwen4 ragiona, 21 parole di esitazione come «wait» e «hmm» venivano vietate o sfavorite. Sui 12 compiti difficili ne risolve 5 invece di 6 e impiega il 14% e il 6% di tempo in più. Le parole scritte calano solo del 7 e del 4%: togliere «hmm» non toglie il ripensamento, che riparte con altre parole. Swift ragiona meno perché è stato addestrato a farlo. Chi vuole quel comportamento senza rifiuti ha già la variante corretta con `--variant`.
+
 ### Altri modelli
 
 | Modello | Numeri | Per Orion |
