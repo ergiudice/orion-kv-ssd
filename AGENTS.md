@@ -21,6 +21,8 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 - Ambiente: `.venv/` (MLX 0.32.5, MLX-LM 0.32.2). Usa sempre `.venv/bin/python`.
 - Test: `.venv/bin/python -m pytest tests -q`
 - CLI: `.venv/bin/python -m ssd_kv --help`
+- Installazione guidata: `Installa Orion.command` e `Install Orion.command` chiamano `scripts/install.sh`. I modelli si scaricano con `scripts/models.py`, da revisioni fisse e con impronta SHA-256: cambiando un file vanno cambiate entrambe.
+- Lingua dei menu e della chat: `ORION_LANG=en` per l’inglese. Un testo nuovo per l’utente si scrive con `say(italiano, inglese)` di `ssd_kv/lang.py`, o con `d` negli script. `Start Orion.command` esegue `Avvia Orion.command`.
 - Modelli e riferimenti locali in `.models/` e `.refs/` (non versionati).
 
 ## Regole tecniche
@@ -38,6 +40,6 @@ Dossier di partenza: "MLX SSD-backed KV Cache v2.0" (16/12/2026). Scelte di prog
 - **Registro delle prove.** Prima di ogni misura cercarla in [docs/prove.md](docs/prove.md): se c'è già, si usa il risultato, salvo che valga la colonna «Rifare se». Aggiungere la riga prima di lanciare la prova e completarla alla fine, anche se scartata o interrotta. I numeri completi vanno nella documentazione.
 - **Confronto fra modelli.** Contano i lavori veri (siti, programmi, testi, analisi), con lo stesso motore e le stesse impostazioni. I controlli automatici non bastano: aprire e provare il risultato, dare il voto senza sapere di chi è e scrivere la regola di scelta prima dei risultati.
 - **Benchmark lunghi** in `results/<nome>/`, ignorata da Git salvo le prove pubblicate.
-- **Documentazione** in italiano (`README.it.md`, `docs/`) e inglese (`README.md`), allineata.
+- **Documentazione** in italiano (`README.it.md`, `docs/`) e inglese (`README.md`, `docs/en/`), allineata. Le guide in `docs/en/` sono riassunti d’uso: le misure complete restano in italiano.
 - **Interfacce.** Le note per chi tocca Qwen4 sono in [docs/qwen4.md](docs/qwen4.md). Le funzioni in `ssd_kv/` hanno commenti sul perché: aggiornarli con il codice.
 - **Permessi.** Chiedere prima di scaricare modelli, pubblicare o toccare configurazioni personali. Mai pubblicare prompt, conversazioni, chiavi o percorsi personali.

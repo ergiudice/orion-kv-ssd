@@ -36,7 +36,7 @@ The compressed conversation is an approximation. Compared with the exact one on 
 
 ## Which file to use
 
-The installer downloads the Q4_K_M file of [lmstudio-community](https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF), made from the original Qwen4. Our measurements were made with a community version of the same size and structure, so the answers can differ.
+The installer downloads the Q4_K_M file of [lmstudio-community](https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF), made from the original Qwen4. We checked that Orion reads its format and its checksum is fixed, but we have not yet run the full file. Our measurements were made with a community version of the same structure, so the answers can differ.
 
 To use another file with the same structure: `--gguf FILE`. The experts must be in Q4_K or Q6_K. Files split in several parts are not supported.
 

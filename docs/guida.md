@@ -4,7 +4,7 @@
 
 ## Installazione
 
-Apri **Installa Orion.command** dal Finder. Prepara Python e le librerie dentro la cartella del progetto, controlla la GPU e chiede quali modelli scaricare. Ogni file viene confrontato con la sua impronta. Se lo scaricamento si interrompe, riaprendolo riprende da dove era. Per aggiungere un modello in seguito: `.venv/bin/python scripts/models.py`.
+Apri **Installa Orion.command** dal Finder. Prepara Python e le librerie dentro la cartella del progetto, controlla la GPU e chiede quali modelli scaricare. Ogni file viene confrontato con la sua impronta. Se lo scaricamento si interrompe, riaprendolo riprende da dove era. Per aggiungere un modello in seguito: `.venv/bin/python scripts/models.py`. Per Qwen4 scarica il file Q4_K_M di [lmstudio-community](https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF), fatto dal modello originale: il formato è controllato, il file intero non è ancora stato provato. Le nostre misure vengono da una versione della comunità con la stessa struttura.
 
 ## Avvio
 
