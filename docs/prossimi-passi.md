@@ -213,7 +213,7 @@ Solo lettura di codice e documenti, nessun programma eseguito. I numeri sono dei
 
 ## Modelli con la struttura di Qwen4, visti il 31 dicembre 2026
 
-Numeri dei produttori. Di Agent-Venus è in prova la versione [Heretic-max](https://huggingface.co/T1BS/Agent-Venus-35BA3B-Heretic-max-GGUF), che Orion legge con `--model qwen4 --gguf FILE`.
+Numeri dei produttori. Di Agent-Venus è stata provata la versione [Heretic-max](https://huggingface.co/T1BS/Agent-Venus-35BA3B-Heretic-max-GGUF), con `--model qwen4 --gguf FILE`: un po' più brava di Qwen4 nei lavori veri, ma con il 77% di tempo in più. Esclusa il 1 gennaio 2027 ([prove](prove.md)).
 
 | Modello | Che cos'è | Per Orion |
 |---|---|---|
@@ -263,6 +263,8 @@ Quindi: **più rapido sì, più bravo non dimostrato.**
 | Totale | 28 su 36 in 3.886 s | 27 su 36 in 2.590 s (−33%) |
 
 **Resta un'opzione.** Per diventare il predefinito doveva risolverne almeno 28. Un compito di differenza può essere caso, e sui 12 difficili i due ne risolvono in gran parte di diversi: 2 in comune. I 24 compiti di Qwen4 sono stati misurati con il motore del 28–30 dicembre, quindi lì il confronto dei tempi è indicativo. Sui 12 difficili, stesso motore: −38% di tempo, −43% di parole. La nostra attenzione è Q4_K e quella di Swift Q6_K: una parte della differenza può venire dalla precisione.
+
+**Da sapere (1 gennaio, mattina).** Il Qwen4 di queste prove è una versione senza rifiuti. La modifica sta nelle uscite dell'attenzione di 21 strati, e le matrici di Swift la cancellavano. È stata riportata in Swift con la stessa forza, lungo le sole direzioni cambiate. Nel resto dell'attenzione le due versioni sono quasi uguali, quindi una parte del vantaggio nella tabella potrebbe venire proprio dalla modifica mancante. La versione corretta si sta riprovando su lavori veri e sugli stessi 36 compiti: fino ad allora la tabella vale solo per Swift originale.
 
 ### Altri modelli
 
