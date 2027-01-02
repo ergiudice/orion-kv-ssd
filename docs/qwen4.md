@@ -403,6 +403,22 @@ I 24 ms dello studio precedente non si sono ripetuti nemmeno sulla versione di p
 
 La bozza è stata chiamata 401 volte contro 378. Il numero di proposte varia perché il motore ne regola la lunghezza in base ai tempi. L'accettazione percentuale è scesa anche se Qwen4 ha accettato dieci token diretti in più. Il terzo turno ha richiesto 0,70 s in più di scrittura. Il guadagno complessivo dell'1,6% è entro la variabilità di una singola sessione.
 
+### Ricalibrazione del selettore DFlash, 1 gennaio 2027
+
+**Prova scartata.** Sul Qwen4 locale di dealignai, 8 GiB e temperatura zero, si è dimezzato il contributo del token precedente rispetto al punteggio di vocabolario. La seconda versione stimava anche la probabilità di accettazione in base alla posizione, alla somma dei pesi degli altri candidati e al peso del concorrente più forte. Verifica e scelta finale di Qwen4 invariate. Nessun addestramento o cambio di pesi. Il risultato non è stato verificato sul GGUF originale di lmstudio-community.
+
+**A parità di proposte.** Scelta su sei testi di sviluppo, controllo su altri sei con riferimento generato senza bozza. A ogni posizione si contano i token corretti consecutivi fra le prime tre proposte, fermandosi al primo errore. Sulle 1.122 posizioni di controllo si passa da 1.624 a 1.664 token corretti su 3.366. Le posizioni si sovrappongono. La generazione reale avanza invece di un numero variabile di token.
+
+| Generazione di testo nuovo | Dirette accettate prima → prova | Quota prima → prova | Scrittura prima → prova |
+|---|---:|---:|---:|
+| Chat brevi, inclusi i giri lenti | 1.829/2.443 → 1.754/2.241 | 74,87% → 78,27% | 14,98 → 14,49 tok/s |
+| Hermes, tre turni | 224/312 → 245/314 | 71,79% → 78,03% | 13,38 → 12,84 tok/s |
+| Finestra piena, altri sei testi | 919/1.151 → 947/1.208 | 79,84% → 78,39% | 15,42 → 15,57 tok/s |
+
+**Hermes.** Profilo isolato, 19 strumenti disponibili, nessuna chiamata a strumenti. I tre turni da 61.128 a 61.819 token di ingresso sono stati rigiocati sul motore precedente dopo la prova dal vivo. I 792 token coincidono. I passaggi scendono da 564 a 543, ma l’attesa misurata per passaggio sale da 23,63 a 30,63 ms e la scrittura da 59,20 a 61,67 secondi. Una sola sessione, senza alternanza.
+
+**Controllo indipendente.** Con almeno 2.048 posizioni nella KV di DFlash, due domande per ciascun prefisso di 2.967, 10.940 e 50.474 token. Due coppie alternate per domanda, ripristinando lo stesso stato. I 2.040 token per versione coincidono. La quota di proposte accettate peggiora malgrado 28 token utili in più. La versione per finestre piene non ha quindi soddisfatto i criteri del [registro delle prove](prove.md). Il selettore in uso resta invariato.
+
 ### La bozza riaddestrata da Inco AI, provata e scartata
 
 [incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2) (Apache 2.0, revisione `c57d1bb`) è la nostra bozza riaddestrata su testi lunghi. Stesso formato, pesi diversi al massimo del 4%.
