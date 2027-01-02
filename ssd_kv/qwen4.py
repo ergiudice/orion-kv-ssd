@@ -6,6 +6,7 @@ import mlx.nn as nn
 from mlx_lm.models.gated_delta import gated_delta_update, normalize_qk
 import numpy as np
 
+from . import fuse
 from .budget import prefill_tile
 from .cache import PagedKV
 from .gguf_weights import Weights
@@ -367,6 +368,27 @@ class Qwen4:
     def layer_weight(self, layer, key):
         return self.weights.dense(f"blk.{layer}.{key}")
 
+    def _mixed(self, i, x, branch):
+        """mix() for each token of an answer, with the packed matrices."""
+        if not (self.weights.pack_dense and mx.metal.is_available()):
+            return mix_rows(x, partial(self.layer_weight, i), branch)
+        at = f"blk.{i}.{branch}"
+        return fuse.mix(x, self.weights.dense(at+"_norm"), self.weights.packed(at+"_down_inject"),
+                        self.weights.packed(at+"_up"))
+
+    def _kinds(self, i):
+        return tuple(self.weights.tensors[f"blk.{i}.ffn_{part}_shexp"][1].name for part in ("gate", "up", "down"))
+
+    def _chosen(self, i, h):
+        """The experts each row chose, their weights, and the common expert."""
+        w = partial(self.layer_weight, i)
+        if not (self.weights.pack_dense and mx.metal.is_available()):
+            return _choose_compiled(h, *map(w, ('ffn_gate_inp', 'ffn_down_shexp', 'ffn_gate_shexp',
+                                                'ffn_up_shexp', 'ffn_gate_inp_shexp')))
+        parts = [self.weights.packed(f"blk.{i}.ffn_{part}_shexp") for part in ("gate", "up", "down")]
+        return (*fuse.best(fuse.router(h, w('ffn_gate_inp'))),
+                *fuse.shared(h, parts, self._kinds(i), w('ffn_gate_inp_shexp')))
+
     def ple(self, x, tables, w, times=mx.matmul, trial=None):
         """`tables`: what ngram_rows() gave for these tokens, read meanwhile."""
         emb = next(tables).reshape(-1, 2048)
@@ -415,7 +437,7 @@ class Qwen4:
         w = partial(self.layer_weight, i)
         if i == 1:
             x = self.ple(x, tables, w)
-        h, inject = mix(x, w, 'hc_attn')
+        h, inject = self._mixed(i, x, 'hc_attn')
         if self.draft and i in self.draft.layers_read:
             self.taps[i] = h
         def project(key, values):
@@ -425,13 +447,15 @@ class Qwen4:
         else:
             y, self.states[i] = delta(h, w, self.states[i], project=project)
         x = x + y[:,None,:]*inject
-        h, inject = mix(x,w,'hc_ffn')
-        choices = route(h,w)
+        h, inject = self._mixed(i, x, 'hc_ffn')
+        ids, prob, *common = self._chosen(i, h)
+        mx.eval(ids, prob)
+        choices = ids, prob
         if i in self.sparse:
             self.sparse[i].commit()
         routed = self.bank.compute(i,h,choices)
         self.expert_counts.append(8)
-        return x + inject*finish_ffn(h,w,routed)[:,None,:]
+        return x + inject*add_shared(h, routed, *common)[:,None,:]
 
     def _front(self, i, whole, tables, trial, before=lambda: None):
         """Layer i for consecutive tokens, up to the choice of the experts, with
@@ -444,7 +468,7 @@ class Qwen4:
             whole = self.ple(whole, tables, w, each, trial if trial["rows"] else None)
         def project(key, values):
             return self.weights.matvecs(f'blk.{i}.{key}', values)
-        h, inject = mix_rows(whole, w, 'hc_attn')
+        h, inject = self._mixed(i, whole, 'hc_attn')
         hs = apart(h)
         if self.draft and i in self.draft.layers_read:
             trial["taps"][i] = h
@@ -467,9 +491,8 @@ class Qwen4:
             y, self.states[i] = delta_state(h, z, w, self.states[i], each)
             outs = [self.weights.matrows(f'blk.{i}.ssm_out', y)]
         whole = _join(whole, mx.concatenate(outs), inject)
-        h, inject = mix_rows(whole, w, 'hc_ffn')
-        ids, prob, *common = _choose_compiled(h, *map(w, (
-            'ffn_gate_inp', 'ffn_down_shexp', 'ffn_gate_shexp', 'ffn_up_shexp', 'ffn_gate_inp_shexp')))
+        h, inject = self._mixed(i, whole, 'hc_ffn')
+        ids, prob, *common = self._chosen(i, h)
         return whole, inject, h, ids, prob, common
 
     def verify_layer(self, i, whole, tables, trial, near=(), group=0):
@@ -494,6 +517,8 @@ class Qwen4:
     def _flowing(self, rows, tables, trial):
         """verify_layer over all the layers, without a stop at each."""
         flow = self.bank.flow
+        for kinds in {self._kinds(i) for i in range(40)}:
+            fuse.warm(len(rows), kinds)
         flow.begin(len(rows))
         try:
             for i in range(40):
@@ -502,8 +527,8 @@ class Qwen4:
                 scores = None
                 if i < 39:      # the next router on what is known by now
                     w = partial(self.layer_weight, i+1)
-                    seen, _ = mix_rows(whole, w, 'hc_ffn')
-                    scores = each(seen.astype(mx.float32), w('ffn_gate_inp').T)
+                    seen, _ = self._mixed(i+1, whole, 'hc_ffn')
+                    scores = fuse.router(seen, w('ffn_gate_inp'))
                 rows = _end(whole, inject, flow.ask(i, h, ids, prob, scores), *common)
                 flow.poll()
                 # Once per layer: MLX stops at ten pieces of work not done yet.

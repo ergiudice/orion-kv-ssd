@@ -12,6 +12,8 @@ import gguf
 import mlx.core as mx
 import numpy as np
 
+from .fuse import bytes8, expand8, pack8
+
 
 SCALARS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 STRING, ARRAY = 8, 9
@@ -268,14 +270,20 @@ class Weights:
     def _stays_packed(self, key):
         shape, kind, _, _ = self.tensors[key]
         return (self.pack_dense and len(shape) == 2 and kind.name in ("Q4_K", "Q6_K") and
-                (key.endswith((".attn_qkv_gate", ".ssm_out", ".attn_q", ".attn_output")) or key == "output"))
+                (key.endswith((".attn_qkv_gate", ".ssm_out", ".attn_q", ".attn_output", "_shexp")) or key == "output"))
+
+    def _eighth(self, key):
+        """The matrices that mix the four streams: FP16 in the file, 8 bits here."""
+        return (self.pack_dense and mx.metal.is_available() and key.startswith("blk.") and
+                key.endswith((".hc_attn_down_inject", ".hc_attn_up", ".hc_ffn_down_inject", ".hc_ffn_up")))
 
     def to_come(self):
         """Bytes of the matrices that stay in memory and are not there yet:
         a restored conversation has read none of them."""
         if self.dense_total is None:
             self.dense_total = sum(
-                length if kind == gguf.GGMLQuantizationType.F32 or self._stays_packed(key) else 2*int(np.prod(shape))
+                length if kind == gguf.GGMLQuantizationType.F32 or self._stays_packed(key) else
+                bytes8(shape) if self._eighth(key) else 2*int(np.prod(shape))
                 for key, (shape, kind, _, length) in self.tensors.items()
                 if not key.endswith("_exps") and key not in ("token_embd", "per_layer_token_embd"))
         return max(0, self.dense_total - self.resident_bytes)
@@ -299,7 +307,16 @@ class Weights:
                     self.resident_bytes += packed.nbytes
                     return None
             return expand(packed, kind.name, shape)
-        return self._dequantize(self._gather(key, whole, offset, stride, "dense")(), kind, shape, stride)
+        matrix = self._dequantize(self._gather(key, whole, offset, stride, "dense")(), kind, shape, stride)
+        if self._eighth(key):
+            packed = pack8(matrix)
+            if decode_only:
+                self.compressed[key] = packed
+                self.resident_bytes += packed.nbytes
+                return None
+            self.pending[key] = packed
+            return expand8(packed, shape)       # a prompt uses the same numbers
+        return matrix
 
     @staticmethod
     def _dequantize(raw, kind, shape, stride):
@@ -336,6 +353,14 @@ class Weights:
                 self.compressed[key] = packed
                 self.resident_bytes += packed.nbytes
         self.pending.clear()
+
+    def packed(self, key):
+        """The bytes of a matrix that stays packed, for the kernels of fuse.py."""
+        if key not in self.compressed:
+            if key in self.pending:
+                return self.pending[key]
+            self._matrix(key, decode_only=True)
+        return self.compressed[key]
 
     def matvec(self, key, x):
         from .qmv import qmv
@@ -379,7 +404,8 @@ class Weights:
             else:   # read once already, for an earlier prompt or by decode
                 from .gguf_metal import expand
                 shape, kind, _, _ = self.tensors[key]
-                w, self.pending[key] = expand(packed, kind.name, shape), packed
+                w = expand8(packed, shape) if self._eighth(key) else expand(packed, kind.name, shape)
+                self.pending[key] = packed
             self.resident[key] = w
             self.resident_bytes += w.nbytes
         return self.resident[key]

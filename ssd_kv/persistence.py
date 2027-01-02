@@ -50,6 +50,8 @@ def cache_key(s, ids, revision):
         # The system prompt of an agent is the trunk of all its new chats: read
         # it again once, or they would all go on in the less precise format.
         opts.append("centered")
+    if hasattr(s, "sparse") and s.bank:
+        opts.append("mixer 8 bits")     # the same rule for the matrices of fuse.py
     h = hashlib.sha256(json.dumps(opts).encode())
     h.update(np.asarray(ids, dtype="<i8").tobytes())
     return h.digest()

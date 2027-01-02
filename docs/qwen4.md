@@ -441,6 +441,25 @@ Seconda sessione, 62.869–63.487 token di ingresso. Una variante aumenta la pru
 
 **Controllo finale sulla versione installata.** Terza sessione Hermes, da 62.869 a 63.463 token in ingresso. Prima di ogni risposta si è generato il riferimento un token alla volta, disattivando DFlash e le copie. Ripristinato il punto di partenza, il motore con la bozza ha generato gli stessi 247, 233 e 227 token, compresa la fine di ogni risposta. In tutto 707/707 ID, con 180/251 proposte dirette accettate (71,71%). Contando anche le copie sono 222/310. La scrittura con bozza ha richiesto 53,94 secondi (13,11 token/s). Il riferimento ha scaldato la cache degli esperti, quindi questa prova verifica la fedeltà e non misura il guadagno di velocità. Le prove riguardano il modello locale di dealignai. Glimmer ha il controllo unitario della maschera non causale, senza una nuova sessione sul modello reale.
 
+### Mescolatore a 8 bit e operazioni fuse, 2 gennaio 2027
+
+In un passaggio la GPU pesa più del disco: su 107 ms circa 65 di calcoli, 28 di attesa del disco, 9 di bozza. Le matrici che uniscono i quattro flussi (`hc_*`) nel file sono a 16 bit, occupavano 645 MiB e venivano lette circa una volta e mezza a passaggio, contando la previsione degli esperti.
+
+- **8 bit.** In memoria sono gruppi di 64 numeri con una scala FP16 (`fuse.pack8`). Anche la lettura del prompt usa gli stessi numeri. Errore per prodotto circa 0,5%.
+- **Meno passaggi.** In `ssd_kv/fuse.py` mescolatore, scelta degli otto esperti ed esperto comune hanno nuclei propri. L'esperto comune si usa dai byte del file, senza espanderlo a 16 bit.
+- **Memoria.** Le matrici fisse scendono da 2.232 a 1.752 MiB. Lo spazio va agli esperti, da circa 4.356 a 4.816 MiB.
+
+| M4 24 GiB, 8 GiB, quattro risposte da 110 parole, due coppie alternate | Prima | Ora |
+|---|---:|---:|
+| Scrittura | 15,85 e 15,90 tok/s | 17,61 e 17,34 tok/s |
+| Tempo per passaggio di Qwen4 | 97,4 e 98,3 ms | 82,7 e 84,2 ms |
+| Esperti mancati per passaggio | 57 | 49 |
+| Picco | 7,4 GiB | 7,4 GiB |
+
+**Le risposte non sono più quelle di prima.** A temperatura 0 i quattro testi divergono dopo 15–27 parole e la parola preferita cambia nel 3% dei casi. La precisione non peggiora: su 32 testi scritti da persone la NLL passa da 0,8039 a 0,8020, intervallo al 95% della differenza da −0,0039 a −0,0003. È troppo poco per parlare di miglioramento. Nessuna prova sui compiti da agente.
+
+**Cosa resta identico.** Ogni riga dà gli stessi bit da sola o insieme ad altre, quindi la bozza non cambia il testo: 180 parole uguali con e senza, su un prompt breve e uno più lungo. I prompt di sistema salvati su disco si rileggono una volta. Velocità nelle chat lunghe non misurata.
+
 ### La bozza riaddestrata da Inco AI, provata e scartata
 
 [incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2) (Apache 2.0, revisione `c57d1bb`) è la nostra bozza riaddestrata su testi lunghi. Stesso formato, pesi diversi al massimo del 4%.

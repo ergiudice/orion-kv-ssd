@@ -595,9 +595,12 @@ def test_matrices_to_come_are_counted_as_they_will_stay():
     w.pack_dense, w.dense_total, w.resident_bytes = True, None, 0
     w.tensors = {'output': ((8, 256), q4, 0, 8*144), 'blk.0.attn_q': ((4, 256), q4, 0, 4*144),
                  'blk.0.ffn_gate_shexp': ((2, 256), q4, 0, 2*144), 'blk.0.attn_k': ((2, 10), bf16, 0, 40),
+                 'blk.0.hc_ffn_up': ((4, 256), bf16, 0, 2048),
                  'blk.0.attn_norm': ((10,), f32, 0, 40), 'token_embd': ((9, 256), q4, 0, 9*144),
                  'blk.0.ffn_up_exps': ((256, 1, 256), q4, 0, 256*144)}
-    whole = 12*144 + 2*256*2 + 40 + 40
+    # The common expert stays as in the file, what mixes the streams at 8 bits.
+    mixer = 4*256 + 4*256//64*2 if mx.metal.is_available() else 2048
+    whole = 14*144 + mixer + 40 + 40
     assert w.to_come() == whole
     w.resident_bytes = whole - 40
     assert w.to_come() == 40
