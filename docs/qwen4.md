@@ -460,6 +460,19 @@ In un passaggio la GPU pesa più del disco: su 107 ms circa 65 di calcoli, 28 di
 
 **Cosa resta identico.** Ogni riga dà gli stessi bit da sola o insieme ad altre, quindi la bozza non cambia il testo: 180 parole uguali con e senza, su un prompt breve e uno più lungo. I prompt di sistema salvati su disco si rileggono una volta. Velocità nelle chat lunghe non misurata.
 
+**La bozza rende ancora.** Sei testi da 130 parole, ordine senza, con, con, senza, stesse parole in tutte le prove: 15,18 e 15,43 tok/s senza, 16,70 e 16,67 con. La bozza occupa circa 510 MiB che senza andrebbero agli esperti.
+
+| Testo | Senza | Con | Differenza |
+|---|---:|---:|---:|
+| Spiegazione in inglese | 13,49 | 16,57 | +23% |
+| Codice | 15,16 | 17,45 | +15% |
+| Spiegazione in italiano | 17,03 | 18,55 | +9% |
+| Riassunto di un testo lungo | 14,76 | 15,72 | +7% |
+| Riscrittura di codice | 14,42 | 14,79 | +3% |
+| Racconto in italiano | 17,82 | 17,60 | −1% |
+
+Spegnerla solo dove perde darebbe lo 0,2%. Evitare ogni chiamata che non porta proposte darebbe al massimo il 3%.
+
 ### La bozza riaddestrata da Inco AI, provata e scartata
 
 [incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2) (Apache 2.0, revisione `c57d1bb`) è la nostra bozza riaddestrata su testi lunghi. Stesso formato, pesi diversi al massimo del 4%.
