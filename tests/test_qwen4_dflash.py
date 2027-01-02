@@ -219,3 +219,42 @@ def test_async_context_and_blocking_projection_match(draft):
     for new, old in zip(draft.kv, reference.kv):
         for a, b in zip(new, old):
             assert mx.array_equal(a.view(mx.uint16), b.view(mx.uint16)).item()
+
+
+def test_grouped_convolution_matches_explicit_repetition(draft):
+    from ssd_kv.dflash import Draft as Block
+
+    for n in (1, 2, 4, 8):
+        x = mx.random.normal((n, D))
+        dyn = mx.random.normal((n, D // draft.group * 4))
+        for side in (0, 1):
+            base = draft.vec["blk.0.attn_conv_base"]
+            old = Block._conv(draft, x, dyn, base, side)
+            np.testing.assert_allclose(draft._conv(x, dyn, base, side), old,
+                                       atol=1e-6, rtol=1e-5)
+
+
+@pytest.mark.parametrize("causal", [True, False])
+def test_attention_mask_tracks_the_actual_context(draft, monkeypatch, causal):
+    draft.causal = causal
+    feed(draft, features(9), 0, [9])
+    draft.flush()
+    # Make the second layer see a shorter prefix, keeping its end aligned.
+    draft.kv[1] = tuple(t[:, :, -3:] for t in draft.kv[1])
+    original = mx.fast.scaled_dot_product_attention
+    masks = []
+
+    def record(*args, **kw):
+        masks.append(np.asarray(kw["mask"]))
+        return original(*args, **kw)
+
+    monkeypatch.setattr(mx.fast, "scaled_dot_product_attention", record)
+    draft.window = 6
+    draft._forward([1, 2, 3], 9)
+    assert len(masks) == 2
+    for n, mask in zip((9, 3), masks):
+        distance = np.arange(3)[:, None] - np.arange(-n, 3)
+        seen = distance < draft.window
+        if causal:
+            seen &= distance >= 0
+        np.testing.assert_array_equal(mask, np.where(seen, 0, -np.inf))

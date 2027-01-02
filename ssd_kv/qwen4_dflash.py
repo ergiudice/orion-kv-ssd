@@ -9,6 +9,7 @@ and config.json, and llama.cpp fork 92dac8bff (LLAMA_LAYER_INPUT_ATTN_MIX).
 The draft only proposes. A missing or stale context lowers the number of
 accepted tokens and never changes the text.
 """
+from functools import partial
 import copy
 import json
 from pathlib import Path
@@ -40,6 +41,20 @@ def rename(key):
         _, layer, rest = key.split(".", 2)
         return f"blk.{layer}.{NAMES[rest]}"
     return NAMES[key]
+
+
+def _pair(x, dynamic, base, *, side):
+    """Causal two-tap convolution. Broadcast the group weights in the
+    addition instead of copying each one across the group first."""
+    n, width = x.shape
+    groups = dynamic.shape[1] // 4
+    coeff = dynamic.reshape(n, 2, 2, groups)[:, side]
+    w = (coeff[..., None] + base[side].reshape(2, groups, -1)).reshape(n, 2, width)
+    shifted = mx.concatenate([mx.zeros_like(x[:1]), x[:-1]])
+    return w[:, 0] * x + w[:, 1] * shifted
+
+
+_pairs = tuple(mx.compile(partial(_pair, side=i)) for i in (0, 1))
 
 
 class Draft(Block):
@@ -91,6 +106,11 @@ class Draft(Block):
     def reset(self):
         super().reset()
         self.pending, self.pending_end = [], 0
+
+    def _conv(self, x, dynamic, base, side):
+        if self.kernel == 2 and len(x) > 1:
+            return _pairs[side](x, dynamic, base)
+        return super()._conv(x, dynamic, base, side)
 
     def _mm(self, name, x):
         w, s, b = self.q[name]

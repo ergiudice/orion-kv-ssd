@@ -185,12 +185,16 @@ class Draft:
             if n:
                 k = mx.concatenate([ctx[0], k], axis=2)
                 v = mx.concatenate([ctx[1], v], axis=2)
-            # the block sees the context inside the window and itself
-            kpos = mx.concatenate([mx.arange(self.kv_end - n, self.kv_end), mx.arange(start, start + T)])[None]
-            seen = qpos - kpos < self.window
-            if self.causal:
-                seen = seen & (kpos <= qpos)
-            mask = mx.where(seen, 0.0, -mx.inf).astype(mx.float16)
+            # Every layer sees the same positions. Reuse the mask while
+            # the context lengths match, including after a rewind.
+            if i == 0 or n != masked:
+                masked = n
+                # the block sees the context inside the window and itself
+                kpos = mx.concatenate([mx.arange(self.kv_end - n, self.kv_end), mx.arange(start, start + T)])[None]
+                seen = qpos - kpos < self.window
+                if self.causal:
+                    seen = seen & (kpos <= qpos)
+                mask = mx.where(seen, 0.0, -mx.inf).astype(mx.float16)
             o = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.head_dim ** -0.5, mask=mask)
             o = o[0].transpose(1, 0, 2).reshape(T, -1)
             o = self._mm(b + "attn_output", o).astype(mx.float32)

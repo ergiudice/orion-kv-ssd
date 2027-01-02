@@ -419,6 +419,28 @@ La bozza è stata chiamata 401 volte contro 378. Il numero di proposte varia per
 
 **Controllo indipendente.** Con almeno 2.048 posizioni nella KV di DFlash, due domande per ciascun prefisso di 2.967, 10.940 e 50.474 token. Due coppie alternate per domanda, ripristinando lo stesso stato. I 2.040 token per versione coincidono. La quota di proposte accettate peggiora malgrado 28 token utili in più. La versione per finestre piene non ha quindi soddisfatto i criteri del [registro delle prove](prove.md). Il selettore in uso resta invariato.
 
+### Costo di DFlash nelle chat lunghe, 2 gennaio 2027
+
+**Integrato.** In un blocco di DFlash gli strati con lo stesso numero di posizioni di contesto vedono la stessa maschera di attenzione. Ora la condividono. Quando la lunghezza cambia, la maschera viene ricalcolata. La regola vale anche per Glimmer. Per la sola bozza di Qwen4, MLX compila la convoluzione a due coefficienti sulle sequenze di almeno due righe. La somma distribuisce i coefficienti del gruppo direttamente sui canali. Il percorso a una riga e le altre dimensioni del filtro restano invariati. Nessun peso, prefisso o dato in più da conservare su SSD. Restano gli stessi limiti per KV e cache degli esperti.
+
+**Quanto costa una chiamata.** Con la finestra piena e tre proposte, confrontando 13 serie alternate da 10 chiamate e scartando la prima serie per i tempi, la mediana delle medie di serie passa da 11,812 a 11,405 ms. Stessi token proposti e stessi punteggi per tutte le 130 chiamate. Unire le proiezioni di attenzione e della rete feed-forward ha cambiato i punteggi e non è stato adottato.
+
+**Hermes.** Qwen4 di dealignai, budget di 8 GiB, KV predefinita, temperatura zero, profilo isolato con 19 strumenti disponibili e nessuna chiamata a strumenti. Ogni sessione ha tre turni di scrittura originale su cinque documenti integrali. Il confronto riguarda la scrittura dopo la lettura. Ogni richiesta viene ripetuta ripristinando lo stesso stato e alternando l'ordine delle versioni. Il denominatore conta le proposte dirette sottoposte a verifica. Le continuazioni copiate sono escluse. Le decisioni sul numero di token da verificare dipendono dai tempi recenti, perciò il numero di proposte può variare anche a selettore invariato.
+
+Prima sessione, 62.868–63.554 token di ingresso. Con il selettore del 1 gennaio e i calcoli ottimizzati la bozza scende da 12,88 a 12,23 ms per chiamata. Le chiamate salgono da 837 a 863. La quota passa da 544/744 (73,12%) a 521/711 (73,28%) e la scrittura da 13,41 a 13,36 token/s. Due esecuzioni per versione e turno, 1.570 ID identici per versione.
+
+Seconda sessione, 62.869–63.487 token di ingresso. Una variante aumenta la prudenza sulle posizioni successive e sospende la bozza per sei occasioni dopo sei perdite consecutive se anche il guadagno medio è negativo. Due esecuzioni per versione e turno, 1.416 ID identici per versione.
+
+| Versione | Dirette accettate | Quota | Chiamate | ms/chiamata | Passaggi Qwen4 | Scrittura | Token/s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Prima | 400/587 | 68,14% | 708 | 12,17 | 1.003 | 105,064 s | 13,48 |
+| Calcoli ottimizzati, selettore prudente e pausa | 350/466 | 75,11% | 734 | 11,65 | 1.056 | 105,586 s | 13,41 |
+| Calcoli ottimizzati, selettore originale | 417/613 | 68,03% | 755 | 11,88 | 985 | 105,137 s | 13,47 |
+
+**Decisione.** La variante con pausa perde 50 proposte utili. I calcoli ottimizzati riducono il costo per chiamata in tutti e tre i turni. La differenza sul tempo totale è inferiore allo 0,1%, entro il rumore. Il 78,03% del 1 gennaio era riferito a un'altra sessione. Non è una percentuale garantita su nuovi testi.
+
+**Controllo finale sulla versione installata.** Terza sessione Hermes, da 62.869 a 63.463 token in ingresso. Prima di ogni risposta si è generato il riferimento un token alla volta, disattivando DFlash e le copie. Ripristinato il punto di partenza, il motore con la bozza ha generato gli stessi 247, 233 e 227 token, compresa la fine di ogni risposta. In tutto 707/707 ID, con 180/251 proposte dirette accettate (71,71%). Contando anche le copie sono 222/310. La scrittura con bozza ha richiesto 53,94 secondi (13,11 token/s). Il riferimento ha scaldato la cache degli esperti, quindi questa prova verifica la fedeltà e non misura il guadagno di velocità. Le prove riguardano il modello locale di dealignai. Glimmer ha il controllo unitario della maschera non causale, senza una nuova sessione sul modello reale.
+
 ### La bozza riaddestrata da Inco AI, provata e scartata
 
 [incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2) (Apache 2.0, revisione `c57d1bb`) è la nostra bozza riaddestrata su testi lunghi. Stesso formato, pesi diversi al massimo del 4%.
