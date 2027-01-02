@@ -60,6 +60,7 @@ class ExpertCache:
         # Only the ordering is shared across layers. The tensors stay in rows.
         self.order = OrderedDict() if global_lru else None
         self.limit = 0
+        self.ahead = 0          # bytes the attention of a very long prompt will take (qsa.prompt_room)
         # With banks the experts of a layer share buffers, and flow serves a
         # GPU that does not stop at each layer. None: every expert on its own.
         self.banks = Banks(self.layout, self.target) if banks and not global_lru else None
@@ -102,6 +103,7 @@ class ExpertCache:
         others = footprint()-mine+self.weights.to_come()+coming
         reserve = others+max(480*MiB, 320*MiB+self.index)+min(8*message, 256)*2*MiB
         if prefill:
+            others += self.ahead
             waiting = max(min(waiting, 256*MiB), min(waiting, self.target-others-GROWTH))
             reserve = max(6750*MiB, others+GROWTH+max(waiting, 256*MiB))
             if reserve > self.target:       # no room for idle buffers either

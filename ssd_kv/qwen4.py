@@ -13,7 +13,7 @@ from .experts import ExpertCache
 from .flow import AHEAD, Lost, ROWS
 from .pieces import Pieces
 from .pipeline import DecodePipeline
-from .qsa import SparseLayer, copied, each, norm
+from .qsa import MESSAGE, SparseLayer, copied, each, norm, prompt_room
 from .sight import IMAGE, PAD, Places
 
 MiB = 1 << 20
@@ -877,7 +877,9 @@ class Qwen4:
             if self.bank and not decode:
                 # After an answer the experts fill the budget. They make room
                 # before the prompt takes it: a long text read after a short
-                # chat took the process to 8.4 GiB out of 8.
+                # chat took the process to 8.4 GiB out of 8. Past half a million
+                # tokens the attention of each layer needs more room as well.
+                self.bank.ahead = prompt_room(len(self.tokens)+len(tokens)) if len(tokens) > MESSAGE else 0
                 self.bank.resize(prefill=True, coming=ACTIVATIONS*len(tokens))
                 mx.clear_cache()
             self.places.extend(len(self.tokens), tokens)
@@ -928,6 +930,9 @@ class Qwen4:
         except BaseException:
             self.close()
             raise
+        finally:
+            if self.bank:
+                self.bank.ahead = 0
 
     def close(self):
         if self.cache is not None:

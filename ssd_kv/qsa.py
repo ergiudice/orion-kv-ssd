@@ -243,6 +243,33 @@ def copied(bank):
     return bank.new.nbytes if isinstance(bank, Grown) else 0 if bank is None else bank.nbytes
 
 
+# The last step of the scores: of the four heads only what is above zero, added
+# up. MLX does it in two passes that write and read the product again, 134 MB
+# for 64 rows at 512K tokens: 8.8 ms there instead of 6.7, 21.4 instead of 16.6
+# at a million (results/milione-1gen/punteggi.txt). Same order, same bits.
+_ADD_SOURCE = """
+    const uint g = thread_position_in_grid.x, row = thread_position_in_grid.y, width = raw_shape[2];
+    device const float* head = raw + row*4*width + g;
+    float sum = 0;
+    for (int h = 0; h < 4; h++) sum += max(head[h*width], 0.0f);
+    out[row*width + g] = sum;
+"""
+_add = None
+
+
+def _above_zero(raw):
+    """maximum(raw, 0).sum(axis=1) for the four heads of each row."""
+    global _add
+    if not mx.metal.is_available():
+        return mx.maximum(raw, 0).sum(axis=1)
+    if _add is None:
+        _add = mx.fast.metal_kernel(name="qsa_above_zero", input_names=["raw"], output_names=["out"],
+                                    source=_ADD_SOURCE)
+    rows, _, width = raw.shape
+    return _add(inputs=[mx.contiguous(raw)], grid=(width, rows, 1), threadgroup=(64, 1, 1),
+                output_shapes=[(rows, width)], output_dtypes=[mx.float32])[0]
+
+
 def top_tokens(query, bank, offset, budget=2048, apart=False):
     """Expand selected four-token groups and append only the visible partial
     tail. `apart`: the scores of each row as if it were alone."""
@@ -252,7 +279,7 @@ def top_tokens(query, bank, offset, budget=2048, apart=False):
     query, scores = query.astype(mx.float32), []
     for part in bank.scored() if isinstance(bank, Grown) else (bank,):
         keys = part.astype(mx.float32).T
-        scores.append(mx.maximum(each(query, keys) if apart else query @ keys, 0).sum(axis=1))
+        scores.append(_above_zero(each(query, keys) if apart else query @ keys))
     scores = mx.concatenate(scores, axis=1) if len(scores) > 1 else scores[0]
     groups = _top_groups(scores, min(bank.shape[0], budget // 4), mx.minimum(complete[:, 0], bank.shape[0]))
     ids = (groups[..., None]*4 + mx.arange(4)).reshape(n, -1)
@@ -404,6 +431,16 @@ def compact(cache, pipeline, layer, k, v, indices):
 
 
 MESSAGE = 2048      # tokens; their choices, 8 KiB each, wait in memory for the pages
+
+
+LONGEST = 1 << 19       # tokens up to which a prompt fits the budget with the usual reserve
+
+
+def prompt_room(end):
+    """Bytes the attention of a prompt needs up to token `end`, past what the
+    budget always keeps free for it: K and V of everything before (_history)
+    and the scores of 64 rows."""
+    return (2048 + 320) * max(0, end - LONGEST)
 
 
 class SparseLayer:
@@ -718,7 +755,8 @@ class SparseLayer:
                         parts.append(top_tokens(query[j:j+64], bank, pos+j))
                         mx.async_eval(parts[-1])
                         running.append(parts[-1])
-                        if len(running) > 1:    # their scores: 150 MiB each at 512K tokens
+                        # Their scores take 150 MiB each at 512K tokens, and twice that at a million.
+                        if len(running) > 1 or end > LONGEST:
                             mx.eval(running.popleft())
                     h = attend(q, keys, values, mx.concatenate(parts))
             y = linear("attn_output",(h * mx.sigmoid(gate)).reshape(-1, 4096))

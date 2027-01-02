@@ -9,7 +9,7 @@ import pytest
 from ssd_kv.cache import PagedKV
 from ssd_kv.pieces import Pieces
 from ssd_kv.pipeline import DecodePipeline
-from ssd_kv.qsa import SparseLayer, _sorted_groups, _top_groups
+from ssd_kv.qsa import LONGEST, SparseLayer, _above_zero, _sorted_groups, _top_groups, prompt_room
 
 
 @pytest.mark.skipif(not mx.metal.is_available(), reason="Metal")
@@ -28,6 +28,18 @@ def test_best_groups_without_sorting(width, kind):
     scores, valid, take = mx.array(scores.astype(np.float32)), mx.array(valid), min(width, 512)
     got, ref = _top_groups(scores, take, valid), _sorted_groups(scores, take, valid)
     assert np.array_equal(np.asarray(got), np.asarray(ref))
+
+
+@pytest.mark.parametrize("rows,width", [(1, 2048), (3, 5000), (64, 4097), (64, 33000)])
+def test_scores_added_in_one_pass_have_the_same_bits(rows, width):
+    mx.random.seed(width)
+    raw = mx.random.normal((rows, 4, width)) * 7
+    assert np.array_equal(np.asarray(_above_zero(raw)), np.asarray(mx.maximum(raw, 0).sum(axis=1)))
+
+
+def test_only_past_half_a_million_tokens_a_prompt_asks_for_more_room():
+    assert prompt_room(LONGEST) == prompt_room(1000) == 0
+    assert 1.1 < prompt_room(1 << 20) / 2**30 < 1.2
 
 
 def test_pieces_give_back_what_they_took_and_refuse_damage():
